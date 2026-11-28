@@ -1,4 +1,4 @@
-//! Running `gh`, `git` and the like. Every external call of the context phase
+//! Running `gh`, `git`, `curl` and the like. Every external call of the context phase
 //! goes through [`run`], so a test can point `PATH` at a recorded `gh` and
 //! both this crate and the JavaScript scripts it replaces see the same
 //! answers.
@@ -90,7 +90,7 @@ pub async fn stdout_of(program: &str, args: &[&str], cwd: Option<&Path>) -> Resu
     }
 }
 
-/// Which `gh` and `git` to run, and anything to add to their environment.
+/// Which `gh`, `git` and `curl` to run, and anything to add to their environment.
 /// The default is whatever `PATH` resolves. A test passes a recorded `gh`
 /// here instead of touching the process environment, which every test thread
 /// shares.
@@ -98,6 +98,8 @@ pub async fn stdout_of(program: &str, args: &[&str], cwd: Option<&Path>) -> Resu
 pub struct Tools {
     pub gh: String,
     pub git: String,
+    /// Fetches the wheels a profile's `dependencySources` names.
+    pub curl: String,
     pub env: Vec<(OsString, OsString)>,
     /// The separate read token for another repo's docs and anchors, when the
     /// operator gave one. `None` runs every read with the ambient credentials.
@@ -144,6 +146,7 @@ impl Default for Tools {
         Self {
             gh: "gh".to_owned(),
             git: "git".to_owned(),
+            curl: "curl".to_owned(),
             env: Vec::new(),
             conventions: None,
             conventions_docs_dir: None,
@@ -175,6 +178,12 @@ impl Tools {
     /// As [`run`].
     pub async fn git(&self, args: &[&str], cwd: Option<&Path>) -> std::io::Result<Output> {
         run(&self.git, args, cwd, &self.env).await
+    }
+
+    /// # Errors
+    /// As [`run`].
+    pub async fn curl(&self, args: &[&str]) -> std::io::Result<Output> {
+        run(&self.curl, args, None, &self.env).await
     }
 }
 

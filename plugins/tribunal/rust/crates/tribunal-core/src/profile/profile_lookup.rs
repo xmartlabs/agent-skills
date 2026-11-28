@@ -261,6 +261,44 @@ fn is_convention_file(s: &str) -> bool {
         && !s.ends_with('/')
 }
 
+/// A package name or glob in `dependencySources.packages`: letters, digits,
+/// `.`, `_`, `-` and `*`, starting with a letter, a digit or `*`.
+fn is_package_pattern(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && (b[0].is_ascii_alphanumeric() || b[0] == b'*')
+        && b.iter()
+            .all(|&c| c.is_ascii_alphanumeric() || b"._-*".contains(&c))
+}
+
+/// What is wrong with `dependencySources`, one message per problem.
+#[must_use]
+pub fn dependency_sources_problems(deps: &Value) -> Vec<String> {
+    let Value::Object(_) = deps else {
+        return vec!["dependencySources must be an object {lockfile, packages}".into()];
+    };
+    let mut out = Vec::new();
+    match js::get(deps, "lockfile") {
+        Some(Value::String(s)) if is_project_path(s) && s.ends_with("uv.lock") => {}
+        _ => out.push(
+            "dependencySources.lockfile must be the path of a uv.lock inside the repo, such as uv.lock or backend/uv.lock".into(),
+        ),
+    }
+    let packages_ok = match js::get(deps, "packages") {
+        Some(Value::Array(ps)) => {
+            !ps.is_empty()
+                && ps
+                    .iter()
+                    .all(|p| matches!(p, Value::String(s) if is_package_pattern(s)))
+        }
+        _ => false,
+    };
+    if !packages_ok {
+        out.push("dependencySources.packages must be a non-empty array of package names, each optionally with `*`, such as [\"cloudflare\", \"huaweicloudsdk*\"]".into());
+    }
+    out
+}
+
 /// Ports `validateProfile`. `expected_repo` is the run's `repo` argument
 /// (`null` when absent). Returns the profile with its keys in JavaScript
 /// order, as the workflow holds it.
@@ -362,6 +400,9 @@ pub fn validate_profile(raw: &Value, expected_repo: &Value) -> Result<Value, Str
             errors.push("conventionFiles must be an array of paths inside the repo, with `*` only in the last segment, such as [\"CLAUDE.md\", \".claude/rules/*.md\"]".into());
         }
     }
+    if let Some(deps) = get("dependencySources") {
+        errors.extend(dependency_sources_problems(deps));
+    }
     if let Some(tribunal) = get("tribunal") {
         match tribunal {
             Value::Object(_) => errors.extend(risk_path_problems(
@@ -422,6 +463,31 @@ mod tests {
             let mut p = profile();
             p["reviewer"] = json!(kind);
             assert!(validate_profile(&p, &Value::Null).is_err(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn dependency_sources_is_optional_and_checked_when_present() {
+        let mut p = profile();
+        assert!(validate_profile(&p, &Value::Null).is_ok());
+        p["dependencySources"] =
+            json!({"lockfile": "backend/uv.lock", "packages": ["examplesdk*", "other_pkg"]});
+        assert!(validate_profile(&p, &Value::Null).is_ok());
+        for bad in [
+            json!("uv.lock"),
+            json!({"packages": ["x"]}),
+            json!({"lockfile": "../uv.lock", "packages": ["x"]}),
+            json!({"lockfile": "/abs/uv.lock", "packages": ["x"]}),
+            json!({"lockfile": "poetry.lock", "packages": ["x"]}),
+            json!({"lockfile": "uv.lock", "packages": []}),
+            json!({"lockfile": "uv.lock", "packages": ["-x"]}),
+            json!({"lockfile": "uv.lock", "packages": ["x y"]}),
+            json!({"lockfile": "uv.lock"}),
+        ] {
+            let mut q = profile();
+            q["dependencySources"] = bad.clone();
+            let err = validate_profile(&q, &Value::Null).unwrap_err();
+            assert!(err.contains("dependencySources"), "{bad}: {err}");
         }
     }
 

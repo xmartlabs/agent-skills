@@ -111,6 +111,23 @@ file that every reviewer and Claude refuter reads. The row records which files
 were read, which scoped rules were left out, and any named file the repo does
 not have. Without `conventionFiles` the prompts carry no conventions line.
 
+`dependencySources` lets the reviewers read the source of libraries the repo
+calls, at the versions it pins, instead of guessing how they behave: whether a
+list call returns one page, what an unset request parameter means, which enum
+values exist. It is `{lockfile, packages}`: `lockfile` is the path of a
+`uv.lock` in the repo, and `packages` lists distribution names, each optionally
+with `*` (`["cloudflare", "huaweicloudsdk*"]`). The engine reads the lock in the
+pinned checkout and, for each package it matches, takes one pure-Python wheel
+(`py3-none-any`) from `files.pythonhosted.org`, checks it against the lock's
+sha256 and unpacks it under the data directory, where later runs reuse it.
+Nothing in a wheel is run, imported or installed. The methodology then names
+each unpacked package and its path. A package with no pure-Python wheel, on
+another host, over 25 MB, past 150 MB in one run, with a different hash, or
+whose archive would write outside its directory is skipped, and the row's
+`dependencySources` says which and why. List the SDKs of the services the code
+calls; a library whose behaviour a reviewer already knows, or one compiled from
+another language, adds little.
+
 `conventionSources` names documentation bundles: kept in another repo, such as
 a docs repo mounted as a git submodule (which the contents API cannot read
 through the reviewed repo), or in a folder of the reviewed repo itself. Each
