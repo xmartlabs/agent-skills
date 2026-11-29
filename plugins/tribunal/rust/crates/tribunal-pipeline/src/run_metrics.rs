@@ -762,6 +762,7 @@ pub fn persist_phase(
         .enumerate()
         .map(|(i, d)| (if i < lenses { "lens" } else { "bot-vetting" }, d))
         .chain(review.warmup.iter().map(|d| ("cache-warmup", d)))
+        .chain(review.part_warmups.iter().map(|d| ("cache-warmup", d)))
         .chain(
             review
                 .questions
@@ -812,6 +813,7 @@ pub fn persist_phase(
         m["ranking"] = verify.question_rank.clone().unwrap_or(Value::Null);
         m
     });
+    metrics["split"] = review.split.clone().unwrap_or(Value::Null);
     metrics["noRefuters"] = json!(args.no_refuters);
     metrics["repoPrivate"] = json!(review.prepared.repo_private);
     metrics["foreignReposDropped"] = json!(review.prepared.foreign_repos_dropped);

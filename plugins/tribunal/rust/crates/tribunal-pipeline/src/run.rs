@@ -210,6 +210,12 @@ pub struct ReviewOutcome {
     /// The cache warm-up request, when one ran. It is not a lens: its result
     /// stays out of `dispatches` so those keep the task order.
     pub warmup: Option<DispatchResult>,
+    /// The warm-ups of the second and later parts of a split review: each
+    /// part's lenses share a system prompt of their own.
+    pub part_warmups: Vec<DispatchResult>,
+    /// How a large pull request was split ([`crate::split`]): `{parts,
+    /// files, lines}`, or `None` when its lenses ran as one pass.
+    pub split: Option<Value>,
     pub candidates: Candidates,
     /// The planned lenses whose dispatch came back empty.
     pub lenses_unreturned: Vec<Value>,
@@ -366,158 +372,136 @@ pub async fn run_review<A: Agent>(
     };
     let context_seconds = context_started.elapsed().as_secs_f64();
     let lenses_started = std::time::Instant::now();
-    let samples = effective_lens_samples(args);
-    if samples > 1 {
-        let planned = rc.plan.lens_plan.len();
-        rc.plan.lens_plan = sampled_lens_plan(&rc.plan.lens_plan, samples);
-        logs.push(format!(
-            "Lens samples: {samples} independent dispatches of each of the {planned} planned lenses ({} in all); the pre-panel dedup merges the claims they share.",
-            rc.plan.lens_plan.len()
-        ));
-    }
-    let lens_delivery = lens_delivery(&rc.delivery, &rc.plan.light_files, logs);
-    if lens_delivery.diff_path != rc.delivery.diff_path && rc.plan.group_count <= 1.0 {
-        // The lenses' diff no longer holds the light files, so one group
-        // reads all of it rather than a list that implies other lenses.
-        for slot in &mut rc.plan.lens_plan {
-            slot.files = None;
-        }
-    }
     let profile = &prepared.profile;
     let lens_agent = lens_agent_for(profile)?.to_owned();
-    let mut definition = agent_def::load(&rt.plugin_root, &lens_agent)?;
-    let shared = shared_reference(
-        &prepared.methodology_path,
-        prepared.conventions.file_path(),
-        logs,
-    );
-    let diff = shared
-        .as_ref()
-        .and_then(|_| shared_diff(&lens_delivery, logs));
-    if let Some((methodology, conventions)) = &shared {
-        definition.body = lens_system_prompt(
-            &definition.body,
-            methodology,
-            conventions.as_deref(),
-            diff.as_deref(),
-        );
-    }
-    for line in tribunal_core::lang::support(&rc.plan.all_pr_files).log_lines() {
-        if !logs.contains(&line) {
-            logs.push(line);
-        }
-    }
     let label_map = foci_label_for(profile)?;
-    let foci: Vec<Value> = rc.plan.lens_plan.iter().map(|s| s.focus.clone()).collect();
-    let labels = lens_labels(&foci, &label_map);
-
-    let mut exposure = DiffExposure::default();
-    let pr_number = args.pr.parse::<u64>().map_or(json!(args.pr), |n| json!(n));
-    let high_risk = js::get(profile, "highRiskSurface");
-    let mut tasks = Vec::new();
-    let reference = if shared.is_some() {
-        if diff.is_some() {
-            LensReference::SharedWithDiff
-        } else {
-            LensReference::Shared
-        }
-    } else {
-        LensReference::Paths {
-            methodology_line: &rc.methodology_line,
-            conventions: &prepared.conventions,
-        }
-    };
-    for (i, slot) in rc.plan.lens_plan.iter().enumerate() {
-        let prompt = lens_dispatch_prompt(
-            &LensPromptInput {
-                pr_number: &pr_number,
-                repo: &prepared.repo,
-                jira_ticket: js::get(&rc.pr_context, "jiraTicket"),
-                context_block: &rc.decisions.context_block,
-                dependents: &rc.dependents,
-                high_risk_surface: high_risk,
-                focus: &slot.focus,
-                files: slot.files.as_deref(),
-            },
-            &lens_delivery,
-            &reference,
-            &mut exposure,
-        )?;
-        let mut task = lens_task(format!("lens:{}", i + 1), prompt);
-        let lens_files = slot.files.as_deref().unwrap_or(&rc.plan.files);
-        if args.runtime_confirm && !args.no_refuters && can_run_a_case(lens_files) {
-            task.prompt.push_str(runtime_case::LENS_PARAGRAPH);
-            task.schema = schemas::findings_with_runtime_claim();
-        }
-        tasks.push(task);
-    }
     let has_bot_comments = args.bot_comments
         && js::get(&rc.pr_context, "botComments")
             .and_then(Value::as_array)
             .is_some_and(|b| !b.is_empty());
-    if has_bot_comments {
-        let prompt = bot_vetting_prompt(
-            &args.pr,
-            &prepared.repo,
-            &to_js_string(js::get(&rc.pr_context, "botCommentsPath")),
-        );
-        tasks.push(bot_task(if shared.is_some() {
-            format!("{SHARED_REFERENCE_NOTICE}\n\n{prompt}")
-        } else {
-            prepared
-                .conventions
-                .reviewer_prompt(&rc.methodology_line, &prompt)
-        }));
-    }
-    let setup = ReviewerSetup {
-        agent: definition,
-        model: args.review_model.clone(),
-        cwd: reviewer_cwd(&rc, rt),
-        timeout: policy.lens_timeout,
-        concurrency: policy.concurrency,
-        effort: policy.effort.clone(),
-    };
-    let lens_count = rc.plan.lens_plan.len();
-    let plan_files: Vec<Option<Vec<String>>> =
-        rc.plan.lens_plan.iter().map(|s| s.files.clone()).collect();
-    let lens_prompts: Vec<String> = tasks
-        .iter()
-        .take(lens_count)
-        .map(|t| t.prompt.clone())
-        .collect();
-    let lens_schema = tasks
-        .first()
-        .map_or_else(schemas::findings, |t| t.schema.clone());
     let answer_model = args
         .question_model
         .clone()
         .unwrap_or_else(|| DEFAULT_QUESTION_MODEL.to_owned());
-    let question_inputs = args.scenario_questions.map(|samples| QuestionInputs {
-        lens_setup: &setup,
-        answer_model: &answer_model,
-        samples,
-        lens_prompts: &lens_prompts,
-        lens_files: &plan_files,
-        lens_schema: &lens_schema,
-        generator_prompt: generator_prompt(diff.is_some(), rc.delivery.diff_path.as_deref()),
-        pr_files: &rc.plan.files,
-        blast_radius: rc.blast_radius.as_ref(),
-    });
-    let before_dispatch = lenses_started.elapsed().as_secs_f64();
-    let LensesAndQuestions {
-        dispatches,
-        warmup,
-        lens_seconds,
-        questions,
-    } = lenses_with_questions(
-        agent,
-        &setup,
-        &tasks,
-        shared.is_some(),
-        question_inputs.as_ref(),
-    )
-    .await;
+    let mut exposure = DiffExposure::default();
+    let parts = split_parts(args, &rc, &prepared.repo, logs);
+    let mut passes = Vec::new();
+    let mut before_dispatch = lenses_started.elapsed().as_secs_f64();
+    // Every part is built before the first dispatch, so a part that cannot
+    // be built costs nothing and the review falls back to one pass.
+    let part_contexts: Vec<ReviewContext> = if parts.len() > 1 {
+        match parts
+            .iter()
+            .enumerate()
+            .map(|(i, files)| part_context(args, &prepared, &rc, files, i + 1))
+            .collect::<Result<Vec<_>, String>>()
+        {
+            Ok(built) => built,
+            Err(e) => {
+                logs.push(format!("Split review not used, one lens pass instead: {e}"));
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let split = if part_contexts.is_empty() {
+        None
+    } else {
+        let mut lines = Vec::new();
+        let (mut budget, mut groups) = (0.0, 0.0);
+        let count = part_contexts.len();
+        for (i, mut part) in part_contexts.into_iter().enumerate() {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            lines.push(part.plan.churn.round() as u64);
+            budget += part.plan.lens_budget;
+            groups += part.plan.group_count;
+            logs.push(format!(
+                "Split part {} of {count}: {} files, {} changed lines, {} lenses.",
+                i + 1,
+                part.plan.files.len(),
+                part.plan.churn,
+                part.plan.lens_plan.len()
+            ));
+            let pass = lens_pass(
+                agent,
+                rt,
+                args,
+                policy,
+                &prepared,
+                &mut part,
+                &LensPassInput {
+                    lens_agent: &lens_agent,
+                    label_map: &label_map,
+                    with_bot: i == 0 && has_bot_comments,
+                    answer_model: &answer_model,
+                },
+                &mut exposure,
+                logs,
+            )
+            .await?;
+            before_dispatch += pass.prep_seconds;
+            passes.push(pass);
+        }
+        rc.plan.lens_plan = passes.iter().flat_map(|p| p.slots.clone()).collect();
+        // The merged plan's budget and groups are the parts' own, so a later
+        // part's lenses do not read as over the whole-PR budget.
+        rc.plan.lens_budget = budget;
+        rc.plan.group_count = groups;
+        #[allow(clippy::cast_precision_loss)]
+        {
+            rc.plan.lens_count = rc.plan.lens_plan.len() as f64;
+        }
+        Some(json!({"parts": count, "files": parts, "lines": lines}))
+    };
+    if split.is_none() {
+        let pass = lens_pass(
+            agent,
+            rt,
+            args,
+            policy,
+            &prepared,
+            &mut rc,
+            &LensPassInput {
+                lens_agent: &lens_agent,
+                label_map: &label_map,
+                with_bot: has_bot_comments,
+                answer_model: &answer_model,
+            },
+            &mut exposure,
+            logs,
+        )
+        .await?;
+        before_dispatch += pass.prep_seconds;
+        passes.push(pass);
+    }
     let after_dispatch = std::time::Instant::now();
+    let lens_seconds: f64 = passes.iter().map(|p| p.lens_seconds).sum();
+    let setup = if split.is_some() {
+        whole_setup(rt, args, policy, &prepared, &rc, &lens_agent)?
+    } else {
+        passes[0].setup.clone()
+    };
+    let mut labels = Vec::new();
+    let mut dispatches = Vec::new();
+    let mut bot = None;
+    let mut warmups = Vec::new();
+    let mut question_parts = Vec::new();
+    for pass in passes {
+        labels.extend(pass.labels);
+        dispatches.extend(pass.dispatches);
+        bot = bot.or(pass.bot);
+        warmups.extend(pass.warmup);
+        question_parts.extend(pass.questions);
+    }
+    let lens_count = dispatches.len();
+    dispatches.extend(bot);
+    let mut warmups = warmups.into_iter();
+    let warmup = warmups.next();
+    let part_warmups: Vec<DispatchResult> = warmups.collect();
+    let questions = merge_question_outcomes(question_parts, &setup);
+    let plan_files: Vec<Option<Vec<String>>> =
+        rc.plan.lens_plan.iter().map(|s| s.files.clone()).collect();
     let answers: Vec<Option<Value>> = dispatches.iter().map(answer_of).collect();
     let bot_vetting = if has_bot_comments {
         answers.get(lens_count).cloned().flatten()
@@ -569,13 +553,342 @@ pub async fn run_review<A: Agent>(
         labels,
         dispatches,
         warmup,
+        part_warmups,
+        split,
         candidates,
         lenses_unreturned,
         evidence,
         exposure,
         questions,
-        lens_setup: Some(setup.clone()),
+        lens_setup: Some(setup),
     })))
+}
+
+/// The parts a large pull request is reviewed in, or none: only a full
+/// review (no incremental scope, no forced lens count) above
+/// [`crate::split::SPLIT_ABOVE_LINES`] changed lines, unless `--no-split`.
+fn split_parts(
+    args: &RunArgs,
+    rc: &ReviewContext,
+    repo: &str,
+    logs: &mut Vec<String>,
+) -> Vec<Vec<String>> {
+    if args.no_split
+        || args.lenses.is_some()
+        || rc.plan.incremental_scope.is_some()
+        || rc.plan.churn <= crate::split::SPLIT_ABOVE_LINES
+    {
+        return Vec::new();
+    }
+    let name = repo.rsplit('/').next().unwrap_or(repo);
+    let files = crate::split::file_churn(&rc.pr_context, &rc.plan.files);
+    let parts = crate::split::plan_parts(&files, name);
+    if parts.len() > 1 {
+        logs.push(format!(
+            "Split review: {} changed lines, so the lenses and scenario questions run as {} parts by module, and the panel and the report take them together (--no-split turns this off).",
+            rc.plan.churn,
+            parts.len()
+        ));
+    }
+    parts
+}
+
+/// The review context of one part: the PR context narrowed to its files and
+/// diff, and a lens plan built for that narrower PR.
+fn part_context(
+    args: &RunArgs,
+    prepared: &Prepared,
+    rc: &ReviewContext,
+    files: &[String],
+    n: usize,
+) -> Result<ReviewContext, String> {
+    let pr_context = crate::split::restrict(&rc.pr_context, files, &format!("part{n}"))?;
+    let plan = crate::plan::build_plan(&crate::plan::PlanInput {
+        pr_context: &pr_context,
+        bookkeeping: None,
+        wants_probe: false,
+        force_full: true,
+        pinned_sha: &args.head_sha,
+        lenses: None,
+        profile: &prepared.profile,
+        light_no_logic: args.light_no_logic,
+        partition_mode: args.partition_mode.as_deref(),
+    })?;
+    let mut part = rc.clone();
+    part.delivery.diff_path = js::get(&pr_context, "diffPath")
+        .and_then(Value::as_str)
+        .filter(|p| !p.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| rc.delivery.diff_path.clone());
+    part.delivery.diff_bytes = js::get(&pr_context, "diffBytes").and_then(Value::as_f64);
+    part.pr_context = pr_context;
+    part.plan = plan;
+    Ok(part)
+}
+
+struct LensPassInput<'a> {
+    lens_agent: &'a str,
+    label_map: &'a serde_json::Map<String, Value>,
+    with_bot: bool,
+    answer_model: &'a str,
+}
+
+/// One pass of the lenses and the question stage over `rc`.
+struct LensPass {
+    /// The pass's lens slots, each naming its files.
+    slots: Vec<LensSlot>,
+    labels: Vec<String>,
+    /// The lens dispatches only, in slot order.
+    dispatches: Vec<DispatchResult>,
+    bot: Option<DispatchResult>,
+    warmup: Option<DispatchResult>,
+    /// Seconds spent building the pass before its dispatches.
+    prep_seconds: f64,
+    lens_seconds: f64,
+    questions: Option<QuestionOutcome>,
+    setup: ReviewerSetup,
+}
+
+/// The lenses' system prompt and setup for `rc`, after the light files left
+/// the lenses' diff. Returns the setup, whether the methodology is shared,
+/// whether the diff is in the system prompt, and the lenses' diff.
+fn lens_setup(
+    rt: &Runtime,
+    args: &RunArgs,
+    policy: &DispatchPolicy,
+    prepared: &Prepared,
+    rc: &mut ReviewContext,
+    lens_agent: &str,
+    logs: &mut Vec<String>,
+) -> Result<(ReviewerSetup, bool, bool, DiffDelivery), String> {
+    let lens_delivery = lens_delivery(&rc.delivery, &rc.plan.light_files, logs);
+    if lens_delivery.diff_path != rc.delivery.diff_path && rc.plan.group_count <= 1.0 {
+        // The lenses' diff no longer holds the light files, so one group
+        // reads all of it rather than a list that implies other lenses.
+        for slot in &mut rc.plan.lens_plan {
+            slot.files = None;
+        }
+    }
+    let mut definition = agent_def::load(&rt.plugin_root, lens_agent)?;
+    let shared = shared_reference(
+        &prepared.methodology_path,
+        prepared.conventions.file_path(),
+        logs,
+    );
+    let diff = shared
+        .as_ref()
+        .and_then(|_| shared_diff(&lens_delivery, logs));
+    if let Some((methodology, conventions)) = &shared {
+        definition.body = lens_system_prompt(
+            &definition.body,
+            methodology,
+            conventions.as_deref(),
+            diff.as_deref(),
+        );
+    }
+    let setup = ReviewerSetup {
+        agent: definition,
+        model: args.review_model.clone(),
+        cwd: reviewer_cwd(rc, rt),
+        timeout: policy.lens_timeout,
+        concurrency: policy.concurrency,
+        effort: policy.effort.clone(),
+    };
+    Ok((setup, shared.is_some(), diff.is_some(), lens_delivery))
+}
+
+/// The setup a split review's ranking reads: the lenses' system prompt over
+/// the whole pull request, as an unsplit run would have had.
+fn whole_setup(
+    rt: &Runtime,
+    args: &RunArgs,
+    policy: &DispatchPolicy,
+    prepared: &Prepared,
+    rc: &ReviewContext,
+    lens_agent: &str,
+) -> Result<ReviewerSetup, String> {
+    let mut whole = rc.clone();
+    let mut quiet = Vec::new();
+    let (setup, ..) = lens_setup(
+        rt, args, policy, prepared, &mut whole, lens_agent, &mut quiet,
+    )?;
+    Ok(setup)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn lens_pass<A: Agent>(
+    agent: &A,
+    rt: &Runtime,
+    args: &RunArgs,
+    policy: &DispatchPolicy,
+    prepared: &Prepared,
+    rc: &mut ReviewContext,
+    input: &LensPassInput<'_>,
+    exposure: &mut DiffExposure,
+    logs: &mut Vec<String>,
+) -> Result<LensPass, String> {
+    let started = std::time::Instant::now();
+    let samples = effective_lens_samples(args);
+    if samples > 1 {
+        let planned = rc.plan.lens_plan.len();
+        rc.plan.lens_plan = sampled_lens_plan(&rc.plan.lens_plan, samples);
+        logs.push(format!(
+            "Lens samples: {samples} independent dispatches of each of the {planned} planned lenses ({} in all); the pre-panel dedup merges the claims they share.",
+            rc.plan.lens_plan.len()
+        ));
+    }
+    let (setup, shared, diff_in_prompt, lens_delivery) =
+        lens_setup(rt, args, policy, prepared, rc, input.lens_agent, logs)?;
+    for line in tribunal_core::lang::support(&rc.plan.all_pr_files).log_lines() {
+        if !logs.contains(&line) {
+            logs.push(line);
+        }
+    }
+    let profile = &prepared.profile;
+    let foci: Vec<Value> = rc.plan.lens_plan.iter().map(|s| s.focus.clone()).collect();
+    let labels = lens_labels(&foci, input.label_map);
+
+    let pr_number = args.pr.parse::<u64>().map_or(json!(args.pr), |n| json!(n));
+    let high_risk = js::get(profile, "highRiskSurface");
+    let mut tasks = Vec::new();
+    let reference = if shared {
+        if diff_in_prompt {
+            LensReference::SharedWithDiff
+        } else {
+            LensReference::Shared
+        }
+    } else {
+        LensReference::Paths {
+            methodology_line: &rc.methodology_line,
+            conventions: &prepared.conventions,
+        }
+    };
+    for (i, slot) in rc.plan.lens_plan.iter().enumerate() {
+        let prompt = lens_dispatch_prompt(
+            &LensPromptInput {
+                pr_number: &pr_number,
+                repo: &prepared.repo,
+                jira_ticket: js::get(&rc.pr_context, "jiraTicket"),
+                context_block: &rc.decisions.context_block,
+                dependents: &rc.dependents,
+                high_risk_surface: high_risk,
+                focus: &slot.focus,
+                files: slot.files.as_deref(),
+            },
+            &lens_delivery,
+            &reference,
+            exposure,
+        )?;
+        let mut task = lens_task(format!("lens:{}", i + 1), prompt);
+        let lens_files = slot.files.as_deref().unwrap_or(&rc.plan.files);
+        if args.runtime_confirm && !args.no_refuters && can_run_a_case(lens_files) {
+            task.prompt.push_str(runtime_case::LENS_PARAGRAPH);
+            task.schema = schemas::findings_with_runtime_claim();
+        }
+        tasks.push(task);
+    }
+    if input.with_bot {
+        let prompt = bot_vetting_prompt(
+            &args.pr,
+            &prepared.repo,
+            &to_js_string(js::get(&rc.pr_context, "botCommentsPath")),
+        );
+        tasks.push(bot_task(if shared {
+            format!("{SHARED_REFERENCE_NOTICE}\n\n{prompt}")
+        } else {
+            prepared
+                .conventions
+                .reviewer_prompt(&rc.methodology_line, &prompt)
+        }));
+    }
+    let lens_count = rc.plan.lens_plan.len();
+    let plan_files: Vec<Option<Vec<String>>> =
+        rc.plan.lens_plan.iter().map(|s| s.files.clone()).collect();
+    let lens_prompts: Vec<String> = tasks
+        .iter()
+        .take(lens_count)
+        .map(|t| t.prompt.clone())
+        .collect();
+    let lens_schema = tasks
+        .first()
+        .map_or_else(schemas::findings, |t| t.schema.clone());
+    let question_inputs = args.scenario_questions.map(|samples| QuestionInputs {
+        lens_setup: &setup,
+        answer_model: input.answer_model,
+        samples,
+        lens_prompts: &lens_prompts,
+        lens_files: &plan_files,
+        lens_schema: &lens_schema,
+        generator_prompt: generator_prompt(diff_in_prompt, rc.delivery.diff_path.as_deref()),
+        pr_files: &rc.plan.files,
+        blast_radius: rc.blast_radius.as_ref(),
+    });
+    let prep_seconds = started.elapsed().as_secs_f64();
+    let LensesAndQuestions {
+        mut dispatches,
+        warmup,
+        lens_seconds,
+        questions,
+    } = lenses_with_questions(agent, &setup, &tasks, shared, question_inputs.as_ref()).await;
+    let bot = if input.with_bot && dispatches.len() > lens_count {
+        dispatches.split_off(lens_count).into_iter().next()
+    } else {
+        None
+    };
+    // A slot with no file list reads the whole pass; in a split review that
+    // is the part, so the merged plan names it.
+    let slots = rc
+        .plan
+        .lens_plan
+        .iter()
+        .map(|s| LensSlot {
+            focus: s.focus.clone(),
+            files: s.files.clone().or_else(|| Some(rc.plan.files.clone())),
+        })
+        .collect();
+    Ok(LensPass {
+        slots,
+        labels,
+        dispatches,
+        bot,
+        warmup,
+        prep_seconds,
+        lens_seconds,
+        questions,
+        setup,
+    })
+}
+
+/// One question outcome from the passes of a split review: counts summed,
+/// questions, candidates, dispatches and records in part order, and the
+/// ranking reading `setup`.
+fn merge_question_outcomes(
+    parts: Vec<QuestionOutcome>,
+    setup: &ReviewerSetup,
+) -> Option<QuestionOutcome> {
+    if parts.len() <= 1 {
+        return parts.into_iter().next();
+    }
+    let mut parts = parts.into_iter();
+    let mut merged = parts.next()?;
+    for q in parts {
+        merged.generated += q.generated;
+        merged.questions.extend(q.questions);
+        merged.answered += q.answered;
+        merged.candidates.extend(q.candidates);
+        merged.dropped_out_of_diff += q.dropped_out_of_diff;
+        merged.skipped_no_logic += q.skipped_no_logic;
+        merged.dispatches.extend(q.dispatches);
+        merged.seconds += q.seconds;
+        merged.records.extend(q.records);
+    }
+    for (i, record) in merged.records.iter_mut().enumerate() {
+        if record.get("position").is_some() {
+            record["position"] = json!(i + 1);
+        }
+    }
+    merged.setup = Some(setup.clone());
+    Some(merged)
 }
 
 /// One dispatch outside the reviewer fan-out: a scribe or mechanic step.

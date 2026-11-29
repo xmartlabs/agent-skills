@@ -226,6 +226,8 @@ pub async fn panel_on_context<A: Agent>(
             labels: Vec::new(),
             dispatches: Vec::new(),
             warmup: None,
+            part_warmups: Vec::new(),
+            split: None,
             candidates: Candidates {
                 lens_findings: Vec::new(),
                 lens_not_reached: Vec::new(),
