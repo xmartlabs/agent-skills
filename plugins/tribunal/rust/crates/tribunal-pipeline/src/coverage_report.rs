@@ -25,7 +25,12 @@ use tribunal_context::repo_locator::{RepoCwd, ENV_REPO_DIR};
 pub struct Call {
     pub name: String,
     pub text: String,
+    /// Only the inputs that open a file: a command, a `file_path`, a `path`,
+    /// a `notebook_path`. A description or a search pattern is not a read.
+    pub read: String,
 }
+
+const READ_KEYS: [&str; 4] = ["command", "file_path", "path", "notebook_path"];
 
 fn collect_calls(v: &Value, out: &mut Vec<Call>) {
     match v {
@@ -42,7 +47,12 @@ fn collect_calls(v: &Value, out: &mut Vec<Call>) {
                         .filter_map(Value::as_str)
                         .collect::<Vec<_>>()
                         .join(" ");
-                    out.push(Call { name, text });
+                    let read = READ_KEYS
+                        .iter()
+                        .filter_map(|k| input.get(*k).and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    out.push(Call { name, text, read });
                 }
             }
             for x in m.values() {
@@ -189,33 +199,81 @@ pub fn files_opened(calls: &[Call], files: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The files of the reviewed repo, other than `pr_files`, that some tool call
-/// names as a whole path, by the same rule as [`files_opened`]. `repo_files`
-/// is every file tracked at the pinned checkout, so a call is read in one
-/// pass over its path-like words instead of one search per repo file. A word
-/// counts once, as its longest suffix that is a repo file, so a read of
-/// `docs/README.md` does not also count a root `README.md`.
+/// What a run knows of the reviewed repo's files, to tell a read of one of
+/// them from any other path a tool call names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepoFiles {
+    /// The pinned checkout's directory name. An absolute path counts only
+    /// when it runs through this directory, so a file of another checkout
+    /// (a `dependencySources` clone, an SDK) is not taken for a repo file.
+    pub root_name: String,
+    /// The files tracked at the checkout that the PR does not change.
+    pub outside_pr: HashSet<String>,
+}
+
+impl RepoFiles {
+    #[must_use]
+    pub fn new(root: &str, tracked: HashSet<String>, pr_files: &[String]) -> Self {
+        let root_name = Path::new(root)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut outside_pr = tracked;
+        for f in pr_files {
+            outside_pr.remove(f);
+        }
+        Self {
+            root_name,
+            outside_pr,
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.outside_pr.is_empty()
+    }
+}
+
+/// The repo files outside the PR that some tool call opens: a word of its
+/// command or path input that is one of them, relative to the checkout, or
+/// an absolute path through the checkout. The agent's own answer is not a
+/// read. A path with a space in it, or one read after a `cd` into a
+/// subdirectory, is not recognised.
 #[must_use]
-pub fn repo_files_opened(
-    calls: &[Call],
-    repo_files: &HashSet<String>,
-    pr_files: &[String],
-) -> Vec<String> {
-    let is_path_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/');
+pub fn repo_files_opened(calls: &[Call], repo: &RepoFiles) -> Vec<String> {
+    let marker = format!("/{}/", repo.root_name);
+    let sep = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\'' | '`' | ';' | '|' | '&' | '<' | '>' | '=' | ',' | ':'
+            )
+    };
+    let relative = |word: &str| -> Option<String> {
+        if word.starts_with('/') {
+            if repo.root_name.is_empty() {
+                return None;
+            }
+            let at = word.find(&marker)?;
+            Some(word[at + marker.len()..].to_owned())
+        } else {
+            Some(word.trim_start_matches("./").to_owned())
+        }
+    };
     let mut out: BTreeSet<String> = BTreeSet::new();
     for call in calls.iter().filter(|c| c.name != "StructuredOutput") {
-        for word in call.text.split(|c: char| !is_path_char(c)) {
-            let word = word.trim_end_matches('.');
-            let starts = std::iter::once(0).chain(word.match_indices('/').map(|(i, _)| i + 1));
-            if let Some(path) = starts
-                .into_iter()
-                .find_map(|at| repo_files.get(&word[at..]))
-            {
-                out.insert(path.clone());
+        for word in call.read.split(sep).filter(|w| !w.is_empty()) {
+            let trimmed = word
+                .trim_start_matches(['$', '(', '{'])
+                .trim_end_matches([')', '}', '.']);
+            for candidate in [word, trimmed] {
+                if let Some(path) = relative(candidate).and_then(|r| repo.outside_pr.get(&r)) {
+                    out.insert(path.clone());
+                }
             }
         }
     }
-    out.into_iter().filter(|f| !pr_files.contains(f)).collect()
+    out.into_iter().collect()
 }
 
 /// A sentence of the critic's answer that says something was not checked.
@@ -602,6 +660,7 @@ mod tests {
         Call {
             name: "Bash".into(),
             text: text.into(),
+            read: text.into(),
         }
     }
 
@@ -609,6 +668,7 @@ mod tests {
         Call {
             name: name.into(),
             text: text.into(),
+            read: text.into(),
         }
     }
 
@@ -637,32 +697,74 @@ mod tests {
             files_opened(&calls, &files),
             ["src/a.ts", "src/b.ts", "src/e.ts"]
         );
-        let repo: HashSet<String> = files.iter().cloned().collect();
-        assert_eq!(
-            repo_files_opened(&calls, &repo, &[]),
-            files_opened(&calls, &files),
-            "the repo-wide reader counts by the same rule"
-        );
-        assert_eq!(
-            repo_files_opened(&calls, &repo, &["src/a.ts".to_owned()]),
-            ["src/b.ts", "src/e.ts"],
-            "a PR file is not a read outside the PR"
-        );
+    }
+
+    fn repo(root: &str, tracked: &[&str], pr: &[&str]) -> RepoFiles {
+        RepoFiles::new(
+            root,
+            tracked.iter().map(|f| (*f).to_owned()).collect(),
+            &pr.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>(),
+        )
     }
 
     #[test]
-    fn a_read_outside_the_pr_counts_once_as_its_longest_repo_path() {
-        let repo: HashSet<String> = ["README.md", "docs/README.md", "pkg/util.py"]
-            .map(String::from)
-            .into_iter()
-            .collect();
+    fn the_repo_file_list_leaves_out_the_pr_files_and_keeps_the_checkout_name() {
+        let r = repo(
+            "/tmp/peer-review-wt-7-AB12",
+            &["a.py", "b.py"],
+            &["b.py", "gone.py"],
+        );
+        assert_eq!(r.root_name, "peer-review-wt-7-AB12");
+        assert_eq!(r.outside_pr, HashSet::from(["a.py".to_owned()]));
+        assert!(RepoFiles::default().is_empty());
+    }
+
+    #[test]
+    fn a_read_outside_the_pr_is_a_repo_path_relative_or_through_the_checkout() {
+        let r = repo(
+            "/private/var/T/peer-review-wt-7-AB12",
+            &[
+                "README.md",
+                "docs/README.md",
+                "pkg/util.py",
+                "pkg/core.py",
+                "lib/e.py",
+                "app/(group)/[id]/page.tsx",
+                "src/a.ts",
+                "cfg/x.toml",
+            ],
+            &["src/a.ts"],
+        );
+        let grep = Call {
+            name: "Grep".into(),
+            text: "README.md cfg".into(),
+            read: "cfg".into(),
+        };
+        let described = Call {
+            name: "Bash".into(),
+            text: "git log --oneline Look at cfg/x.toml".into(),
+            read: "git log --oneline".into(),
+        };
         let calls = [
-            bash("cd /tmp/wt; cat docs/README.md; sed -n 1,9p ./pkg/util.py"),
-            call("Read", "/tmp/wt/vendor/pkg/util.py.bak"),
+            bash("cd /var/T/peer-review-wt-7-AB12; cat docs/README.md; sed -n 1,9p ./pkg/util.py src/a.ts"),
+            call("Read", "/var/T/peer-review-wt-7-AB12/pkg/core.py"),
+            call("Read", "/tmp/deps/sdk/pkg/util.py"),
+            call("Read", "/tmp/other/README.md"),
+            bash("x=$(cat lib/e.py); cat 'app/(group)/[id]/page.tsx'"),
+            grep,
+            described,
+            call("StructuredOutput", "cfg/x.toml"),
         ];
         assert_eq!(
-            repo_files_opened(&calls, &repo, &[]),
-            ["docs/README.md", "pkg/util.py"]
+            repo_files_opened(&calls, &r),
+            [
+                "app/(group)/[id]/page.tsx",
+                "docs/README.md",
+                "lib/e.py",
+                "pkg/core.py",
+                "pkg/util.py"
+            ],
+            "no root README.md by suffix, no file of another checkout, no PR file, no pattern, description or answer"
         );
     }
 
@@ -702,6 +804,7 @@ mod tests {
         let calls = [Call {
             name: "Read".into(),
             text: "repos/acme/api/contents/a.ts".into(),
+            read: "repos/acme/api/contents/a.ts".into(),
         }];
         assert!(repo_reads(&calls).is_empty());
     }

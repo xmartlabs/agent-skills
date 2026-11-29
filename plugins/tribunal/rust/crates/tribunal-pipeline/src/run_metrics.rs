@@ -3,7 +3,7 @@
 //! leaves for a later patch (`agentCost`, `agentsActual`), which a native run
 //! can fill from its own dispatch results.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde_json::{json, Map, Value};
@@ -20,6 +20,7 @@ use tribunal_core::profile::lens_foci::foci_label_for;
 use tribunal_core::profile::profile_lookup::risk_path_rules;
 
 use crate::context::{RunArgs, Runtime};
+use crate::coverage_report::RepoFiles;
 use crate::metrics::{metrics_row, MetricsScope};
 use crate::persist::{
     external_votes, persist_json, reconciliation_logs, resolve_vote_reconciliation,
@@ -391,7 +392,7 @@ fn usd(x: f64) -> f64 {
 /// `unknown`. `files` is the review's scope and decides `forced`;
 /// `filesOpened` counts against `pr_files`, every file the PR changes, since
 /// an incremental re-review's lenses still read files outside its scope.
-/// `filesReadOutside` lists the other files of the repo a lens named, from
+/// `filesReadOutside` lists the repo files outside the PR a lens opened, from
 /// `repo_files`; it is `null` when the run had no list or no transcript.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
@@ -399,7 +400,7 @@ pub fn lens_cost(
     foci: &[Value],
     files: &[String],
     pr_files: &[String],
-    repo_files: &HashSet<String>,
+    repo_files: &RepoFiles,
     lens_budget: f64,
     overridden: bool,
     profile: &Value,
@@ -433,7 +434,7 @@ pub fn lens_cost(
             let outside = calls
                 .as_ref()
                 .filter(|_| !repo_files.is_empty())
-                .map(|c| crate::coverage_report::repo_files_opened(c, repo_files, pr_files));
+                .map(|c| crate::coverage_report::repo_files_opened(c, repo_files));
             json!({
                 "lens": lens,
                 "why": if forced.contains(lens) { "forced" } else { "default" },
@@ -1166,7 +1167,7 @@ mod tests {
             &foci,
             &files,
             &files,
-            &HashSet::new(),
+            &RepoFiles::default(),
             2.0,
             false,
             &profile(),
@@ -1234,7 +1235,7 @@ mod tests {
             concat!(
                 r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/w/src/a.ts"}}]}}"#,
                 "\n",
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cd /w; sed -n 1,9p ./lib/c.py; git show abc:docs/README.md"}}]}}"#,
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cd /w; sed -n 1,9p ./lib/c.py; git show abc:docs/README.md","description":"read lib/d.py"}}]}}"#,
                 "\n",
                 r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"StructuredOutput","input":{"summary":"src/b.ts lib/d.py"}}]}}"#,
                 "\n",
@@ -1242,17 +1243,21 @@ mod tests {
         )
         .unwrap();
         let files = ["src/a.ts".to_owned(), "src/b.ts".to_owned()];
-        let repo: HashSet<String> = [
-            "src/a.ts",
-            "src/b.ts",
-            "lib/c.py",
-            "lib/d.py",
-            "docs/README.md",
-            "README.md",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+        let repo = RepoFiles::new(
+            "/w",
+            [
+                "src/a.ts",
+                "src/b.ts",
+                "lib/c.py",
+                "lib/d.py",
+                "docs/README.md",
+                "README.md",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            &files,
+        );
         let mut read = dispatch(0.1, 2, 1);
         read.transcript = Some(transcript);
         let unsaved = dispatch(0.1, 1, 1);
@@ -1273,7 +1278,7 @@ mod tests {
         assert_eq!(
             rows[0]["filesReadOutside"],
             json!(["docs/README.md", "lib/c.py"]),
-            "repo files outside the PR, each word once as its longest repo path, the answer not counted"
+            "repo files outside the PR; no suffix match, the description and the answer not counted"
         );
         assert_eq!(rows[1]["filesOpened"], Value::Null);
         assert_eq!(rows[1]["filesRead"], Value::Null);
@@ -1282,7 +1287,7 @@ mod tests {
             &[json!("c")],
             &in_scope,
             &files,
-            &HashSet::new(),
+            &RepoFiles::default(),
             2.0,
             false,
             &profile(),
@@ -1333,7 +1338,7 @@ mod tests {
             &foci,
             &[],
             &[],
-            &HashSet::new(),
+            &RepoFiles::default(),
             1.0,
             true,
             &profile(),

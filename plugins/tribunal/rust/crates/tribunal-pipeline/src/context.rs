@@ -29,6 +29,7 @@ use tribunal_core::lens::js_ext::{js_key_order, to_js_string};
 use tribunal_core::profile::conventions_channel::{conventions_channel, ConventionsChannel};
 
 use crate::agent_def;
+use crate::coverage_report::RepoFiles;
 use crate::decisions::{build_decisions, Decisions};
 use crate::plan::{build_plan, Plan, PlanInput};
 use crate::prompts::{
@@ -814,22 +815,26 @@ pub struct ReviewContext {
     pub dependents: String,
     pub section_index: Option<Value>,
     pub methodology_line: String,
-    /// Every file tracked at the pinned checkout, empty when the run has no
-    /// pinned checkout or `git ls-files` failed. It tells a read of a repo
-    /// file outside the PR from any other path a tool call names.
-    pub repo_files: Arc<HashSet<String>>,
+    /// The pinned checkout's files the PR does not change, for every part of
+    /// a split review alike. Empty when the run has no pinned checkout or
+    /// `git ls-files` failed, and then `filesReadOutside` is not recorded.
+    pub repo_files: Arc<RepoFiles>,
 }
 
-/// The files `git ls-files` lists in `dir`, or an empty set when it fails.
-pub async fn tracked_files(tools: &Tools, dir: &str) -> HashSet<String> {
+/// The files `git ls-files` lists in `dir`.
+///
+/// # Errors
+/// When git cannot run or exits non-zero, with its stderr.
+pub async fn tracked_files(tools: &Tools, dir: &str) -> Result<HashSet<String>, String> {
     match tools.git(&["-C", dir, "ls-files", "-z"], None).await {
-        Ok(out) if out.code == Some(0) => out
+        Ok(out) if out.code == Some(0) => Ok(out
             .stdout
             .split('\0')
             .filter(|f| !f.is_empty())
             .map(str::to_owned)
-            .collect(),
-        _ => HashSet::new(),
+            .collect()),
+        Ok(out) => Err(out.stderr.trim().to_owned()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -1149,9 +1154,18 @@ pub async fn context_phase<A: Agent>(
     };
     let dependents = dependents_block(blast.as_ref())?;
     let repo_files = if pinned {
-        tracked_files(&rt.tools, &to_js_string(js::get(&head_pin, "path"))).await
+        let dir = to_js_string(js::get(&head_pin, "path"));
+        match tracked_files(&rt.tools, &dir).await {
+            Ok(tracked) => RepoFiles::new(&dir, tracked, &plan.all_pr_files),
+            Err(e) => {
+                logs.push(format!(
+                    "git ls-files failed in the pinned checkout ({e}); filesReadOutside is not recorded"
+                ));
+                RepoFiles::default()
+            }
+        }
     } else {
-        HashSet::new()
+        RepoFiles::default()
     };
 
     let delivery = DiffDelivery {
@@ -1191,7 +1205,7 @@ mod tracked_files_tests {
     use super::*;
 
     #[tokio::test]
-    async fn tracked_files_lists_the_checkout_and_is_empty_off_a_repo() {
+    async fn tracked_files_lists_the_checkout_and_fails_without_one() {
         let dir = std::env::temp_dir().join(format!("tribunal-tracked-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("pkg")).unwrap();
         std::fs::write(dir.join("pkg/a b.py"), "x").unwrap();
@@ -1210,14 +1224,13 @@ mod tracked_files_tests {
         git(&["init", "-q"]);
         git(&["add", "pkg/a b.py", "README.md"]);
         let tools = Tools::default();
-        let got = tracked_files(&tools, &dir.to_string_lossy()).await;
+        let got = tracked_files(&tools, &dir.to_string_lossy()).await.unwrap();
         let want: HashSet<String> = ["pkg/a b.py", "README.md"].map(String::from).into();
         assert_eq!(got, want, "tracked files only, a space kept in the name");
-        let off = dir.join("pkg");
-        std::fs::remove_dir_all(dir.join(".git")).unwrap();
-        assert!(tracked_files(&tools, &off.to_string_lossy())
+        let missing = dir.join("no-such-dir");
+        assert!(tracked_files(&tools, &missing.to_string_lossy())
             .await
-            .is_empty());
+            .is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

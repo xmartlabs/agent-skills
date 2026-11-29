@@ -563,11 +563,8 @@ pub struct QuestionInputs<'a> {
     pub lens_schema: &'a Value,
     pub generator_prompt: String,
     pub pr_files: &'a [String],
-    /// Every file tracked at the pinned checkout, empty when unknown, and
-    /// every file the PR changes, which a read outside the PR excludes even
-    /// when an incremental re-review left it out of `pr_files`.
-    pub repo_files: &'a std::collections::HashSet<String>,
-    pub all_pr_files: &'a [String],
+    /// The repo files outside the whole PR, empty when unknown.
+    pub repo_files: &'a crate::coverage_report::RepoFiles,
     pub blast_radius: Option<&'a Value>,
 }
 
@@ -689,12 +686,9 @@ pub async fn question_stage<A: Agent>(agent: &A, input: &QuestionInputs<'_>) -> 
             out.records[qi]["filesRead"] =
                 json!(crate::coverage_report::files_opened(&calls, input.pr_files));
             if !input.repo_files.is_empty() {
-                out.records[qi]["filesReadOutside"] =
-                    json!(crate::coverage_report::repo_files_opened(
-                        &calls,
-                        input.repo_files,
-                        input.all_pr_files
-                    ));
+                out.records[qi]["filesReadOutside"] = json!(
+                    crate::coverage_report::repo_files_opened(&calls, input.repo_files)
+                );
             }
         }
         let q = &out.questions[qi];

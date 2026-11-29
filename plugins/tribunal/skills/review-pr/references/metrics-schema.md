@@ -1316,17 +1316,20 @@ these fields changes what is reviewed or the verdict.
 `filesRead` lists only files the PR changes, so a row could not say whether a
 lens or a question opened a caller, a callee or a config file elsewhere in the
 repository. These fields name those files. The engine lists the files tracked
-at the pinned checkout (`git ls-files`) and counts a file when a tool call
-names it whole, by the rule of `lensCost[].filesOpened`: a Read, a `sed`, a
-`cat`, a `grep` over that file or a `git show <sha>:<path>`. A path that ends
-in another repo path counts once, as the longer one. Files outside the
-repository, such as `dependencySources` checkouts, are not listed. Nothing
-here changes what is reviewed or the verdict.
+at the pinned checkout (`git ls-files`), less every file of the PR, and counts
+one when a word of a tool call's command or path input is that file: relative
+to the checkout, or an absolute path through the checkout's directory. A Read,
+a `sed`, a `cat`, a `grep` over the file and a `git show <sha>:<path>` count. A
+description, a search pattern and the agent's own answer do not. A file of
+another directory, such as a `dependencySources` clone, is not taken for a
+repo file with the same ending. Not recognised: a path with a space in it, and
+a read after a `cd` into a subdirectory. In a split review every part counts
+against the whole PR. Nothing here changes what is reviewed or the verdict.
 
 | Field | Meaning |
 |---|---|
-| `lensCost[].filesReadOutside` | The repository's other files, those the PR does not change, that the lens named in a tool call, sorted. `null` when the lens left no transcript or the run had no pinned checkout to list. |
-| `scenarioQuestions.questions[].filesReadOutside` | The same for the dispatch that answered the question. Absent when the question was not asked, its dispatch left no transcript, or the run had no pinned checkout. |
+| `lensCost[].filesReadOutside` | The repository's files the PR does not change that the lens opened, sorted. `null` when the lens left no transcript, or when the run had no pinned checkout or `git ls-files` failed there (the run log says so). |
+| `scenarioQuestions.questions[].filesReadOutside` | The same for the dispatch that answered the question. Absent when the question was not asked, its dispatch left no transcript, or the run had no file list. |
 
 ## The posted-comment footer reads this row, it does not extend it
 
