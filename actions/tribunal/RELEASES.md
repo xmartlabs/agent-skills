@@ -27,6 +27,16 @@ own commit.
 
 Nothing yet.
 
+## v1.5.4 — bundles Tribunal 115.11.0
+
+Tag `tribunal-action-v1.5.4` (and `tribunal-action-v1`) at `e23c46f`. Bundled Tribunal plugin
+`115.11.0` with binary `tribunal-rust-v115.11.0`. The action's own code is unchanged.
+
+- A full review of a pull request above 1,000 changed lines is cut into 2 to 4 parts by module, and
+  the lenses and scenario questions run once per part. The review, the posted comment and the
+  metrics row stay one. On such pull requests a review costs about twice as much and puts more
+  findings in the report. Pull requests up to 1,000 lines are reviewed as before.
+
 ## v1.5.3 — bundles Tribunal 115.10.0
 
 Tag `tribunal-action-v1.5.3` (and `tribunal-action-v1`) at `9b15a47`. Bundled Tribunal plugin
