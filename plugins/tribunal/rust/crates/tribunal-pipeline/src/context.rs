@@ -1058,6 +1058,19 @@ pub async fn context_phase<A: Agent>(
             "incrementalFallback": plan.incremental_fallback,
         });
         let mut summary = summary;
+        // How many parts a real run would review this PR in (1: one pass).
+        let split_parts = if args.no_split
+            || args.lenses.is_some()
+            || plan.incremental_scope.is_some()
+            || plan.churn <= crate::split::SPLIT_ABOVE_LINES
+        {
+            1
+        } else {
+            let name = repo.rsplit('/').next().unwrap_or(repo);
+            crate::split::plan_parts(&crate::split::file_churn(&pr_context, &plan.files), name)
+                .len()
+        };
+        summary["splitParts"] = json!(split_parts);
         for (key, value) in preflight_partition_fields(&plan) {
             summary[key.as_str()] = value;
         }

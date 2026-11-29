@@ -82,7 +82,8 @@ pub fn plan_parts(files: &[(String, f64)], repo_name: &str) -> Vec<Vec<String>> 
         .collect();
     order.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let churn: f64 = order.iter().map(|o| o.2).sum();
-    let k = part_count(churn).min(order.len());
+    let weighted = order.iter().filter(|o| o.2 > 0.0).count();
+    let k = part_count(churn).min(weighted);
     if k <= 1 {
         return vec![order.into_iter().map(|o| o.1).collect()];
     }
@@ -107,6 +108,7 @@ pub fn plan_parts(files: &[(String, f64)], repo_name: &str) -> Vec<Vec<String>> 
     #[allow(clippy::cast_precision_loss)]
     let share = churn / k as f64;
     let (mut cap, mut floor) = ((1.5 * share).max(heaviest), 0.4 * share);
+    let mut rounds = 0;
     loop {
         let mut best = vec![vec![usize::MAX; n + 1]; k + 1];
         let mut back = vec![vec![0usize; n + 1]; k + 1];
@@ -140,8 +142,15 @@ pub fn plan_parts(files: &[(String, f64)], repo_name: &str) -> Vec<Vec<String>> 
                 .map(|(s, e)| order[s..e].iter().map(|o| o.1.clone()).collect())
                 .collect();
         }
-        cap *= 1.25;
-        floor *= 0.8;
+        // Each round widens the bounds; after enough of them any cut of
+        // k non-empty parts fits, so the loop ends.
+        rounds += 1;
+        if rounds >= 40 {
+            (cap, floor) = (f64::INFINITY, 0.0);
+        } else {
+            cap *= 1.25;
+            floor *= 0.8;
+        }
     }
 }
 
@@ -166,6 +175,63 @@ pub fn file_churn(pr_context: &Value, files: &[String]) -> Vec<(String, f64)> {
         .collect()
 }
 
+/// The two paths a `diff --git` header names, unquoted or in git's quoted
+/// form (`"a/caf\303\251.py"`), without their `a/` and `b/` prefixes.
+fn header_paths(line: &str) -> Vec<String> {
+    let rest = line.trim_end().trim_start_matches("diff --git ");
+    if rest.starts_with('"') || rest.ends_with('"') {
+        let mut paths = Vec::new();
+        let mut chars = rest.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '"' {
+                let mut bytes = Vec::new();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => match chars.next() {
+                            Some(d @ '0'..='7') => {
+                                let mut v = d.to_digit(8).unwrap_or(0);
+                                for _ in 0..2 {
+                                    if let Some(e) = chars.peek().and_then(|e| e.to_digit(8)) {
+                                        v = v * 8 + e;
+                                        chars.next();
+                                    }
+                                }
+                                bytes.push(u8::try_from(v).unwrap_or(b'?'));
+                            }
+                            Some('t') => bytes.push(b'\t'),
+                            Some('n') => bytes.push(b'\n'),
+                            Some(o) => bytes.extend(o.to_string().as_bytes()),
+                            None => {}
+                        },
+                        o => bytes.extend(o.to_string().as_bytes()),
+                    }
+                }
+                paths.push(String::from_utf8_lossy(&bytes).into_owned());
+            } else if c != ' ' {
+                let mut word = c.to_string();
+                while let Some(&n) = chars.peek() {
+                    if n == ' ' {
+                        break;
+                    }
+                    word.push(n);
+                    chars.next();
+                }
+                paths.push(word);
+            }
+        }
+        return paths
+            .into_iter()
+            .map(|p| p.get(2..).unwrap_or("").to_owned())
+            .collect();
+    }
+    let rest = rest.strip_prefix("a/").unwrap_or(rest);
+    vec![
+        rest.split(" b/").next().unwrap_or("").to_owned(),
+        rest.rsplit(" b/").next().unwrap_or("").to_owned(),
+    ]
+}
+
 /// A copy of `pr_context` narrowed to `keep`: its files, its `fileChurn`
 /// entries, and the sections of the diff that touch them, written beside the
 /// diff as `<diff>.<tag>`, with the counts that follow.
@@ -185,10 +251,8 @@ pub fn restrict(pr_context: &Value, keep: &[String], tag: &str) -> Result<Value,
             .map_err(|e| format!("cannot read {diff_path}: {e}"))?;
         let (mut part, mut on, mut added, mut removed) = (String::new(), false, 0u64, 0u64);
         for line in text.split_inclusive('\n') {
-            if let Some(rest) = line.strip_prefix("diff --git a/") {
-                let old = rest.split(" b/").next().unwrap_or("");
-                let new = rest.rsplit(" b/").next().unwrap_or("").trim_end();
-                on = kept(old) || kept(new);
+            if line.starts_with("diff --git ") {
+                on = header_paths(line).iter().any(|p| kept(p));
             }
             if on {
                 if line.starts_with('+') && !line.starts_with("+++") {
@@ -212,6 +276,15 @@ pub fn restrict(pr_context: &Value, keep: &[String], tag: &str) -> Result<Value,
             .filter(|e| js::get(e, "file").and_then(Value::as_str).is_some_and(kept))
             .cloned()
             .collect();
+        if diff_path.is_empty() {
+            // No diff to count from: the part's size is its files' churn.
+            let churn: f64 = narrowed
+                .iter()
+                .filter_map(|e| js::get(e, "churn").and_then(Value::as_f64))
+                .sum();
+            out["additions"] = json!(churn);
+            out["deletions"] = json!(0);
+        }
         out["fileChurn"] = Value::Array(narrowed);
     }
     let files: Vec<String> = js::get(pr_context, "files")
@@ -284,6 +357,40 @@ mod tests {
     }
 
     #[test]
+    fn weightless_files_never_hang_the_cut() {
+        let files = [
+            f("a/big.py", 1500.0),
+            f("package-lock.json", 900.0),
+            f("img.svg", 10.0),
+        ];
+        assert_eq!(plan_parts(&files, "acme").len(), 1);
+        let files = [
+            f("a/x.py", 1500.0),
+            f("b/y.py", 1500.0),
+            f("uv.lock", 9000.0),
+        ];
+        let parts = plan_parts(&files, "acme");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts.iter().map(Vec::len).sum::<usize>(), 3);
+    }
+
+    #[test]
+    fn header_paths_read_plain_and_quoted_headers() {
+        assert_eq!(
+            header_paths("diff --git a/src/x.py b/src/x.py\n"),
+            vec!["src/x.py", "src/x.py"]
+        );
+        assert_eq!(
+            header_paths("diff --git \"a/caf\\303\\251.py\" \"b/caf\\303\\251.py\"\n"),
+            vec!["caf\u{e9}.py", "caf\u{e9}.py"]
+        );
+        assert_eq!(
+            header_paths("diff --git a/old.py b/new.py"),
+            vec!["old.py", "new.py"]
+        );
+    }
+
+    #[test]
     fn one_huge_file_does_not_stop_the_cut() {
         let files = [
             f("a/big.py", 4000.0),
@@ -325,6 +432,13 @@ mod tests {
         let text = std::fs::read_to_string(part["diffPath"].as_str().unwrap()).unwrap();
         assert!(text.contains("src/a/x.py") && !text.contains("src/b/y.py"));
         assert!(part["diffPath"].as_str().unwrap().ends_with(".part1"));
+        let mut no_diff = pr.clone();
+        no_diff["diffPath"] = json!("");
+        let part = restrict(&no_diff, &["src/b/y.py".to_owned()], "part2").unwrap();
+        assert_eq!(
+            (part["additions"].clone(), part["deletions"].clone()),
+            (json!(2.0), json!(0))
+        );
         assert_eq!(
             pr["files"],
             json!(["src/a/x.py", "src/b/y.py"]),

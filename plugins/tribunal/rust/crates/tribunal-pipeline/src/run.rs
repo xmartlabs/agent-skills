@@ -387,17 +387,39 @@ pub async fn run_review<A: Agent>(
     let parts = split_parts(args, &rc, &prepared.repo, logs);
     let mut passes = Vec::new();
     let mut before_dispatch = lenses_started.elapsed().as_secs_f64();
-    let split = if parts.len() > 1 {
+    // Every part is built before the first dispatch, so a part that cannot
+    // be built costs nothing and the review falls back to one pass.
+    let part_contexts: Vec<ReviewContext> = if parts.len() > 1 {
+        match parts
+            .iter()
+            .enumerate()
+            .map(|(i, files)| part_context(args, &prepared, &rc, files, i + 1))
+            .collect::<Result<Vec<_>, String>>()
+        {
+            Ok(built) => built,
+            Err(e) => {
+                logs.push(format!("Split review not used, one lens pass instead: {e}"));
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let split = if part_contexts.is_empty() {
+        None
+    } else {
         let mut lines = Vec::new();
-        for (i, files) in parts.iter().enumerate() {
-            let mut part = part_context(args, &prepared, &rc, files, i + 1)?;
+        let (mut budget, mut groups) = (0.0, 0.0);
+        let count = part_contexts.len();
+        for (i, mut part) in part_contexts.into_iter().enumerate() {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             lines.push(part.plan.churn.round() as u64);
+            budget += part.plan.lens_budget;
+            groups += part.plan.group_count;
             logs.push(format!(
-                "Split part {} of {}: {} files, {} changed lines, {} lenses.",
+                "Split part {} of {count}: {} files, {} changed lines, {} lenses.",
                 i + 1,
-                parts.len(),
-                files.len(),
+                part.plan.files.len(),
                 part.plan.churn,
                 part.plan.lens_plan.len()
             ));
@@ -422,12 +444,17 @@ pub async fn run_review<A: Agent>(
             passes.push(pass);
         }
         rc.plan.lens_plan = passes.iter().flat_map(|p| p.slots.clone()).collect();
+        // The merged plan's budget and groups are the parts' own, so a later
+        // part's lenses do not read as over the whole-PR budget.
+        rc.plan.lens_budget = budget;
+        rc.plan.group_count = groups;
         #[allow(clippy::cast_precision_loss)]
         {
             rc.plan.lens_count = rc.plan.lens_plan.len() as f64;
         }
-        Some(json!({"parts": parts.len(), "files": parts, "lines": lines}))
-    } else {
+        Some(json!({"parts": count, "files": parts, "lines": lines}))
+    };
+    if split.is_none() {
         let pass = lens_pass(
             agent,
             rt,
@@ -447,8 +474,7 @@ pub async fn run_review<A: Agent>(
         .await?;
         before_dispatch += pass.prep_seconds;
         passes.push(pass);
-        None
-    };
+    }
     let after_dispatch = std::time::Instant::now();
     let lens_seconds: f64 = passes.iter().map(|p| p.lens_seconds).sum();
     let setup = if split.is_some() {
@@ -591,6 +617,7 @@ fn part_context(
     let mut part = rc.clone();
     part.delivery.diff_path = js::get(&pr_context, "diffPath")
         .and_then(Value::as_str)
+        .filter(|p| !p.trim().is_empty())
         .map(str::to_owned)
         .or_else(|| rc.delivery.diff_path.clone());
     part.delivery.diff_bytes = js::get(&pr_context, "diffBytes").and_then(Value::as_f64);
@@ -854,6 +881,11 @@ fn merge_question_outcomes(
         merged.dispatches.extend(q.dispatches);
         merged.seconds += q.seconds;
         merged.records.extend(q.records);
+    }
+    for (i, record) in merged.records.iter_mut().enumerate() {
+        if record.get("position").is_some() {
+            record["position"] = json!(i + 1);
+        }
     }
     merged.setup = Some(setup.clone());
     Some(merged)
