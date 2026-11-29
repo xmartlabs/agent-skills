@@ -44,6 +44,9 @@ pub struct RunArgs {
     pub thread_before: String,
     pub bot_comments: bool,
     pub full: bool,
+    /// `--no-split`: review a large pull request in one lens pass instead of
+    /// one pass per module part ([`crate::split`]).
+    pub no_split: bool,
     pub since: String,
     pub lenses: Option<Value>,
     /// `--light-no-logic`: exclude built-in non-behavioral files from lenses.
