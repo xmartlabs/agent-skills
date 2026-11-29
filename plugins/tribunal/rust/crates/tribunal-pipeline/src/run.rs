@@ -391,7 +391,8 @@ pub async fn run_review<A: Agent>(
         let mut lines = Vec::new();
         for (i, files) in parts.iter().enumerate() {
             let mut part = part_context(args, &prepared, &rc, files, i + 1)?;
-            lines.push(part.plan.churn);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            lines.push(part.plan.churn.round() as u64);
             logs.push(format!(
                 "Split part {} of {}: {} files, {} changed lines, {} lenses.",
                 i + 1,
