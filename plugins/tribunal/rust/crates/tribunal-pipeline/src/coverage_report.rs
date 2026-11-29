@@ -11,7 +11,7 @@
 //!   lens's own tool calls touched. The critic writes prose, so the match is
 //!   by name against the commands the lenses ran and is a heuristic.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -187,6 +187,35 @@ pub fn files_opened(calls: &[Call], files: &[String]) -> Vec<String> {
         })
         .cloned()
         .collect()
+}
+
+/// The files of the reviewed repo, other than `pr_files`, that some tool call
+/// names as a whole path, by the same rule as [`files_opened`]. `repo_files`
+/// is every file tracked at the pinned checkout, so a call is read in one
+/// pass over its path-like words instead of one search per repo file. A word
+/// counts once, as its longest suffix that is a repo file, so a read of
+/// `docs/README.md` does not also count a root `README.md`.
+#[must_use]
+pub fn repo_files_opened(
+    calls: &[Call],
+    repo_files: &HashSet<String>,
+    pr_files: &[String],
+) -> Vec<String> {
+    let is_path_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/');
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    for call in calls.iter().filter(|c| c.name != "StructuredOutput") {
+        for word in call.text.split(|c: char| !is_path_char(c)) {
+            let word = word.trim_end_matches('.');
+            let starts = std::iter::once(0).chain(word.match_indices('/').map(|(i, _)| i + 1));
+            if let Some(path) = starts
+                .into_iter()
+                .find_map(|at| repo_files.get(&word[at..]))
+            {
+                out.insert(path.clone());
+            }
+        }
+    }
+    out.into_iter().filter(|f| !pr_files.contains(f)).collect()
 }
 
 /// A sentence of the critic's answer that says something was not checked.
@@ -607,6 +636,33 @@ mod tests {
         assert_eq!(
             files_opened(&calls, &files),
             ["src/a.ts", "src/b.ts", "src/e.ts"]
+        );
+        let repo: HashSet<String> = files.iter().cloned().collect();
+        assert_eq!(
+            repo_files_opened(&calls, &repo, &[]),
+            files_opened(&calls, &files),
+            "the repo-wide reader counts by the same rule"
+        );
+        assert_eq!(
+            repo_files_opened(&calls, &repo, &["src/a.ts".to_owned()]),
+            ["src/b.ts", "src/e.ts"],
+            "a PR file is not a read outside the PR"
+        );
+    }
+
+    #[test]
+    fn a_read_outside_the_pr_counts_once_as_its_longest_repo_path() {
+        let repo: HashSet<String> = ["README.md", "docs/README.md", "pkg/util.py"]
+            .map(String::from)
+            .into_iter()
+            .collect();
+        let calls = [
+            bash("cd /tmp/wt; cat docs/README.md; sed -n 1,9p ./pkg/util.py"),
+            call("Read", "/tmp/wt/vendor/pkg/util.py.bak"),
+        ];
+        assert_eq!(
+            repo_files_opened(&calls, &repo, &[]),
+            ["docs/README.md", "pkg/util.py"]
         );
     }
 

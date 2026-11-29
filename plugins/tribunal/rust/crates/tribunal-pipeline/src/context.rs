@@ -3,7 +3,9 @@
 //! workflow hands a mechanic runs natively here; the one model call left is
 //! the thread harvest, which writes the decisions no script can.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
@@ -812,6 +814,23 @@ pub struct ReviewContext {
     pub dependents: String,
     pub section_index: Option<Value>,
     pub methodology_line: String,
+    /// Every file tracked at the pinned checkout, empty when the run has no
+    /// pinned checkout or `git ls-files` failed. It tells a read of a repo
+    /// file outside the PR from any other path a tool call names.
+    pub repo_files: Arc<HashSet<String>>,
+}
+
+/// The files `git ls-files` lists in `dir`, or an empty set when it fails.
+pub async fn tracked_files(tools: &Tools, dir: &str) -> HashSet<String> {
+    match tools.git(&["-C", dir, "ls-files", "-z"], None).await {
+        Ok(out) if out.code == Some(0) => out
+            .stdout
+            .split('\0')
+            .filter(|f| !f.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        _ => HashSet::new(),
+    }
 }
 
 /// What the partition did, for the preflight summary, so two plans can be
@@ -1129,6 +1148,11 @@ pub async fn context_phase<A: Agent>(
         None
     };
     let dependents = dependents_block(blast.as_ref())?;
+    let repo_files = if pinned {
+        tracked_files(&rt.tools, &to_js_string(js::get(&head_pin, "path"))).await
+    } else {
+        HashSet::new()
+    };
 
     let delivery = DiffDelivery {
         diff_path: (!diff_path.is_empty()).then(|| diff_path.clone()),
@@ -1146,6 +1170,7 @@ pub async fn context_phase<A: Agent>(
         dependents,
         section_index,
         methodology_line: methodology_line(&prepared.methodology_path),
+        repo_files: Arc::new(repo_files),
     })))
 }
 
@@ -1158,5 +1183,41 @@ pub fn reviewer_cwd(rc: &ReviewContext, rt: &Runtime) -> PathBuf {
             PathBuf::from(p)
         }
         _ => rt.operator.cwd.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tracked_files_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tracked_files_lists_the_checkout_and_is_empty_off_a_repo() {
+        let dir = std::env::temp_dir().join(format!("tribunal-tracked-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("pkg")).unwrap();
+        std::fs::write(dir.join("pkg/a b.py"), "x").unwrap();
+        std::fs::write(dir.join("README.md"), "x").unwrap();
+        std::fs::write(dir.join("untracked.py"), "x").unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "pkg/a b.py", "README.md"]);
+        let tools = Tools::default();
+        let got = tracked_files(&tools, &dir.to_string_lossy()).await;
+        let want: HashSet<String> = ["pkg/a b.py", "README.md"].map(String::from).into();
+        assert_eq!(got, want, "tracked files only, a space kept in the name");
+        let off = dir.join("pkg");
+        std::fs::remove_dir_all(dir.join(".git")).unwrap();
+        assert!(tracked_files(&tools, &off.to_string_lossy())
+            .await
+            .is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

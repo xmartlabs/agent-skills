@@ -1311,6 +1311,23 @@ these fields changes what is reviewed or the verdict.
 | `repoPrivate` | Whether the reviewed repository is private, from `gh api repos/<repo>`: `true`, `false`, or `null` when that could not be read. Anything but `true` counts as public: the engine then reads no other repository it cannot confirm is public (`docs/project-profile.md`). |
 | `foreignReposDropped` | The other repositories in the profile's `conventionSources` and `crossRepoAnchors` that a public run did not read, because they are private or their visibility is unknown. `[]` otherwise. |
 
+## Fields added 2026-11-29 (repo files read outside the PR) (Rust rows only)
+
+`filesRead` lists only files the PR changes, so a row could not say whether a
+lens or a question opened a caller, a callee or a config file elsewhere in the
+repository. These fields name those files. The engine lists the files tracked
+at the pinned checkout (`git ls-files`) and counts a file when a tool call
+names it whole, by the rule of `lensCost[].filesOpened`: a Read, a `sed`, a
+`cat`, a `grep` over that file or a `git show <sha>:<path>`. A path that ends
+in another repo path counts once, as the longer one. Files outside the
+repository, such as `dependencySources` checkouts, are not listed. Nothing
+here changes what is reviewed or the verdict.
+
+| Field | Meaning |
+|---|---|
+| `lensCost[].filesReadOutside` | The repository's other files, those the PR does not change, that the lens named in a tool call, sorted. `null` when the lens left no transcript or the run had no pinned checkout to list. |
+| `scenarioQuestions.questions[].filesReadOutside` | The same for the dispatch that answered the question. Absent when the question was not asked, its dispatch left no transcript, or the run had no pinned checkout. |
+
 ## The posted-comment footer reads this row, it does not extend it
 
 Every posted GitHub comment ends with one `<sub>...</sub>` metadata line —
