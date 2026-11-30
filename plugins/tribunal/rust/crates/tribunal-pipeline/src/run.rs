@@ -47,8 +47,8 @@ use crate::panel::{
 };
 use crate::plan::LensSlot;
 use crate::prompts::{
-    lens_dispatch_prompt, lens_system_prompt, DiffDelivery, DiffExposure, LensPromptInput,
-    LensReference, SHARED_REFERENCE_NOTICE,
+    lens_dispatch_prompt, lens_system_prompt, plain_lens_prompt, DiffDelivery, DiffExposure,
+    LensPromptInput, LensReference, PLAIN_LENS_SYSTEM, SHARED_REFERENCE_NOTICE,
 };
 use crate::questions::{
     generator_prompt, lenses_with_questions, rank_and_place, rank_prompt, ranking_setup,
@@ -817,6 +817,26 @@ async fn lens_pass<A: Agent>(
     let lens_schema = tasks
         .first()
         .map_or_else(schemas::findings, |t| t.schema.clone());
+    // The plain lens replaces the methodology lenses' request and system
+    // prompt only; the questions above keep the methodology lenses' setup and
+    // prompts, so the arm differs in the lenses alone.
+    let lens_dispatch_setup = if args.lens_plain {
+        let diff_block = lens_delivery.lens_diff_block(exposure)?;
+        for t in tasks.iter_mut().take(lens_count) {
+            t.prompt = plain_lens_prompt(
+                &pr_number,
+                &prepared.repo,
+                &rc.decisions.context_block,
+                &diff_block,
+            );
+        }
+        let mut plain = setup.clone();
+        plain.agent.body = PLAIN_LENS_SYSTEM.to_owned();
+        logs.push("Lens mode plain: one lens with a plain review prompt and no methodology; the scenario questions keep the methodology setup.".to_owned());
+        plain
+    } else {
+        setup.clone()
+    };
     let question_inputs = args.scenario_questions.map(|samples| QuestionInputs {
         lens_setup: &setup,
         answer_model: input.answer_model,
@@ -835,7 +855,14 @@ async fn lens_pass<A: Agent>(
         warmup,
         lens_seconds,
         questions,
-    } = lenses_with_questions(agent, &setup, &tasks, shared, question_inputs.as_ref()).await;
+    } = lenses_with_questions(
+        agent,
+        &lens_dispatch_setup,
+        &tasks,
+        shared,
+        question_inputs.as_ref(),
+    )
+    .await;
     let bot = if input.with_bot && dispatches.len() > lens_count {
         dispatches.split_off(lens_count).into_iter().next()
     } else {

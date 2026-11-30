@@ -3,7 +3,7 @@
 //! both; it posts nothing.
 //!
 //!   tribunal review --pr <n> [--repo <owner/name>] [--head-sha <sha>]
-//!     [--thread-before <iso>] [--full] [--no-split] [--since <sha>] [--lenses <n>] [--light-no-logic] [--partition churn|cohesion] [--lens-samples <n>]
+//!     [--thread-before <iso>] [--full] [--no-split] [--since <sha>] [--lenses <n>] [--light-no-logic] [--lens-mode plain|methodology] [--partition churn|cohesion] [--lens-samples <n>]
 //!     [--scenario-questions <n>|--no-scenario-questions] [--question-model <id>] [--refuters|--no-refuters]
 //!     [--block-min-worth <n>|--no-block-min-worth] [--block-pre-existing]
 //!     [--context <text>] [--bot-comments] [--runtime-confirm] [--model <id>] [--preflight]
@@ -53,7 +53,7 @@ fn usage() -> ExitCode {
     eprintln!("usage: tribunal override --ts <row ts> --title <finding title prefix> (--direction reinstated|rejected|withdrawn | --severity nit|important) --reason <how it was checked> [--by <login>] [--verified-at <sha>] [--dry-run]");
     eprintln!("usage: tribunal selfcheck [--apply] [--no-battery] [--model <id>] [--effort <level>] [--out <file>]");
     eprintln!("usage: tribunal post --from <run.json> [--verdict approve|request-changes|comment] [--delta|--edit-existing] [--over-own-review] [--over-standing-review] [--model <id>] [--effort <level>]");
-    eprintln!("usage: tribunal review --pr <n> [--repo <owner/name>] [--profile <path> [--rules <path>]] [--head-sha <sha>] [--thread-before <iso>] [--full] [--no-split] [--since <sha>] [--lenses <n>] [--light-no-logic] [--partition churn|cohesion] [--lens-samples <n>] [--scenario-questions <n>|--no-scenario-questions] [--question-model <id>] [--refuters|--no-refuters] [--block-min-worth <n>|--no-block-min-worth] [--block-pre-existing] [--context <text>] [--bot-comments] [--runtime-confirm] [--model <id>] [--preflight] [--max-panels <n>] [--prior-verify <n>] [--max-agents <n>] [--concurrency <n>] [--effort <level>] [--codex|--no-codex] [--gemini|--no-gemini] [--batch-panels|--no-batch-panels] [--max-output-tokens <n>] [--post|--no-post] [--out <file>]");
+    eprintln!("usage: tribunal review --pr <n> [--repo <owner/name>] [--profile <path> [--rules <path>]] [--head-sha <sha>] [--thread-before <iso>] [--full] [--no-split] [--since <sha>] [--lenses <n>] [--light-no-logic] [--lens-mode plain|methodology] [--partition churn|cohesion] [--lens-samples <n>] [--scenario-questions <n>|--no-scenario-questions] [--question-model <id>] [--refuters|--no-refuters] [--block-min-worth <n>|--no-block-min-worth] [--block-pre-existing] [--context <text>] [--bot-comments] [--runtime-confirm] [--model <id>] [--preflight] [--max-panels <n>] [--prior-verify <n>] [--max-agents <n>] [--concurrency <n>] [--effort <level>] [--codex|--no-codex] [--gemini|--no-gemini] [--batch-panels|--no-batch-panels] [--max-output-tokens <n>] [--post|--no-post] [--out <file>]");
     eprintln!("usage: tribunal panel --pr <n> --repo <owner/name> --head-sha <sha> --findings <file.json> [--thread-before <iso>] [--codex|--no-codex] [--gemini|--no-gemini] [--batch-panels|--no-batch-panels] [--model <id>] [--effort <level>] [--out <file>]");
     ExitCode::from(2)
 }
@@ -240,6 +240,15 @@ fn parse(argv: &[String]) -> Result<Cli, String> {
                 args.lenses = Some(json!(n));
             }
             "--light-no-logic" => args.light_no_logic = true,
+            "--lens-mode" => match value(&mut it, a)?.as_str() {
+                "plain" => args.lens_plain = true,
+                "methodology" => args.lens_plain = false,
+                other => {
+                    return Err(format!(
+                        "--lens-mode takes plain or methodology, got {other}"
+                    ))
+                }
+            },
             "--partition" => {
                 let mode = value(&mut it, a)?;
                 if !matches!(mode.as_str(), "churn" | "cohesion") {
@@ -359,6 +368,9 @@ fn parse(argv: &[String]) -> Result<Cli, String> {
     args.no_refuters = !refuters
         .unwrap_or(args.codex == Some(true) || args.gemini == Some(true) || args.runtime_confirm);
     args.no_refuters_by_flag = refuters == Some(false);
+    if args.lens_plain && args.lenses.is_none() {
+        args.lenses = Some(json!(1));
+    }
     if policy.effort.is_none() {
         policy.effort = operator_effort();
         policy.effort_source = policy.effort.as_ref().map(|_| "operator-settings".into());
@@ -1669,6 +1681,20 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert!(parse(&missing).is_err());
+    }
+
+    #[test]
+    fn lens_mode_plain_is_opt_in_and_forces_one_lens() {
+        let arg = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let off = parse(&arg(&["--pr", "7"])).unwrap().args;
+        assert!(!off.lens_plain);
+        assert_eq!(off.lenses, None);
+        let on = parse(&arg(&["--pr", "7", "--lens-mode", "plain"]))
+            .unwrap()
+            .args;
+        assert!(on.lens_plain);
+        assert_eq!(on.lenses, Some(json!(1)));
+        assert!(parse(&arg(&["--pr", "7", "--lens-mode", "loose"])).is_err());
     }
 
     #[test]
