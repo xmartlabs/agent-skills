@@ -87,6 +87,7 @@ async fn questions_are_generated_merged_routed_and_answered_one_per_dispatch() {
             lens_schema: &schema,
             generator_prompt: GENERATOR_PROMPT.to_owned(),
             pr_files: &pr_files,
+            repo_files: &tribunal_pipeline::coverage_report::RepoFiles::default(),
             blast_radius: None,
         },
     )
@@ -213,6 +214,7 @@ async fn a_generator_that_returns_nothing_asks_nothing() {
             lens_schema: &schema,
             generator_prompt: GENERATOR_PROMPT.to_owned(),
             pr_files: &[],
+            repo_files: &tribunal_pipeline::coverage_report::RepoFiles::default(),
             blast_radius: None,
         },
     )
@@ -348,6 +350,51 @@ async fn a_question_finding_below_worth_four_leaves_the_body_unless_many_raised_
     assert!(basis.contains("worth four") && basis.contains("worth two raised by five"));
 }
 
+#[tokio::test]
+async fn a_question_finding_two_candidates_agree_on_stays_in_the_body_and_never_blocks() {
+    use tribunal_pipeline::questions::{rank_and_place, rank_prompt, RANKED_BELOW_BLOCKING};
+    let fake = FakeAgent::new().answer(
+        "question-rank",
+        FakeAnswer::Structured(json!({"ranking": [
+            {"id": "1", "worth": 2}, {"id": "2", "worth": 3}, {"id": "3", "worth": 1},
+            {"id": "4", "worth": 2}, {"id": "5", "worth": 3}
+        ]})),
+    );
+    let mut surviving = vec![
+        result("worth two raised by two", QUESTION_LENS, 2),
+        result("worth three raised by three", QUESTION_LENS, 3),
+        result("worth one raised by three", QUESTION_LENS, 3),
+        result("worth two raised by one", QUESTION_LENS, 1),
+        result("worth three raised by one", QUESTION_LENS, 1),
+    ];
+    let mut aside = Vec::new();
+    let prompt = rank_prompt("acme/web-app", "12", "abc123", &surviving);
+    let s = setup();
+    let (_, summary) = rank_and_place(&fake, &s, prompt, &mut surviving, &mut aside, None).await;
+    let titles = |v: &[serde_json::Value]| -> Vec<String> {
+        v.iter()
+            .map(|r| r["finding"]["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        titles(&surviving),
+        ["worth two raised by two", "worth three raised by three"]
+    );
+    assert_eq!(
+        titles(&aside),
+        [
+            "worth one raised by three",
+            "worth two raised by one",
+            "worth three raised by one"
+        ]
+    );
+    assert!(surviving
+        .iter()
+        .all(|r| r["finding"][RANKED_BELOW_BLOCKING] == json!(true)));
+    assert_eq!(summary["belowBlocking"], json!(2));
+    assert_eq!(summary["movedToQuestionsToReview"], json!(3));
+}
+
 /// The ranking's worth reaches the metrics row on every finding it scored,
 /// so a threshold can be tried again offline; a finding it did not score
 /// keeps the row's shape.
@@ -403,6 +450,7 @@ async fn a_question_about_a_file_with_no_logic_is_not_answered() {
             lens_schema: &schema,
             generator_prompt: GENERATOR_PROMPT.to_owned(),
             pr_files: &pr_files,
+            repo_files: &tribunal_pipeline::coverage_report::RepoFiles::default(),
             blast_radius: None,
         },
     )
@@ -475,6 +523,7 @@ async fn the_answers_run_at_twice_the_run_concurrency() {
             lens_schema: &schema,
             generator_prompt: GENERATOR_PROMPT.to_owned(),
             pr_files: &pr_files,
+            repo_files: &tribunal_pipeline::coverage_report::RepoFiles::default(),
             blast_radius: None,
         },
     )
@@ -545,6 +594,7 @@ async fn the_questions_run_beside_the_lenses_not_after_them() {
         lens_schema: &schema,
         generator_prompt: GENERATOR_PROMPT.to_owned(),
         pr_files: &pr_files,
+        repo_files: &tribunal_pipeline::coverage_report::RepoFiles::default(),
         blast_radius: None,
     };
     let out = tokio::time::timeout(
@@ -642,4 +692,70 @@ fn the_ranking_runs_without_questions_only_under_block_min_worth() {
         ranking_setup(Some(&q), Some(&lens), None).map(|s| s.model.as_str()),
         Some("question-stage-model")
     );
+}
+
+#[tokio::test]
+async fn a_question_records_the_repo_files_it_read_outside_the_pr() {
+    let dir = std::env::temp_dir().join(format!("tribunal-q-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let transcript = dir.join("question_1.jsonl");
+    std::fs::write(
+        &transcript,
+        concat!(
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cd /wt; sed -n 1,40p src/jobs/sync.ts; cat src/jobs/caller.ts src/web/Banner.tsx"}}]}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let fake = FakeAgent::new()
+        .answer(
+            "questions:1",
+            FakeAnswer::Structured(json!({"questions": [
+                {"file": "src/jobs/sync.ts", "line": 40, "question": "If the provider returns 503, does the job retry?"}
+            ]})),
+        )
+        .answer("question:1", FakeAnswer::Structured(json!({"findings": []})))
+        .transcript("question:1", &transcript);
+    let s = setup();
+    let prompts = ["LENS ONE PROMPT".to_owned()];
+    let files = [None];
+    let in_scope = ["src/jobs/sync.ts".to_owned()];
+    let repo = tribunal_pipeline::coverage_report::RepoFiles::new(
+        "/wt",
+        [
+            "src/jobs/sync.ts",
+            "src/jobs/caller.ts",
+            "src/web/Banner.tsx",
+        ]
+        .map(String::from)
+        .into(),
+        &[
+            "src/jobs/sync.ts".to_owned(),
+            "src/web/Banner.tsx".to_owned(),
+        ],
+    );
+    let schema = schemas::findings();
+    let inputs = |repo_files| QuestionInputs {
+        lens_setup: &s,
+        answer_model: "claude-haiku-5-5",
+        samples: 1,
+        lens_prompts: &prompts,
+        lens_files: &files,
+        lens_schema: &schema,
+        generator_prompt: GENERATOR_PROMPT.to_owned(),
+        pr_files: &in_scope,
+        repo_files,
+        blast_radius: None,
+    };
+    let out = question_stage(&fake, &inputs(&repo)).await;
+    assert_eq!(out.records[0]["filesRead"], json!(["src/jobs/sync.ts"]));
+    assert_eq!(
+        out.records[0]["filesReadOutside"],
+        json!(["src/jobs/caller.ts"]),
+        "a file of the whole PR is not outside it, though this pass's scope left it out"
+    );
+    let unknown = tribunal_pipeline::coverage_report::RepoFiles::default();
+    let out = question_stage(&fake, &inputs(&unknown)).await;
+    assert!(out.records[0].get("filesReadOutside").is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
 }

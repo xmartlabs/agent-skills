@@ -236,6 +236,16 @@ pub const RANK_PROMPT: &str = "You rank the findings of one code review of a pul
 pub const KEEP_WORTH: u64 = 4;
 pub const KEEP_SUPPORT: usize = 4;
 
+/// A question finding below [`KEEP_WORTH`] also stays in the report when at
+/// least [`AGREED_SUPPORT`] candidates were merged into it and the ranking
+/// gives it at least [`AGREED_WORTH`]. It never blocks. On 12 pinned runs over
+/// public Python pull requests, 8 of the 24 findings this keeps were defects
+/// the author later fixed, against 4 of the 166 raised by one candidate alone.
+/// On 8 TypeScript pull requests it kept 13 more, as often real as the
+/// question findings already in the report.
+pub const AGREED_SUPPORT: usize = 2;
+pub const AGREED_WORTH: u64 = 2;
+
 /// The `placement` a moved finding carries, which keeps it out of the verdict.
 pub const LOWER_PRIORITY: &str = "lower-priority-question";
 
@@ -372,7 +382,11 @@ pub fn worths(answer: Option<&Value>, count: usize) -> Vec<Option<u64>> {
 pub fn keeps(worth: Option<u64>, support: usize) -> bool {
     match worth {
         None => true,
-        Some(w) => w >= KEEP_WORTH || support >= KEEP_SUPPORT,
+        Some(w) => {
+            w >= KEEP_WORTH
+                || support >= KEEP_SUPPORT
+                || (support >= AGREED_SUPPORT && w >= AGREED_WORTH)
+        }
     }
 }
 
@@ -549,6 +563,8 @@ pub struct QuestionInputs<'a> {
     pub lens_schema: &'a Value,
     pub generator_prompt: String,
     pub pr_files: &'a [String],
+    /// The repo files outside the whole PR, empty when unknown.
+    pub repo_files: &'a crate::coverage_report::RepoFiles,
     pub blast_radius: Option<&'a Value>,
 }
 
@@ -666,10 +682,14 @@ pub async fn question_stage<A: Agent>(agent: &A, input: &QuestionInputs<'_>) -> 
     let results = run_all(agent, answer_concurrency, asks).await;
     for ((label, res), qi) in labels.into_iter().zip(results).zip(routed) {
         if let Some(path) = res.transcript.as_deref() {
-            out.records[qi]["filesRead"] = json!(crate::coverage_report::files_opened(
-                &crate::coverage_report::calls_in_transcript(path),
-                input.pr_files,
-            ));
+            let calls = crate::coverage_report::calls_in_transcript(path);
+            out.records[qi]["filesRead"] =
+                json!(crate::coverage_report::files_opened(&calls, input.pr_files));
+            if !input.repo_files.is_empty() {
+                out.records[qi]["filesReadOutside"] = json!(
+                    crate::coverage_report::repo_files_opened(&calls, input.repo_files)
+                );
+            }
         }
         let q = &out.questions[qi];
         if let Some(Value::Array(findings)) = answer_of(&res)

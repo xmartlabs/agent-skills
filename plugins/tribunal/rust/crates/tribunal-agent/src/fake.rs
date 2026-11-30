@@ -2,6 +2,7 @@
 //! without a model, and records every request it was given.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde_json::Value;
@@ -26,6 +27,8 @@ pub struct FakeAgent {
     /// Answer for a label with no entry. `None` makes it a spawn failure, so
     /// a test that forgot a label fails loudly.
     fallback: Option<FakeAnswer>,
+    /// A saved transcript to report for a label, as the real agent does.
+    transcripts: HashMap<String, PathBuf>,
     calls: Mutex<Vec<DispatchRequest>>,
 }
 
@@ -38,6 +41,12 @@ impl FakeAgent {
     #[must_use]
     pub fn answer(mut self, label: impl Into<String>, a: FakeAnswer) -> Self {
         self.answers.insert(label.into(), a);
+        self
+    }
+
+    #[must_use]
+    pub fn transcript(mut self, label: impl Into<String>, path: impl Into<PathBuf>) -> Self {
+        self.transcripts.insert(label.into(), path.into());
         self
     }
 
@@ -96,7 +105,7 @@ impl Agent for FakeAgent {
             output,
             stderr_tail: String::new(),
             tool_calls: Vec::new(),
-            transcript: None,
+            transcript: self.transcripts.get(&req.label).cloned(),
         }
     }
 }

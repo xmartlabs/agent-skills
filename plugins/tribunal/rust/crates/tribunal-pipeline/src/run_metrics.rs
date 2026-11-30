@@ -20,6 +20,7 @@ use tribunal_core::profile::lens_foci::foci_label_for;
 use tribunal_core::profile::profile_lookup::risk_path_rules;
 
 use crate::context::{RunArgs, Runtime};
+use crate::coverage_report::RepoFiles;
 use crate::metrics::{metrics_row, MetricsScope};
 use crate::needs_human::NeedsHuman;
 use crate::persist::{
@@ -88,6 +89,21 @@ fn sectioning(section_index: Option<&Value>, pr_context: &Value) -> (bool, f64, 
 }
 
 /// `--thread-before` as the row records it: the instant the run read the
+/// The row's `languageSupport`: the languages of the pull request's files and
+/// the analyses the engine lacks for each.
+#[must_use]
+pub fn language_support(pr_files: &[String]) -> Value {
+    let s = tribunal_core::lang::support(pr_files);
+    json!({
+        "languages": s.languages,
+        "unsupported": s
+            .unsupported
+            .iter()
+            .map(|(language, capability)| json!({"language": language, "capability": capability}))
+            .collect::<Vec<_>>(),
+    })
+}
+
 /// thread up to, or `null` when it read the thread as it is.
 #[must_use]
 pub fn thread_before_of(args: &RunArgs) -> Value {
@@ -169,6 +185,7 @@ pub fn metrics_scope(
         project_rules_source: prepared.project_rules_source.clone(),
         conventions_manifest: prepared.conventions.manifest.clone().unwrap_or(Value::Null),
         methodology: prepared.methodology_layers.clone(),
+        language_support: language_support(&plan.all_pr_files),
         lens_labels: array(&review.labels),
         review_results: Value::Array(
             review
@@ -376,11 +393,15 @@ fn usd(x: f64) -> f64 {
 /// `unknown`. `files` is the review's scope and decides `forced`;
 /// `filesOpened` counts against `pr_files`, every file the PR changes, since
 /// an incremental re-review's lenses still read files outside its scope.
+/// `filesReadOutside` lists the repo files outside the PR a lens opened, from
+/// `repo_files`; it is `null` when the run had no list or no transcript.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn lens_cost(
     foci: &[Value],
     files: &[String],
     pr_files: &[String],
+    repo_files: &RepoFiles,
     lens_budget: f64,
     overridden: bool,
     profile: &Value,
@@ -404,7 +425,17 @@ pub fn lens_cost(
                 .and_then(Value::as_str)
                 .unwrap_or("unknown");
             let output: u64 = d.model_usage().values().map(|u| u.output_tokens).sum();
-            let opened = opened_by(d, pr_files);
+            let calls = d
+                .transcript
+                .as_deref()
+                .map(crate::coverage_report::calls_in_transcript);
+            let opened = calls
+                .as_ref()
+                .map(|c| crate::coverage_report::files_opened(c, pr_files));
+            let outside = calls
+                .as_ref()
+                .filter(|_| !repo_files.is_empty())
+                .map(|c| crate::coverage_report::repo_files_opened(c, repo_files));
             json!({
                 "lens": lens,
                 "why": if forced.contains(lens) { "forced" } else { "default" },
@@ -415,6 +446,7 @@ pub fn lens_cost(
                 "outputTokens": output,
                 "filesOpened": opened.as_ref().map(Vec::len),
                 "filesRead": opened,
+                "filesReadOutside": outside,
             })
         })
         .collect();
@@ -753,6 +785,7 @@ pub fn persist_phase(
         .enumerate()
         .map(|(i, d)| (if i < lenses { "lens" } else { "bot-vetting" }, d))
         .chain(review.warmup.iter().map(|d| ("cache-warmup", d)))
+        .chain(review.part_warmups.iter().map(|d| ("cache-warmup", d)))
         .chain(
             review
                 .questions
@@ -769,6 +802,7 @@ pub fn persist_phase(
         &foci,
         &plan.files,
         &plan.all_pr_files,
+        &review.context.repo_files,
         plan.lens_budget,
         plan.lenses_override.is_some(),
         &review.prepared.profile,
@@ -803,6 +837,7 @@ pub fn persist_phase(
         m["ranking"] = verify.question_rank.clone().unwrap_or(Value::Null);
         m
     });
+    metrics["split"] = review.split.clone().unwrap_or(Value::Null);
     metrics["noRefuters"] = json!(args.no_refuters);
     metrics["repoPrivate"] = json!(review.prepared.repo_private);
     metrics["foreignReposDropped"] = json!(review.prepared.foreign_repos_dropped);
@@ -1139,16 +1174,25 @@ mod tests {
             dispatch(0.2, 5, 50),
             dispatch(0.11119, 21, 70),
         ];
-        let rows = lens_cost(&foci, &files, &files, 2.0, false, &profile(), &lenses);
+        let rows = lens_cost(
+            &foci,
+            &files,
+            &files,
+            &RepoFiles::default(),
+            2.0,
+            false,
+            &profile(),
+            &lenses,
+        );
         assert_eq!(
             rows,
             json!([
                 {"lens": "migration", "why": "forced", "overBudget": false, "costUsd": 0.3,
-                 "toolUses": 8, "turns": 3, "outputTokens": 100, "filesOpened": null, "filesRead": null},
+                 "toolUses": 8, "turns": 3, "outputTokens": 100, "filesOpened": null, "filesRead": null, "filesReadOutside": null},
                 {"lens": "security", "why": "default", "overBudget": false, "costUsd": 0.2,
-                 "toolUses": 5, "turns": 3, "outputTokens": 50, "filesOpened": null, "filesRead": null},
+                 "toolUses": 5, "turns": 3, "outputTokens": 50, "filesOpened": null, "filesRead": null, "filesReadOutside": null},
                 {"lens": "correctness", "why": "default", "overBudget": true, "costUsd": 0.1112,
-                 "toolUses": 21, "turns": 3, "outputTokens": 70, "filesOpened": null, "filesRead": null},
+                 "toolUses": 21, "turns": 3, "outputTokens": 70, "filesOpened": null, "filesRead": null, "filesReadOutside": null},
             ])
         );
     }
@@ -1202,12 +1246,29 @@ mod tests {
             concat!(
                 r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/w/src/a.ts"}}]}}"#,
                 "\n",
-                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"StructuredOutput","input":{"summary":"src/b.ts"}}]}}"#,
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cd /w; sed -n 1,9p ./lib/c.py; git show abc:docs/README.md","description":"read lib/d.py"}}]}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"StructuredOutput","input":{"summary":"src/b.ts lib/d.py"}}]}}"#,
                 "\n",
             ),
         )
         .unwrap();
         let files = ["src/a.ts".to_owned(), "src/b.ts".to_owned()];
+        let repo = RepoFiles::new(
+            "/w",
+            [
+                "src/a.ts",
+                "src/b.ts",
+                "lib/c.py",
+                "lib/d.py",
+                "docs/README.md",
+                "README.md",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            &files,
+        );
         let mut read = dispatch(0.1, 2, 1);
         read.transcript = Some(transcript);
         let unsaved = dispatch(0.1, 1, 1);
@@ -1217,6 +1278,7 @@ mod tests {
             &[json!("c"), json!("s")],
             &in_scope,
             &files,
+            &repo,
             2.0,
             false,
             &profile(),
@@ -1224,8 +1286,25 @@ mod tests {
         );
         assert_eq!(rows[0]["filesOpened"], json!(1));
         assert_eq!(rows[0]["filesRead"], json!(["src/a.ts"]));
+        assert_eq!(
+            rows[0]["filesReadOutside"],
+            json!(["docs/README.md", "lib/c.py"]),
+            "repo files outside the PR; no suffix match, the description and the answer not counted"
+        );
         assert_eq!(rows[1]["filesOpened"], Value::Null);
         assert_eq!(rows[1]["filesRead"], Value::Null);
+        assert_eq!(rows[1]["filesReadOutside"], Value::Null);
+        let unknown_repo = lens_cost(
+            &[json!("c")],
+            &in_scope,
+            &files,
+            &RepoFiles::default(),
+            2.0,
+            false,
+            &profile(),
+            std::slice::from_ref(&read),
+        );
+        assert_eq!(unknown_repo[0]["filesReadOutside"], Value::Null);
         assert_eq!(
             pr_files_not_opened(&files, &[read.clone(), unsaved.clone()]),
             json!(["src/b.ts"])
@@ -1266,7 +1345,16 @@ mod tests {
     fn an_overridden_count_is_never_over_budget() {
         let foci = [json!("c"), json!("x")];
         let lenses = [dispatch(0.1, 1, 1), dispatch(0.1, 1, 1)];
-        let rows = lens_cost(&foci, &[], &[], 1.0, true, &profile(), &lenses);
+        let rows = lens_cost(
+            &foci,
+            &[],
+            &[],
+            &RepoFiles::default(),
+            1.0,
+            true,
+            &profile(),
+            &lenses,
+        );
         assert_eq!(rows[1]["overBudget"], json!(false));
         assert_eq!(rows[1]["lens"], json!("unknown"));
     }

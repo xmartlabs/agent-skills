@@ -46,6 +46,40 @@ The features below require Tribunal 115.9.0 or later; with `needs-human-label` o
 - With `verdict: suggested`, a raised flag turns an engine approval into a comment.
 - README: new section "Ask for a human review".
 
+## v1.5.4 — bundles Tribunal 115.11.0
+
+Tag `tribunal-action-v1.5.4` (and `tribunal-action-v1`) at `e23c46f`. Bundled Tribunal plugin
+`115.11.0` with binary `tribunal-rust-v115.11.0`. The action's own code is unchanged.
+
+- A full review of a pull request above 1,000 changed lines is cut into 2 to 4 parts by module, and
+  the lenses and scenario questions run once per part. The review, the posted comment and the
+  metrics row stay one. On such pull requests a review costs about twice as much and puts more
+  findings in the report. Pull requests up to 1,000 lines are reviewed as before.
+
+## v1.5.3 — bundles Tribunal 115.10.0
+
+Tag `tribunal-action-v1.5.3` (and `tribunal-action-v1`) at `9b15a47`. Bundled Tribunal plugin
+`115.10.0` with binary `tribunal-rust-v115.10.0`. The action's own code is unchanged.
+
+- A scenario-question finding ranked worth 2 or 3 stays in the report when two or three candidates
+  were merged into it, and never blocks. Before, it went to "Questions to review", which the posted
+  review leaves out, so a review now posts more findings.
+- One registry for the languages of the reviewed code. For Python: pytest file names count as tests,
+  a refuter's scope widens for a cited `.py` file, the pre-existing rule spares a `def` the pull
+  request newly calls, and a `backend` profile with `language: "python"` runs the Python reviewer.
+- A review logs the analyses it lacks for a language and records them as `languageSupport`.
+
+## v1.5.2 — bundles Tribunal 115.9.0
+
+Tag `tribunal-action-v1.5.2` (and `tribunal-action-v1`) at `16ff234`. Bundled Tribunal plugin
+`115.9.0` with binary `tribunal-rust-v115.9.0`. The action's own code is unchanged.
+
+- Lens prompts tell agents never to search from the filesystem root.
+- Before a review tree is removed, the engine kills any process still running inside it (Linux and
+  macOS), so a command an agent left behind does not outlive the review.
+- Metrics record the finding pairs a proximity veto kept apart.
+- The binary adds `tribunal corpus collect` and `tribunal corpus read`; a review does not use them.
+
 ## v1.5.1 — bundles Tribunal 115.8.0
 
 Tag `tribunal-action-v1.5.1` (and `tribunal-action-v1`) at `71027f2`. Bundled Tribunal plugin

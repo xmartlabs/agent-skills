@@ -397,6 +397,7 @@ your machine, or when the download fails, the review says why and stops.
 | `--post` / `--no-post` | Post without asking, or never post |
 | `--context "<text>"` | Decisions reviewers must not re-litigate |
 | `--full` | Re-review everything, ignoring the incremental baseline |
+| `--no-split` | Review a PR above 1,000 changed lines in one lens pass instead of 2 to 4 parts by module |
 | `--since <sha>` | Take this commit as the incremental baseline |
 | `--refuters` / `--no-refuters` | Run the refutation panel, which is off by default; `--codex`, `--gemini` and `--runtime-confirm` also run it, and `--no-refuters` keeps it off even with them (then no outside head, sweep or runtime case runs) |
 | `--block-min-worth <n>` / `--no-block-min-worth` | On by default with 5: a finding blocks only when the ranking gave it at least worth `n` (1 to 5). Below it, it stays in the report without blocking, under "Should fix" when rated 4 and under the nits otherwise. On a small pilot it left blockers on about 3 of 14 pull requests that never broke anything, against 11 of 14 with severity alone, and on about 7 of 14 that later broke, against 13 |

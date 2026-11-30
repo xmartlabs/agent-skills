@@ -29,6 +29,7 @@ pub mod run;
 pub mod run_metrics;
 pub mod schemas;
 pub mod selfcheck;
+pub mod split;
 pub mod synthesize;
 pub mod verdict_basis;
 pub mod verify;
