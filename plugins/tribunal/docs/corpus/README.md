@@ -101,12 +101,21 @@ The workspace builds into `target/` at the repository's root (`rust/.cargo/confi
 
 From inline review comments whose point the author acted on. Someone raised a point on some lines,
 and the author changed them: that is a good lead for a defect present at the commit the comment was
-made on. Two kinds of source find them, and both are on by default:
+made on. Three kinds of source find them, and all are on by default:
 
+- `author-reply`: any inline comment, by a person or a bot, that the pull request's author answered
+  in its thread with a reply that opens with "Fixed in <sha>" or "Addressed in <sha>". That commit is
+  the fix. It finds fixes the author made away from the commented lines, which `line-changed` cannot
+  see. The commit must be in the pull request, and must not be the commented commit or one before
+  it; after a rebase the commented commit may be gone from the history, and the named fix still
+  counts. A reply by
+  anyone else, one that names no commit ("Fixed."), and a commit outside the pull request do not
+  count. When the author named several, the earliest one that is in the pull request wins. When the
+  pull request's author cannot be read, no reply is trusted.
 - `line-changed`: any inline comment, by a person or a bot, whose commented lines a later commit of
   the same pull request changed. The fix is the first such commit. Replies inside a thread and
   comments by the pull request's own author are left out. This works for any team, with any mix of
-  reviewers.
+  reviewers. A comment `author-reply` already placed is not collected twice.
 - Marker sources: a reviewer that writes into its comment which commit addressed it. `coderabbit`
   reads CodeRabbit's "Addressed in commit 3a0af6f". When a comment carries the marker, its commit is
   the fix and the comment is not collected twice.
@@ -129,8 +138,12 @@ It needs a local clone of the repository (`--checkout`) whose `origin` is the Gi
 
 - lists the repository's inline review comments, newest first, up to `--max-comments` (1000) or back
   to `--since <date>`;
-- keeps the comments of the sources in `--source` (a comma list, `coderabbit,line-changed` by
-  default), with the fix from the marker (the last commit of a range) or from the history;
+- keeps the comments of the sources in `--source` (a comma list, `coderabbit,author-reply,line-changed`
+  by default), with the fix from the marker (the last commit of a range), from the author's reply, or
+  from the history, in that order. With `author-reply` and no `line-changed`, a comment the author
+  did not answer with a commit is dropped as `no-author-reply`, one whose named commits are all
+  outside the pull request as `reply-fix-not-in-pr`, and one on a pull request whose author could
+  not be read as `pr-author-unknown`. With `line-changed` on, those fall back to it;
 - fetches each pull request's head into a private ref, `refs/tribunal-corpus/pr-<n>`, and any commit
   still missing by its sha. For `line-changed` it follows the commented lines through each later
   commit of the pull request (first parent only), moving them as earlier hunks add or remove lines,
@@ -206,8 +219,8 @@ The commands do not depend on the language of the reviewed code. Two tables in
 - `SOURCES`: one row per marker reviewer, `(name, account, marker)`. A reviewer that marks addressed
   comments with a line such as "Addressed in commit <sha>" is one more row and a unit test with one of
   its comment bodies. For a one-off, `--reviewer` and `--marker` override the account and the marker
-  of the first marker source in `--source`. A reviewer with no marker needs nothing: `line-changed`
-  already collects its comments.
+  of the first marker source in `--source`. A reviewer with no marker needs nothing: `author-reply`
+  and `line-changed` already collect its comments.
 - `COMMENT_OPENERS` and `SPACED_OPENERS`: how a line is recognised as a comment, so the quote prefers
   code. A language missing here only loses that preference; its items are still collected.
 
