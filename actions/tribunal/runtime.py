@@ -21,7 +21,7 @@ MIN_VERSION = (115, 2, 0)
 # The first engine that keeps conventions-token out of the reviewers' environment.
 MIN_CONVENTIONS_TOKEN_VERSION = (115, 4, 0)
 # The first engine that writes `needsHuman` into run.json.
-MIN_NEEDS_HUMAN_VERSION = (115, 9, 0)
+MIN_NEEDS_HUMAN_VERSION = (115, 13, 0)
 REVIEWERS = ("frontend", "backend", "python", "e2e")
 RESTORE_RUN_LIMIT = 30  # newest runs of this workflow on the PR branch to search for a baseline
 NUMBERS = ("concurrency", "max-panels", "max-agents", "max-output-tokens", "prior-verify", "lens-samples")
@@ -201,7 +201,7 @@ def resolve(job, action):
     needs_human = [name for name, on in (("needs-human-label", bool(setting("needs-human-label"))), ("human-review-check", setting("human-review-check") == "on")) if on]
     if needs_human and semver(version) < MIN_NEEDS_HUMAN_VERSION:
         names = ", ".join(needs_human)
-        raise ValueError(f"{names} {'needs' if len(needs_human) == 1 else 'need'} Tribunal 115.9.0 or later, and this run selected {version}")
+        raise ValueError(f"{names} {'needs' if len(needs_human) == 1 else 'need'} Tribunal 115.13.0 or later, and this run selected {version}")
     semver(version)
     if selected_version is not None and version != selected_version:
         raise ValueError("selected freeze does not contain the requested plugin version")
@@ -449,7 +449,7 @@ def open_findings(run, prior_row=None):
 def needs_human(job):
     """True when the review raised needsHuman, False when it did not, None when it cannot be told.
 
-    None covers no run.json, an engine skip, an engine older than 115.9.0 (no `needsHuman` key) and
+    None covers no run.json, an engine skip, an engine older than 115.13.0 (no `needsHuman` key) and
     a `needsHuman` whose `raised` is not a boolean: success never comes from a result nobody can read.
     """
     path = job / "run.json"
@@ -530,13 +530,13 @@ def human_review_status(job):
     Pending while the review raised needsHuman, success when it did not. A raised flag is cleared
     at once, as an approval would clear it, when a person who may clear it already approved the
     head (an approval given while the review ran). Raises ValueError when the run cannot say (no
-    run.json, an engine skip, an engine older than 115.9.0) or the head moved.
+    run.json, an engine skip, an engine older than 115.13.0) or the head moved.
     """
     if not (job / "run.json").is_file():
         raise ValueError("no review ran (no run.json)")
     raised = needs_human(job)
     if raised is None:
-        raise ValueError("the engine skipped the review, is older than 115.9.0 or wrote a malformed needsHuman: it does not say whether a person should look at it")
+        raise ValueError("the engine skipped the review, is older than 115.13.0 or wrote a malformed needsHuman: it does not say whether a person should look at it")
     run = read(job / "run.json")
     pr = event()
     head = pr["head"]["sha"]

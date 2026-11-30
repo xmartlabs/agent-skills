@@ -36,7 +36,7 @@ inputs:
     description: >-
       Label to add while the review says a person should look at the pull request, and to remove
       when it does not. Empty (default) leaves labels alone. Must differ from `label`. Needs
-      Tribunal 115.9.0 or later and `pull-requests: write`.
+      Tribunal 115.13.0 or later and `pull-requests: write`.
     default: ''
   paths:
     description: >-
@@ -126,7 +126,7 @@ inputs:
     description: >-
       `off` (default) or `on`. When `on`, a posted review also leaves a "Tribunal human review"
       commit status on the reviewed commit: pending while the review says a person should look at
-      the pull request, success when it does not. Needs Tribunal 115.9.0 or later and
+      the pull request, success when it does not. Needs Tribunal 115.13.0 or later and
       `statuses: write`; without it the review still posts and the job logs a warning. A commit
       the action does not review gets the status `human-review-on-skip` says.
     default: 'off'
@@ -162,7 +162,7 @@ outputs:
     description: Open should-fix findings after the review; empty when `findings-check` is `off` or they could not be counted.
     value: ${{ steps.findings.outputs.should-fix }}
   needs-human:
-    description: '`true` when the review raised needsHuman, `false` when it did not, empty when no review ran or the engine predates 115.9.0.'
+    description: '`true` when the review raised needsHuman, `false` when it did not, empty when no review ran or the engine predates 115.13.0.'
     value: ${{ steps.needs-human.outputs.needs-human }}
   approval:
     description: >-

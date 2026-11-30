@@ -205,23 +205,23 @@ class RuntimeTests(unittest.TestCase):
         with patch.dict(os.environ, {"HAS_CONVENTIONS_TOKEN": "true"}):
             runtime.resolve(self.job, action)
 
-    def test_needs_human_inputs_require_115_9(self):
+    def test_needs_human_inputs_require_115_13(self):
         action = self.bundled_checkout(Path(self.temp.name) / "wrapper")
         manifest = action.parent.parent / "plugins/tribunal/.claude-plugin/plugin.json"
-        manifest.write_text(json.dumps({"version": "115.8.0"}))
-        both = "needs-human-label, human-review-check need Tribunal 115.9.0 or later"
+        manifest.write_text(json.dumps({"version": "115.12.0"}))
+        both = "needs-human-label, human-review-check need Tribunal 115.13.0 or later"
         with patch.dict(os.environ, {"INPUT_NEEDS_HUMAN_LABEL": "needs-human-review", "INPUT_HUMAN_REVIEW_CHECK": "on"}):
             with self.assertRaisesRegex(ValueError, both):
                 runtime.resolve(self.job, action)
         with patch.dict(os.environ, {"INPUT_NEEDS_HUMAN_LABEL": "needs-human-review", "INPUT_HUMAN_REVIEW_CHECK": "off"}):
-            with self.assertRaisesRegex(ValueError, "^needs-human-label needs Tribunal 115.9.0 or later"):
+            with self.assertRaisesRegex(ValueError, "^needs-human-label needs Tribunal 115.13.0 or later"):
                 runtime.resolve(self.job, action)
         with patch.dict(os.environ, {"INPUT_NEEDS_HUMAN_LABEL": "", "INPUT_HUMAN_REVIEW_CHECK": "on"}):
-            with self.assertRaisesRegex(ValueError, "^human-review-check needs Tribunal 115.9.0 or later"):
+            with self.assertRaisesRegex(ValueError, "^human-review-check needs Tribunal 115.13.0 or later"):
                 runtime.resolve(self.job, action)
         with patch.dict(os.environ, {"INPUT_NEEDS_HUMAN_LABEL": "", "INPUT_HUMAN_REVIEW_CHECK": "off"}):
             runtime.resolve(self.job, action)
-        manifest.write_text(json.dumps({"version": "115.9.0"}))
+        manifest.write_text(json.dumps({"version": "115.13.0"}))
         with patch.dict(os.environ, {"INPUT_NEEDS_HUMAN_LABEL": "needs-human-review", "INPUT_HUMAN_REVIEW_CHECK": "on"}):
             runtime.resolve(self.job, action)
 
