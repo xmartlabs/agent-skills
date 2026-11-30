@@ -122,7 +122,9 @@ impl Default for NeedsHumanConfig {
 }
 
 /// Read `needsHuman` from the profile. A missing field gives the default set;
-/// an empty `signals` list turns every signal off.
+/// an empty `signals` list turns every signal off, and a list where no entry is
+/// a signal id keeps the default set, so a typo does not silently turn the
+/// feature off.
 #[must_use]
 pub fn needs_human_config(profile: &Value) -> (NeedsHumanConfig, Vec<String>) {
     let mut config = NeedsHumanConfig::default();
@@ -152,6 +154,12 @@ pub fn needs_human_config(profile: &Value) -> (NeedsHumanConfig, Vec<String>) {
                         )),
                     },
                 }
+            }
+            if config.signals.is_empty() && !entries.is_empty() {
+                config.signals = NeedsHumanConfig::default().signals;
+                warnings.push(
+                    "needsHuman.signals has no valid signal id; using the default set".into(),
+                );
             }
         } else {
             warnings.push(
@@ -251,6 +259,20 @@ mod tests {
         assert_eq!(
             w,
             vec!["needsHuman.signals[1] \"diff-over-budget\" is not a signal; ignored".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_list_with_no_valid_signal_keeps_the_default_set() {
+        let (c, w) = needs_human_config(&json!({"needsHuman": {"signals": ["lens-emtpy", 3]}}));
+        assert_eq!(c.signals, NeedsHumanConfig::default().signals);
+        assert_eq!(
+            w,
+            vec![
+                "needsHuman.signals[0] \"lens-emtpy\" is not a signal; ignored".to_string(),
+                "needsHuman.signals[1] must be a string; ignored".to_string(),
+                "needsHuman.signals has no valid signal id; using the default set".to_string(),
+            ]
         );
     }
 

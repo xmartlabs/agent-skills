@@ -37,6 +37,8 @@ The features below require Tribunal 115.9.0 or later; with `needs-human-label` o
 - New input `human-review-on-skip` (`carry` default, `success`, `pending`): the status on a commit
   the action does not review. `carry` copies the previous head's, the latest review's or an earlier
   commit's. Both status inputs are also on the `gate` action, whose job then needs `statuses: write`.
+- Every "Tribunal human review" status ends with the pull request's number, such as `(#12)`. A
+  status another pull request left on a shared commit is never kept, carried or cleared.
 - A `pull_request_review` event with `human-review-check: on` now clears a pending status when a
   non-bot user with write access approves the current head, and sets the new output `approval`.
   The action's own identity cannot clear it, and only a `submitted` event clears. An approval given

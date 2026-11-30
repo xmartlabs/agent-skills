@@ -374,6 +374,9 @@ class RuntimeTests(unittest.TestCase):
             ("raised", raised, True),
             ("not raised", {"needsHuman": {"raised": False, "reasons": []}}, False),
             ("older engine", {}, None),
+            ("no raised key", {"needsHuman": {"reasons": []}}, None),
+            ("raised null", {"needsHuman": {"raised": None}}, None),
+            ("raised a string", {"needsHuman": {"raised": "true"}}, None),
             ("skipped", {"skipped": True, "reason": "draft"}, None),
             ("no file", None, None),
         ):
@@ -414,7 +417,7 @@ class RuntimeTests(unittest.TestCase):
     def test_human_review_status_counts_an_earlier_approval(self):
         self.human_run(True, [{"signal": "panel-cut", "detail": "x"}], reviews=[self.approval()])
         status = runtime.human_review_status(self.job)
-        self.assertEqual(("success", "Cleared by @dev's approval"), (status["state"], status["description"]))
+        self.assertEqual(("success", "Cleared by @dev's approval (#12)"), (status["state"], status["description"]))
         runtime.call.assert_called_once_with("gh", "api", "repos/acme/web-app/collaborators/dev/permission", "--jq", ".permission")
 
     def test_human_review_status_ignores_approvals_that_cannot_clear(self):
@@ -455,16 +458,18 @@ class RuntimeTests(unittest.TestCase):
         self.human_run(True, [{"signal": "panel-cut", "detail": "x"}, {"signal": "lens-empty", "detail": "y"}])
         with patch.dict(os.environ, {"GITHUB_SERVER_URL": "https://github.com"}):
             status = runtime.human_review_status(self.job)
-        self.assertEqual({"context": "Tribunal human review", "target_url": "https://github.com/acme/web-app/actions/runs/8", "state": "pending", "description": "A person should review: panel-cut, lens-empty"}, status)
+        self.assertEqual({"context": "Tribunal human review", "target_url": "https://github.com/acme/web-app/actions/runs/8", "state": "pending", "description": "A person should review: panel-cut, lens-empty (#12)"}, status)
 
     def test_human_review_status_success_when_quiet(self):
         self.human_run(False)
         status = runtime.human_review_status(self.job)
-        self.assertEqual(("success", "No reason for a human review"), (status["state"], status["description"]))
+        self.assertEqual(("success", "No reason for a human review (#12)"), (status["state"], status["description"]))
 
     def test_human_review_status_description_fits_github_limit(self):
         self.human_run(True, [{"signal": "s" * 30, "detail": "x"} for _ in range(8)])
-        self.assertEqual(140, len(runtime.human_review_status(self.job)["description"]))
+        description = runtime.human_review_status(self.job)["description"]
+        self.assertEqual(140, len(description))
+        self.assertTrue(description.endswith("s (#12)"), description)
 
     def test_human_review_status_refuses_a_moved_head(self):
         self.human_run(True, [{"signal": "panel-cut", "detail": "x"}], head="e" * 40)
@@ -482,34 +487,53 @@ class RuntimeTests(unittest.TestCase):
 
     def test_carry_takes_the_newest_earlier_status(self):
         history = [
-            ("c" * 40, [self.human_status("success", "x", context="Tribunal findings")]),
-            ("d" * 40, [self.human_status("pending", "A person should review: panel-cut"), self.human_status("success", "No reason for a human review")]),
-            ("e" * 40, [self.human_status("success", "No reason for a human review")]),
+            ("c" * 40, [self.human_status("success", "x (#12)", context="Tribunal findings")]),
+            ("d" * 40, [self.human_status("pending", "A person should review: panel-cut (#12)"), self.human_status("success", "No reason for a human review (#12)")]),
+            ("e" * 40, [self.human_status("success", "No reason for a human review (#12)")]),
         ]
-        self.assertEqual({"state": "pending", "description": "Carried from ddddddd: A person should review: panel-cut"}, runtime.carried_human_review(history))
+        self.assertEqual({"state": "pending", "description": "Carried from ddddddd: A person should review: panel-cut (#12)"}, runtime.carried_human_review(history, 12))
 
     def test_carry_without_history_is_success(self):
-        self.assertEqual({"state": "success", "description": "Not reviewed by Tribunal"}, runtime.carried_human_review([]))
-        only_other = [("c" * 40, [self.human_status("failure", "2 blocking", context="Tribunal findings")])]
-        self.assertEqual({"state": "success", "description": "Not reviewed by Tribunal"}, runtime.carried_human_review(only_other))
+        self.assertEqual({"state": "success", "description": "Not reviewed by Tribunal (#12)"}, runtime.carried_human_review([], 12))
+        only_other = [("c" * 40, [self.human_status("failure", "2 blocking (#12)", context="Tribunal findings")])]
+        self.assertEqual({"state": "success", "description": "Not reviewed by Tribunal (#12)"}, runtime.carried_human_review(only_other, 12))
 
     def test_carry_cleared_status_carries_success(self):
-        cleared = [("d" * 40, [self.human_status("success", "Cleared by dev's approval"), self.human_status("pending", "A person should review: panel-cut")])]
-        self.assertEqual({"state": "success", "description": "Carried from ddddddd: Cleared by dev's approval"}, runtime.carried_human_review(cleared))
+        cleared = [("d" * 40, [self.human_status("success", "Cleared by dev's approval (#12)"), self.human_status("pending", "A person should review: panel-cut (#12)")])]
+        self.assertEqual({"state": "success", "description": "Carried from ddddddd: Cleared by dev's approval (#12)"}, runtime.carried_human_review(cleared, 12))
 
     def test_carry_reviewed_commit_without_status_is_pending(self):
-        history = [("b" * 40, []), ("d" * 40, [], True), ("e" * 40, [self.human_status("success", "No reason for a human review")])]
-        self.assertEqual({"state": "pending", "description": "Reviewed at ddddddd; human review status not posted yet"}, runtime.carried_human_review(history))
+        history = [("b" * 40, []), ("d" * 40, [], True), ("e" * 40, [self.human_status("success", "No reason for a human review (#12)")])]
+        self.assertEqual({"state": "pending", "description": "Reviewed at ddddddd; human review status not posted yet (#12)"}, runtime.carried_human_review(history, 12))
 
     def test_carry_order_follows_the_candidates(self):
-        history = [("b" * 40, [self.human_status("pending", "A person should review: panel-cut")]), ("d" * 40, [self.human_status("success", "x")], True)]
-        self.assertEqual("Carried from bbbbbbb: A person should review: panel-cut", runtime.carried_human_review(history)["description"])
+        history = [("b" * 40, [self.human_status("pending", "A person should review: panel-cut (#12)")]), ("d" * 40, [self.human_status("success", "x (#12)")], True)]
+        self.assertEqual("Carried from bbbbbbb: A person should review: panel-cut (#12)", runtime.carried_human_review(history, 12)["description"])
 
     def test_carry_keeps_the_first_origin_and_fits_github_limit(self):
-        carried = [("d" * 40, [self.human_status("pending", "Carried from ccccccc: A person should review: panel-cut")])]
-        self.assertEqual("Carried from ccccccc: A person should review: panel-cut", runtime.carried_human_review(carried)["description"])
-        long = [("d" * 40, [self.human_status("pending", "s" * 200)])]
-        self.assertEqual(140, len(runtime.carried_human_review(long)["description"]))
+        carried = [("d" * 40, [self.human_status("pending", "Carried from ccccccc: A person should review: panel-cut (#12)")])]
+        self.assertEqual("Carried from ccccccc: A person should review: panel-cut (#12)", runtime.carried_human_review(carried, 12)["description"])
+        long = [("d" * 40, [self.human_status("pending", "s" * 200 + " (#12)")])]
+        description = runtime.carried_human_review(long, 12)["description"]
+        self.assertEqual(140, len(description))
+        self.assertTrue(description.endswith("s (#12)"), description)
+
+    def test_carry_never_takes_another_pull_requests_status(self):
+        """Fede's case: a commit shared with PR 7 carries PR 7's success. PR 12 must not turn green."""
+        for foreign in ("No reason for a human review (#7)", "Not reviewed by Tribunal (#7)", "Not reviewed by Tribunal",
+                        "Cleared by @dev's approval (#123)", "Carried from ccccccc: No reason for a human review (#7)"):
+            with self.subTest(foreign=foreign):
+                history = [("d" * 40, [self.human_status("success", foreign)]),
+                           ("e" * 40, [self.human_status("success", "No reason for a human review (#12)")])]
+                self.assertEqual({"state": "pending", "description": "Status on ddddddd is another pull request's; a person should review (#12)"},
+                                 runtime.carried_human_review(history, 12))
+
+    def test_status_ownership_reads_the_suffix(self):
+        own, other = self.human_status("success", "x (#12)"), self.human_status("success", "x (#123)")
+        self.assertTrue(runtime.owns_human_status(own, 12))
+        self.assertFalse(runtime.owns_human_status(other, 12))
+        self.assertFalse(runtime.owns_human_status(self.human_status("success", "x (#12)", context="Tribunal findings"), 12))
+        self.assertFalse(runtime.owns_human_status({"context": "Tribunal human review", "state": "success"}, 12))
 
     def test_human_review_on_skip_mode_is_validated(self):
         with patch.dict(os.environ, {"INPUT_HUMAN_REVIEW_ON_SKIP": "fail"}), self.assertRaises(ValueError):

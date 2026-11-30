@@ -318,7 +318,13 @@ engine skip) gets its status from `human-review-on-skip`:
 - `success` sets success, "Not reviewed by Tribunal".
 - `pending` asks for a person.
 
-A head that already has the status keeps it. Label changes and review events set nothing. Fork pull
+A commit's statuses belong to the commit, not to a pull request, and one commit can be in two pull
+requests. Every status the action posts ends with the pull request's number, for example
+"No reason for a human review (#12)". A status that ends with another number never keeps a head as
+it is, is never carried and is never cleared by an approval. When `carry` meets one, it sets
+pending, because this pull request's own status on that commit is gone.
+
+A head that already has this pull request's status keeps it. Label changes and review events set nothing. Fork pull
 requests get no status, because their token is read-only.
 
 ### Approving clears it
@@ -591,7 +597,7 @@ Security).
 | `needs-human-label` | empty | A label the action adds while the review says a person should look at the pull request and removes when it does not. Empty leaves labels alone. Must differ from `label`. Needs Tribunal 115.9.0 or later and `pull-requests: write`. |
 | `findings-check` | `off` | `off`, `inform` or `enforce`: set a "Tribunal findings" commit status with the count of open blocking and should-fix findings. Needs `statuses: write`. See [Findings check](#findings-check). |
 | `human-review-check` | `off` | `off` or `on`: set a "Tribunal human review" commit status on the reviewed commit, pending while the review says a person should look at the pull request and success when it does not. A commit the action does not review gets the status `human-review-on-skip` says. Needs Tribunal 115.9.0 or later and `statuses: write`, also in a separate gate job (the gate action takes this input too). |
-| `human-review-on-skip` | `carry` | The "Tribunal human review" status on a commit the action does not review (skipped by `drafts`, `paths`, `once`, a missing Claude credential or the engine) while `human-review-check` is `on`. `carry` copies the status of the push's previous head (still read after a force-push), else of the commit the action last reviewed (pending when that review's status is not posted yet), else of the newest earlier commit that has one ("Carried from …"), or sets success when none has one, so a push after a raised flag does not clear it; `success` sets success ("Not reviewed by Tribunal"); `pending` asks for a person. A head that already has the status keeps it. Fork pull requests and label changes get none. The gate action takes this input too. |
+| `human-review-on-skip` | `carry` | The "Tribunal human review" status on a commit the action does not review (skipped by `drafts`, `paths`, `once`, a missing Claude credential or the engine) while `human-review-check` is `on`. `carry` copies the status of the push's previous head (still read after a force-push), else of the commit the action last reviewed (pending when that review's status is not posted yet), else of the newest earlier commit that has one ("Carried from …"), or sets success when none has one, so a push after a raised flag does not clear it; `success` sets success ("Not reviewed by Tribunal"); `pending` asks for a person. A head that already has this pull request's status keeps it; another pull request's status (its description ends with that one's `(#number)`) is replaced, and `carry` sets pending when it meets one. Fork pull requests and label changes get none. The gate action takes this input too. |
 | `upload-run` | `true` | Upload the run record, the report and the logs as an artifact (14 days). Never on a public repository (see Security). |
 | `upload-transcripts` | `false` | Also upload every model dispatch's transcript. Never on a public repository (see Security). |
 

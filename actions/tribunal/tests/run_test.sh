@@ -623,7 +623,7 @@ echo '{"metrics":{"headSha":"aaaa1111"},"needsHuman":{"raised":true,"reasons":[{
 human_review_check
 assert_eq "human_review_check_posts_pending: the context" "Tribunal human review" "$(status_field "d['context']")"
 assert_eq "human_review_check_posts_pending: the state" "pending" "$(status_field "d['state']")"
-assert_eq "human_review_check_posts_pending: the description" "A person should review: panel-cut" "$(status_field "d['description']")"
+assert_eq "human_review_check_posts_pending: the description" "A person should review: panel-cut (#12)" "$(status_field "d['description']")"
 assert_eq "the status is on the reviewed head" "aaaa1111" "$(cat "$FX/status-sha")"
 assert_eq "the step exits 0" "0" "$RC"
 new_job opened; mkdir -p "$(job)"
@@ -641,7 +641,7 @@ RAISED='{"metrics":{"headSha":"aaaa1111"},"needsHuman":{"raised":true,"reasons":
 new_job opened; mkdir -p "$(job)"; echo "$RAISED" > "$(job)/run.json"
 review_by dev "LGTM" APPROVED aaaa1111; echo write > "$FX/permission"
 human_review_check
-assert_eq "earlier_approval_clears_a_raised_flag" "success: Cleared by @dev's approval" "$(status_field "d['state']+': '+d['description']" 2>/dev/null)"
+assert_eq "earlier_approval_clears_a_raised_flag" "success: Cleared by @dev's approval (#12)" "$(status_field "d['state']+': '+d['description']" 2>/dev/null)"
 assert_ok "earlier_approval_clears_a_raised_flag: the permission is looked up" grep -qF "api repos/acme/web-app/collaborators/dev/permission --jq .permission" "$FX/gh.log"
 new_job opened; mkdir -p "$(job)"; echo "$RAISED" > "$(job)/run.json"
 review_by dev "LGTM" APPROVED 9999eeee0000; echo write > "$FX/permission"
@@ -687,31 +687,31 @@ posted_count() { [ -f "$FX/statuses-posted.jsonl" ] && grep -c . "$FX/statuses-p
 
 new_job synchronize; review_by "github-actions[bot]" "## Peer review"$'\n\n'"$FOOTER"
 commits 1111aaaa2222 2222bbbb3333 aaaa1111
-statuses_of 1111aaaa2222 success "No reason for a human review"
-statuses_of 1111aaaa2222 pending "A person should review: panel-cut"
+statuses_of 1111aaaa2222 success "No reason for a human review (#12)"
+statuses_of 1111aaaa2222 pending "A person should review: panel-cut (#12)"
 statuses_of 2222bbbb3333 success "No blocking or should-fix findings open" "Tribunal findings"
 assert_eq "skip_status_carry_from_gate: the gate says no (once)" "false" "$(HRC=on gate)"
 assert_eq "skip_status_carry_from_gate: the status is on the new head" "aaaa1111" "$(cat "$FX/status-sha" 2>/dev/null)"
 assert_eq "skip_status_carry_from_gate: the context" "Tribunal human review" "$(status_field "d['context']" 2>/dev/null)"
 assert_eq "skip_status_carry_from_gate: the earlier pending state is carried" "pending" "$(status_field "d['state']" 2>/dev/null)"
 assert_eq "skip_status_carry_from_gate: the description names the commit it came from" \
-  "Carried from 1111aaa: A person should review: panel-cut" "$(status_field "d['description']" 2>/dev/null)"
+  "Carried from 1111aaa: A person should review: panel-cut (#12)" "$(status_field "d['description']" 2>/dev/null)"
 assert_eq "skip_status_carry_from_gate: it links the run" "https://github.com/acme/web-app/actions/runs/7" "$(status_field "d['target_url']" 2>/dev/null)"
 
 new_job synchronize; review_by "github-actions[bot]" "$FOOTER"; commits aaaa1111
 HRC=on gate >/dev/null
-assert_eq "carry without an earlier status posts success" "success: Not reviewed by Tribunal" \
+assert_eq "carry without an earlier status posts success" "success: Not reviewed by Tribunal (#12)" \
   "$(status_field "d['state']+': '+d['description']" 2>/dev/null)"
 
 DRAFT=true new_job opened
 assert_eq "skip_status_success: a draft is not reviewed" "false" "$(HRC=on ONSKIP=success gate)"
-assert_eq "skip_status_success: success, not reviewed" "success: Not reviewed by Tribunal" \
+assert_eq "skip_status_success: success, not reviewed" "success: Not reviewed by Tribunal (#12)" \
   "$(status_field "d['state']+': '+d['description']" 2>/dev/null)"
 assert_fail "skip_status_success: no history is read" grep -qsF "pulls/12/commits" "$FX/gh.log"
 
 new_job synchronize
 assert_eq "skip_status_pending: no Claude credential" "false" "$(HAS=false HRC=on ONSKIP=pending gate)"
-assert_eq "skip_status_pending: pending, a person should review" "pending: Not reviewed by Tribunal; a person should review" \
+assert_eq "skip_status_pending: pending, a person should review" "pending: Not reviewed by Tribunal; a person should review (#12)" \
   "$(status_field "d['state']+': '+d['description']" 2>/dev/null)"
 
 new_job synchronize "" someone/fork
@@ -733,29 +733,29 @@ assert_fail "human-review-check off: no call on an engine skip" test -s "$FX/gh.
 
 BEFORE=0000dead1111 new_job synchronize; review_by "github-actions[bot]" "$FOOTER"
 commits 1111aaaa2222 aaaa1111
-statuses_of 1111aaaa2222 success "No reason for a human review"
-statuses_of 0000dead1111 pending "A person should review: panel-cut"
+statuses_of 1111aaaa2222 success "No reason for a human review (#12)"
+statuses_of 0000dead1111 pending "A person should review: panel-cut (#12)"
 HRC=on gate >/dev/null
 assert_eq "carry_from_before_after_force_push: the previous head's pending status is carried" \
-  "pending: Carried from 0000dea: A person should review: panel-cut" "$(status_field "d['state']+': '+d['description']" 2>/dev/null)"
+  "pending: Carried from 0000dea: A person should review: panel-cut (#12)" "$(status_field "d['state']+': '+d['description']" 2>/dev/null)"
 assert_ok "carry_from_before_after_force_push: read through the combined status" grep -qF "api repos/acme/web-app/commits/0000dead1111/status" "$FX/gh.log"
 
 new_job synchronize; review_by "github-actions[bot]" "Earlier. $FOOTER" COMMENTED 9999eeee0000
 review_by dev "Looks fine" COMMENTED 1111aaaa2222
 review_by "github-actions[bot]" "Latest. $FOOTER" COMMENTED 2222bbbb3333
 commits 1111aaaa2222 aaaa1111
-statuses_of 1111aaaa2222 success "No reason for a human review"
+statuses_of 1111aaaa2222 success "No reason for a human review (#12)"
 HRC=on gate >/dev/null
 assert_eq "carry_from_latest_own_review: a reviewed commit without a status yet carries pending" \
-  "pending: Reviewed at 2222bbb; human review status not posted yet" "$(status_field "d['state']+': '+d['description']" 2>/dev/null)"
+  "pending: Reviewed at 2222bbb; human review status not posted yet (#12)" "$(status_field "d['state']+': '+d['description']" 2>/dev/null)"
 new_job synchronize; review_by "github-actions[bot]" "Latest. $FOOTER" COMMENTED 2222bbbb3333
-statuses_of 2222bbbb3333 pending "A person should review: lens-empty"
+statuses_of 2222bbbb3333 pending "A person should review: lens-empty (#12)"
 HRC=on ONSKIP=carry gate >/dev/null
 assert_eq "carry_from_latest_own_review: its status is carried" \
-  "pending: Carried from 2222bbb: A person should review: lens-empty" "$(status_field "d['state']+': '+d['description']" 2>/dev/null)"
+  "pending: Carried from 2222bbb: A person should review: lens-empty (#12)" "$(status_field "d['state']+': '+d['description']" 2>/dev/null)"
 
 new_job edited; review_by "github-actions[bot]" "$FOOTER" COMMENTED aaaa1111
-statuses_of aaaa1111 pending "A person should review: panel-cut"
+statuses_of aaaa1111 pending "A person should review: panel-cut (#12)"
 HRC=on ONSKIP=success gate >/dev/null
 assert_eq "head_status_kept_via_combined_status" "0" "$(posted_count)"
 assert_ok "head_status_kept_via_combined_status: the combined endpoint is read" grep -qF "api repos/acme/web-app/commits/aaaa1111/status" "$FX/gh.log"
@@ -765,12 +765,31 @@ for i in $(seq 1 130); do statuses_of aaaa1111 success "check $i" "ci/check-$i";
 python3 - "$FX/statuses-aaaa1111.json" <<'PY2'
 import json, sys
 p = sys.argv[1]; s = json.load(open(p))
-s.insert(120, {"context": "Tribunal human review", "state": "pending", "description": "A person should review: panel-cut"})
+s.insert(120, {"context": "Tribunal human review", "state": "pending", "description": "A person should review: panel-cut (#12)"})
 json.dump(s, open(p, "w"))
 PY2
 HRC=on ONSKIP=success gate >/dev/null
 assert_eq "combined_status_paged: a head status on the second page is kept" "0" "$(posted_count)"
 assert_ok "combined_status_paged: the second page is read" grep -qF "api repos/acme/web-app/commits/aaaa1111/status?per_page=100&page=2" "$FX/gh.log"
+
+# A commit shared with another pull request (here #7) carries that one's status: PR 12 never keeps,
+# carries or turns green from it.
+new_job synchronize; review_by "github-actions[bot]" "$FOOTER" COMMENTED aaaa1111
+statuses_of aaaa1111 success "Not reviewed by Tribunal (#7)"
+HRC=on ONSKIP=carry gate >/dev/null
+assert_eq "foreign_head_status_is_replaced: a status is posted" "1" "$(posted_count)"
+assert_eq "foreign_head_status_is_replaced: carry stops at the other pull request's status" \
+  "pending: Status on aaaa111 is another pull request's; a person should review (#12)" "$(status_field "d['state']+': '+d['description']" 2>/dev/null)"
+BEFORE=0000dead1111 new_job synchronize; review_by "github-actions[bot]" "$FOOTER"; commits 1111aaaa2222 aaaa1111
+statuses_of 1111aaaa2222 success "No reason for a human review (#12)"
+statuses_of 0000dead1111 success "No reason for a human review (#7)"
+HRC=on gate >/dev/null
+assert_eq "foreign_status_is_not_carried: pending, not the other pull request's success" \
+  "pending: Status on 0000dea is another pull request's; a person should review (#12)" "$(status_field "d['state']+': '+d['description']" 2>/dev/null)"
+DRAFT=true new_job opened; statuses_of aaaa1111 success "No reason for a human review (#7)"
+HRC=on ONSKIP=pending gate >/dev/null
+assert_eq "foreign_status_on_opened_is_replaced" "pending: Not reviewed by Tribunal; a person should review (#12)" \
+  "$(status_field "d['state']+': '+d['description']" 2>/dev/null)"
 
 new_job labeled bug
 HRC=on ONSKIP=pending gate >/dev/null
@@ -778,7 +797,7 @@ assert_eq "another label (same head) posts no skip status" "0" "$(posted_count)"
 DRAFT=true new_job opened
 gate >/dev/null
 assert_fail "human-review-check off: a skip makes no call" test -s "$FX/gh.log"
-DRAFT=true new_job ready_for_review; statuses_of aaaa1111 pending "A person should review: panel-cut"
+DRAFT=true new_job ready_for_review; statuses_of aaaa1111 pending "A person should review: panel-cut (#12)"
 HRC=on ONSKIP=success gate >/dev/null
 assert_eq "a head that already has a human review status keeps it" "0" "$(posted_count)"
 DRAFT=true new_job opened; touch "$FX/statuses-forbidden"
@@ -790,6 +809,17 @@ HRC=on gate >/dev/null
 assert_eq "commits that cannot be listed post nothing" "0" "$(posted_count)"
 assert_ok "and warn" grep -qF '::warning::tribunal: the human review status was not created' "$TMP/gate.txt"
 assert_eq "and the gate still says no" "false" "$(sed -n 's/^run=//p' "$GITHUB_OUTPUT")"
+
+for value in true On yes; do
+  DRAFT=true new_job opened
+  HRC="$value" gate >/dev/null
+  assert_fail "gate_rejects_human_review_check_$value: no run decided" grep -q '^run=' "$GITHUB_OUTPUT"
+  assert_ok "gate_rejects_human_review_check_$value: the error names the input" grep -qF "::error::tribunal: human-review-check must be 'off' or 'on', not '$value'" "$TMP/gate.txt"
+done
+DRAFT=true new_job opened
+HRC=on ONSKIP=always gate >/dev/null
+assert_fail "gate_rejects_an_unknown_skip_mode: no run decided" grep -q '^run=' "$GITHUB_OUTPUT"
+assert_ok "gate_rejects_an_unknown_skip_mode: the error names the input" grep -qF "::error::tribunal: human-review-on-skip must be 'carry', 'success' or 'pending', not 'always'" "$TMP/gate.txt"
 
 # --- needs-human label ----------------------------------------------------------------------------
 needs_human_label() { # VALUE: run the step; RC is its exit code, the output is in $TMP/nh.txt
@@ -834,50 +864,53 @@ approve() { bash "$RUN" human-review-approve > "$TMP/ap.txt" 2>&1; RC=$?; }
 
 for perm in write maintain admin; do
   new_review_event approved User aaaa1111 "$perm"
-  statuses_of aaaa1111 pending "A person should review: panel-cut"
+  statuses_of aaaa1111 pending "A person should review: panel-cut (#12)"
   approve
   assert_eq "approval_clears_pending ($perm): success" "success" "$(status_field "d['state']" 2>/dev/null)"
 done
-assert_eq "approval_clears_pending: the description" "Cleared by @dev's approval" "$(status_field "d['description']" 2>/dev/null)"
+assert_eq "approval_clears_pending: the description" "Cleared by @dev's approval (#12)" "$(status_field "d['description']" 2>/dev/null)"
 assert_eq "approval_clears_pending: the context" "Tribunal human review" "$(status_field "d['context']" 2>/dev/null)"
 assert_eq "approval_clears_pending: on the head" "aaaa1111" "$(cat "$FX/status-sha" 2>/dev/null)"
 assert_eq "approval_clears_pending: it links the run" "https://github.com/acme/web-app/actions/runs/7" "$(status_field "d['target_url']" 2>/dev/null)"
 assert_eq "approval_clears_pending: the step exits 0" "0" "$RC"
 assert_ok "approval_clears_pending: the permission is looked up" grep -qF "api repos/acme/web-app/collaborators/dev/permission --jq .permission" "$FX/gh.log"
 
-new_review_event approved Bot aaaa1111 write; statuses_of aaaa1111 pending "A person should review: panel-cut"; approve
+new_review_event approved Bot aaaa1111 write; statuses_of aaaa1111 pending "A person should review: panel-cut (#12)"; approve
 assert_eq "approval_by_bot_is_ignored" "0" "$(posted_count)"
 assert_ok "approval_by_bot_is_ignored: says why" grep -qi "bot" "$TMP/ap.txt"
 assert_eq "approval_by_bot_is_ignored: the step exits 0" "0" "$RC"
 
-new_review_event approved User 9999eeee0000 write; statuses_of aaaa1111 pending "A person should review: panel-cut"; approve
+new_review_event approved User 9999eeee0000 write; statuses_of aaaa1111 pending "A person should review: panel-cut (#12)"; approve
 assert_eq "approval_of_old_commit_is_ignored" "0" "$(posted_count)"
 assert_ok "approval_of_old_commit_is_ignored: says why" grep -qF "9999eee" "$TMP/ap.txt"
 assert_eq "approval_of_old_commit_is_ignored: the step exits 0" "0" "$RC"
 
 for perm in read triage none; do
-  new_review_event approved User aaaa1111 "$perm"; statuses_of aaaa1111 pending "A person should review: panel-cut"; approve
+  new_review_event approved User aaaa1111 "$perm"; statuses_of aaaa1111 pending "A person should review: panel-cut (#12)"; approve
   assert_eq "approval_by_reader_is_ignored ($perm)" "0" "$(posted_count)"
 done
 assert_ok "approval_by_reader_is_ignored: says why" grep -qF "none" "$TMP/ap.txt"
-new_review_event approved User aaaa1111 ""; statuses_of aaaa1111 pending "A person should review: panel-cut"; approve
+new_review_event approved User aaaa1111 ""; statuses_of aaaa1111 pending "A person should review: panel-cut (#12)"; approve
 assert_eq "a permission that cannot be read counts as no write access" "0" "$(posted_count)"
 assert_eq "even then the step exits 0" "0" "$RC"
-new_review_event approved User aaaa1111 write; statuses_of aaaa1111 pending "A person should review: panel-cut"
+new_review_event approved User aaaa1111 write; statuses_of aaaa1111 pending "A person should review: panel-cut (#12)"
 echo '{"login":"dev"}' > "$FX/user.json"; approve
 assert_eq "an approval by the action's own identity is ignored" "0" "$(posted_count)"
 
-new_review_event approved User aaaa1111 write; statuses_of aaaa1111 success "No reason for a human review"; approve
+new_review_event approved User aaaa1111 write; statuses_of aaaa1111 success "No reason for a human review (#12)"; approve
 assert_eq "approval_without_pending_status_posts_nothing (success)" "0" "$(posted_count)"
 new_review_event approved User aaaa1111 write; approve
 assert_eq "approval_without_pending_status_posts_nothing (no status)" "0" "$(posted_count)"
 assert_eq "approval_without_pending_status_posts_nothing: the step exits 0" "0" "$RC"
 new_review_event approved User aaaa1111 write
 statuses_of aaaa1111 pending "A person should review: panel-cut" "Tribunal findings"
-statuses_of aaaa1111 success "No reason for a human review"; approve
+statuses_of aaaa1111 success "No reason for a human review (#12)"; approve
 assert_eq "another context's pending status does not count" "0" "$(posted_count)"
+new_review_event approved User aaaa1111 write; statuses_of aaaa1111 pending "A person should review: panel-cut (#7)"; approve
+assert_eq "approval_never_clears_another_pull_requests_status" "0" "$(posted_count)"
+assert_ok "approval_never_clears_another_pull_requests_status: says why" grep -qF "belongs to another pull request" "$TMP/ap.txt"
 
-new_review_event approved User aaaa1111 write; statuses_of aaaa1111 pending "A person should review: panel-cut"
+new_review_event approved User aaaa1111 write; statuses_of aaaa1111 pending "A person should review: panel-cut (#12)"
 python3 -c 'import json,sys;p=sys.argv[1];e=json.load(open(p));e["action"]="edited";json.dump(e,open(p,"w"))' "$GITHUB_EVENT_PATH"
 approve
 assert_eq "approval_edited_event_is_ignored" "0" "$(posted_count)"
@@ -889,7 +922,7 @@ for i in $(seq 1 40); do statuses_of aaaa1111 success "check $i" "ci/check-$i"; 
 python3 - "$FX/statuses-aaaa1111.json" <<'PY2'
 import json, sys
 p = sys.argv[1]; s = json.load(open(p))
-s.append({"context": "Tribunal human review", "state": "pending", "description": "A person should review: panel-cut"})
+s.append({"context": "Tribunal human review", "state": "pending", "description": "A person should review: panel-cut (#12)"})
 json.dump(s, open(p, "w"))
 PY2
 approve
@@ -897,17 +930,17 @@ assert_eq "approval_finds_the_status_past_the_first_30_contexts" "success" "$(st
 assert_ok "approval_finds_the_status_past_the_first_30_contexts: asks for 100 a page" grep -qF "api repos/acme/web-app/commits/aaaa1111/status?per_page=100&page=1" "$FX/gh.log"
 
 for state in commented changes_requested dismissed; do
-  new_review_event "$state" User aaaa1111 write; statuses_of aaaa1111 pending "A person should review: panel-cut"; approve
+  new_review_event "$state" User aaaa1111 write; statuses_of aaaa1111 pending "A person should review: panel-cut (#12)"; approve
   assert_eq "comment_review_is_ignored ($state)" "0" "$(posted_count)"
 done
 assert_eq "comment_review_is_ignored: the step exits 0" "0" "$RC"
 
 new_review_event approved User aaaa1111 write; touch "$FX/statuses-forbidden"
-statuses_of aaaa1111 pending "A person should review: panel-cut"; approve
+statuses_of aaaa1111 pending "A person should review: panel-cut (#12)"; approve
 assert_eq "a refused approval status only warns: rc 0" "0" "$RC"
 assert_ok "a refused approval status only warns: the warning" grep -qF '::warning::tribunal: the human review status was not created; give the job statuses: write' "$TMP/ap.txt"
 
-new_review_event approved User aaaa1111 write; statuses_of aaaa1111 pending "A person should review: panel-cut"
+new_review_event approved User aaaa1111 write; statuses_of aaaa1111 pending "A person should review: panel-cut (#12)"
 assert_eq "review_event_never_runs_a_review" "false" "$(HRC=on ONSKIP=pending gate)"
 assert_ok "review_event_never_runs_a_review: approval=true with human-review-check on" grep -qx 'approval=true' "$GITHUB_OUTPUT"
 assert_eq "review_event_never_runs_a_review: no skip status" "0" "$(posted_count)"

@@ -85,6 +85,18 @@ public_repo() { [ "$(event repository.private)" != true ]; }
 
 cmd_gate() {
   decide() { log "gate: $1"; out run "$2"; }
+  # A separate gate job does not run `validate`, and a value it ignored (`true`, `On`) would post no
+  # skip status, so a required check would wait forever: fail loudly instead.
+  case "${INPUT_HUMAN_REVIEW_CHECK:-off}" in
+    off|on) ;;
+    *) echo "::error::tribunal: human-review-check must be 'off' or 'on', not '$INPUT_HUMAN_REVIEW_CHECK'"; return 1 ;;
+  esac
+  if [ "${INPUT_HUMAN_REVIEW_CHECK:-off}" = on ]; then
+    case "${INPUT_HUMAN_REVIEW_ON_SKIP:-carry}" in
+      carry|success|pending) ;;
+      *) echo "::error::tribunal: human-review-on-skip must be 'carry', 'success' or 'pending', not '$INPUT_HUMAN_REVIEW_ON_SKIP'"; return 1 ;;
+    esac
+  fi
   # A commit the gate will not review still gets its human review status, unless the event is a
   # label change: the head did not move, and the status already on it stands.
   skip() {

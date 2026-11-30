@@ -449,7 +449,8 @@ def open_findings(run, prior_row=None):
 def needs_human(job):
     """True when the review raised needsHuman, False when it did not, None when it cannot be told.
 
-    None covers no run.json, an engine skip and an engine older than 115.9.0 (no `needsHuman` key).
+    None covers no run.json, an engine skip, an engine older than 115.9.0 (no `needsHuman` key) and
+    a `needsHuman` whose `raised` is not a boolean: success never comes from a result nobody can read.
     """
     path = job / "run.json"
     if not path.is_file():
@@ -457,7 +458,8 @@ def needs_human(job):
     run = read(path)
     if not isinstance(run, dict) or run.get("skipped") or not isinstance(run.get("needsHuman"), dict):
         return None
-    return run["needsHuman"].get("raised") is True
+    raised = run["needsHuman"].get("raised")
+    return raised if isinstance(raised, bool) else None
 
 
 def needs_human_reasons(job):
@@ -534,7 +536,7 @@ def human_review_status(job):
         raise ValueError("no review ran (no run.json)")
     raised = needs_human(job)
     if raised is None:
-        raise ValueError("the engine skipped the review or is older than 115.9.0: it does not say whether a person should look at it")
+        raise ValueError("the engine skipped the review, is older than 115.9.0 or wrote a malformed needsHuman: it does not say whether a person should look at it")
     run = read(job / "run.json")
     pr = event()
     head = pr["head"]["sha"]
@@ -551,30 +553,55 @@ def human_review_status(job):
             state, description = "pending", f"A person should review: {signals}"
     else:
         state, description = "success", "No reason for a human review"
-    return {"context": HUMAN_CHECK_NAME, "target_url": run_url, "state": state, "description": description[:140]}
+    return {"context": HUMAN_CHECK_NAME, "target_url": run_url, "state": state, "description": tagged(description, pr["number"])}
 
 
-def carried_human_review(statuses_by_sha):
+def pr_tag(number):
+    """The suffix that marks a "Tribunal human review" status as this pull request's."""
+    return f" (#{number})"
+
+
+def tagged(description, number):
+    """`description` with the pull request's tag, cut to GitHub's 140-character limit."""
+    tag = pr_tag(number)
+    return description[:140 - len(tag)] + tag
+
+
+def owns_human_status(status, number):
+    """Whether `status` is a "Tribunal human review" status this pull request posted.
+
+    A commit's statuses belong to the commit, not to a pull request, so a commit shared with
+    another pull request may carry that one's status. Every status the action posts ends with the
+    pull request's tag; one without this pull request's tag never keeps, carries or clears a flag.
+    """
+    return (isinstance(status, dict) and status.get("context") == HUMAN_CHECK_NAME
+            and str(status.get("description") or "").endswith(pr_tag(number)))
+
+
+def carried_human_review(statuses_by_sha, number):
     """The state and description `carry` gives a commit Tribunal did not review.
 
     `statuses_by_sha` is the candidate commits in the order to try them: (sha, statuses) pairs, or
     (sha, statuses, True) for the commit the action's latest review read. Each commit's statuses are
     the latest per context (the combined status). The first candidate with a "Tribunal human
     review" status gives it, a status carried before keeping the commit it first came from. A
-    reviewed commit without one gives pending: its status may not be posted yet. Without any, the
-    commit gets success.
+    reviewed commit without one gives pending: its status may not be posted yet. A status another
+    pull request posted (the commit is shared) also gives pending: this pull request's own status on
+    it is gone, and only an approval may turn it green. Without any, the commit gets success.
     """
     for sha, statuses, *reviewed in statuses_by_sha:
         found = next((s for s in statuses if isinstance(s, dict) and s.get("context") == HUMAN_CHECK_NAME), None)
+        if found is not None and not owns_human_status(found, number):
+            return {"state": "pending", "description": tagged(f"Status on {sha[:7]} is another pull request's; a person should review", number)}
         if found is None or found.get("state") not in ("pending", "success", "failure", "error"):
             if reviewed and reviewed[0]:
-                return {"state": "pending", "description": f"Reviewed at {sha[:7]}; human review status not posted yet"}
+                return {"state": "pending", "description": tagged(f"Reviewed at {sha[:7]}; human review status not posted yet", number)}
             continue
-        description = str(found.get("description") or "")
+        description = str(found["description"])[:-len(pr_tag(number))]
         if not re.match(r"Carried from [0-9a-f]{7}: ", description):
             description = f"Carried from {sha[:7]}: {description}"
-        return {"state": found["state"], "description": description[:140]}
-    return {"state": "success", "description": NOT_REVIEWED}
+        return {"state": found["state"], "description": tagged(description, number)}
+    return {"state": "success", "description": tagged(NOT_REVIEWED, number)}
 
 
 def pr_reviews(repo, number):
@@ -685,20 +712,23 @@ def human_review_approval_status():
         return None, reason
     found = next((s for s in combined_statuses(repo, head)
                   if isinstance(s, dict) and s.get("context") == HUMAN_CHECK_NAME), None)
+    if found is not None and not owns_human_status(found, pr.get("number")):
+        return None, f"the head's {HUMAN_CHECK_NAME} status belongs to another pull request"
     if found is None or found.get("state") != "pending":
         current = found.get("state") if found else "none"
         return None, f"the head's {HUMAN_CHECK_NAME} status is {current}, not pending"
     login = review["user"]["login"]
     run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     return {"context": HUMAN_CHECK_NAME, "target_url": run_url, "state": "success",
-            "description": f"Cleared by @{login}'s approval"[:140]}, None
+            "description": tagged(f"Cleared by @{login}'s approval", pr["number"])}, None
 
 
 def human_review_skip_status():
     """The "Tribunal human review" status for the event's head, which Tribunal did not review.
 
-    None when the head already has one: an event that did not change the head (an edit, a reopen)
-    must not replace the status a review or an approval left on it. `carry` looks, in order, at the
+    None when the head already has one of this pull request's: an event that did not change the
+    head (an edit, a reopen) must not replace the status a review or an approval left on it. One
+    another pull request left (the head is shared) is replaced. `carry` looks, in order, at the
     previous head of a push (still readable after a force-push), the commit the action's latest
     review read, and the pull request's earlier commits, newest first.
     """
@@ -712,12 +742,12 @@ def human_review_skip_status():
     def statuses(sha):
         return combined_statuses(repo, sha)
 
-    if any(isinstance(s, dict) and s.get("context") == HUMAN_CHECK_NAME for s in statuses(head)):
+    if any(owns_human_status(s, pr["number"]) for s in statuses(head)):
         return None
     if mode == "success":
-        state = {"state": "success", "description": NOT_REVIEWED}
+        state = {"state": "success", "description": tagged(NOT_REVIEWED, pr["number"])}
     elif mode == "pending":
-        state = {"state": "pending", "description": f"{NOT_REVIEWED}; a person should review"}
+        state = {"state": "pending", "description": tagged(f"{NOT_REVIEWED}; a person should review", pr["number"])}
     else:
         def candidates():
             before = payload.get("before")
@@ -730,7 +760,7 @@ def human_review_skip_status():
             for sha in reversed(shas):
                 if sha != head:
                     yield sha, statuses(sha)
-        state = carried_human_review(candidates())
+        state = carried_human_review(candidates(), pr["number"])
     run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     return {"context": HUMAN_CHECK_NAME, "target_url": run_url, **state}
 

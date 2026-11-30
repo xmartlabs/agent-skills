@@ -1067,6 +1067,24 @@ fn a_reworded_line_is_replaced_with_the_canonical_one() {
 }
 
 #[test]
+fn a_line_without_bold_is_replaced_not_repeated() {
+    use tribunal_pipeline::post::with_needs_human_kept;
+    for reworded in [
+        "A person should review this PR: the lens was empty.",
+        "*A person should review this PR:* the lens was empty.",
+        "__A person should review this PR:__ the lens was empty.",
+        "a person should review this PR: the lens was empty.",
+    ] {
+        let body = format!("### Verdict suggestion: COMMENT\n\n{reworded}\n\nRest\n");
+        assert_eq!(
+            with_needs_human_kept(&body, Some(NH_LINE)),
+            format!("### Verdict suggestion: COMMENT\n\n{NH_LINE}\n\nRest\n"),
+            "{reworded}"
+        );
+    }
+}
+
+#[test]
 fn no_line_leaves_the_body_alone() {
     use tribunal_pipeline::post::with_needs_human_kept;
     let body = "### Verdict suggestion: COMMENT\n\nRest\n";

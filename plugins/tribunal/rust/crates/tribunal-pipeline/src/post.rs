@@ -291,11 +291,23 @@ pub fn findings_in_body(findings: &[Value], body: &str) -> Vec<Value> {
 }
 
 /// The label every needs-human line carries, however the composer worded the rest.
-const NEEDS_HUMAN_LABEL: &str = "**A person should review this PR:**";
+const NEEDS_HUMAN_LABEL: &str = "a person should review this pr:";
+
+/// Whether `line` carries the needs-human label. Emphasis marks and case are
+/// ignored: the composer's style pass may turn the bold label into prose
+/// (homosapiens rule 17), and a missed copy would be posted next to the
+/// canonical one.
+fn carries_needs_human_label(line: &str) -> bool {
+    line.chars()
+        .filter(|c| !matches!(c, '*' | '_'))
+        .collect::<String>()
+        .to_ascii_lowercase()
+        .contains(NEEDS_HUMAN_LABEL)
+}
 
 /// The body with the needs-human `line` under its `Verdict suggestion:` line,
 /// or first when it has none. The composer is an LLM and may drop or reword
-/// the line: the first body line carrying the label is replaced with `line`,
+/// the line: the first body line carrying the label, bold or not, is replaced with `line`,
 /// and any later one is dropped, so the body ends with exactly one canonical
 /// copy. No `line` leaves the body unchanged.
 #[must_use]
@@ -303,11 +315,11 @@ pub fn with_needs_human_kept(body: &str, line: Option<&str>) -> String {
     let Some(line) = line else {
         return body.to_owned();
     };
-    if body.contains(NEEDS_HUMAN_LABEL) {
+    if body.split('\n').any(carries_needs_human_label) {
         let mut placed = false;
         let mut out: Vec<&str> = Vec::new();
         for l in body.split('\n') {
-            if !l.contains(NEEDS_HUMAN_LABEL) {
+            if !carries_needs_human_label(l) {
                 out.push(l);
             } else if !placed {
                 placed = true;

@@ -57,7 +57,8 @@ output for the caller (the GitHub Action turns it into a label and a status).
 ```
 
 `signals` lists the enabled signal ids. Without the field the default set is on;
-an empty list turns every signal off. Unknown ids are warned about and ignored.
+an empty list turns every signal off. Unknown ids are warned about and ignored;
+when no entry is a known id, the default set stays on.
 
 | Signal | Default | Raised when |
 | --- | --- | --- |
