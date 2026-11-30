@@ -27,6 +27,15 @@ own commit.
 
 Nothing yet.
 
+## v1.5.5 — bundles Tribunal 115.12.0
+
+Tag `tribunal-action-v1.5.5` (and `tribunal-action-v1`) at `3cb0c92`. Bundled Tribunal plugin
+`115.12.0` with binary `tribunal-rust-v115.12.0`. The action's own code is unchanged.
+
+- The metrics row names the repository files a lens or a scenario question read outside the pull
+  request (`filesReadOutside`). Nothing changes in what is reviewed, in the posted comment or in
+  the verdict.
+
 ## v1.5.4 — bundles Tribunal 115.11.0
 
 Tag `tribunal-action-v1.5.4` (and `tribunal-action-v1`) at `e23c46f`. Bundled Tribunal plugin
