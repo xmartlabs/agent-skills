@@ -160,15 +160,22 @@ not have. Without `conventionFiles` the prompts carry no conventions line.
 calls, at the versions it pins, instead of guessing how they behave: whether a
 list call returns one page, what an unset request parameter means, which enum
 values exist. It is `{lockfile, packages}`: `lockfile` is the path of a
-`uv.lock` in the repo, and `packages` lists distribution names, each optionally
+`uv.lock` or of a pip requirements file (`.txt`) in the repo, and `packages`
+lists distribution names, each optionally
 with `*` (`["cloudflare", "huaweicloudsdk*"]`). The engine reads the lock in the
 pinned checkout and keeps only the packages the same lock at the PR's base also
 lists: the PR's author controls its lock, so a package the PR adds, even one a
 `*` matches, is skipped as `not-in-base`, while a listed package moved to
 another version is read at the new one. When the base lock cannot be read,
-nothing is made readable. For each package it keeps, it takes one pure-Python wheel
-(`py3-none-any`) from `files.pythonhosted.org`, checks it against the lock's
-sha256 and unpacks it under the data directory, where later runs reuse it; a
+nothing is made readable. A requirements file has no hashes, so its packages
+are looked up on PyPI's JSON API: a `==` pin is taken as is, and an open range
+(`>=`, `~=`, no version) at the newest final release that meets it and was out
+before the reviewed commit; the row and the note mark that version as
+inferred, since the installed one may differ. Options, `-r` includes, direct
+URLs and VCS references are skipped. For each package it keeps, it takes one
+pure-Python wheel
+(`py3-none-any`) from `files.pythonhosted.org`, checks it against the sha256
+the lock (or PyPI) gives and unpacks it under the data directory, where later runs reuse it; a
 copy no run has used for 30 days is removed. Nothing in a wheel is run,
 imported or installed. The methodology then names each unpacked package and its
 path, and tells the reviewers it is third-party code to read as reference, not
