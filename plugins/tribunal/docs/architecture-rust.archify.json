@@ -185,8 +185,8 @@
       "id": "partition",
       "type": "backend",
       "label": "lens plan",
-      "sublabel": "DETERMINISTIC · Rust",
-      "tag": "by churn; each forced focus gets a lens",
+      "sublabel": "DETERMINISTIC · Rust, --no-split keeps one",
+      "tag": "by churn; 2 to 4 parts over 1,000 lines",
       "pos": [
         330,
         560
@@ -621,7 +621,7 @@
       "type": "frontend",
       "label": "rank",
       "sublabel": "MODEL · sonnet, evolved prompt",
-      "tag": "worth on every finding; question findings under 4 aside",
+      "tag": "worth 1-5; lone question findings aside",
       "pos": [
         920,
         1740
@@ -651,7 +651,7 @@
       "type": "database",
       "label": "what a row records",
       "sublabel": "DETERMINISTIC · per run and per finding",
-      "tag": "cache 5m/1h, thinking, rankWorth, each question",
+      "tag": "cache 5m/1h, rankWorth, questions, split, needsHuman",
       "pos": [
         40,
         2270
@@ -659,6 +659,51 @@
       "size": [
         250,
         64
+      ]
+    },
+    {
+      "id": "depsrc",
+      "type": "backend",
+      "label": "dependency sources",
+      "sublabel": "DETERMINISTIC · Rust + curl, profile field only",
+      "tag": "SDK wheels at the versions uv.lock or requirements pins",
+      "pos": [
+        620,
+        560
+      ],
+      "size": [
+        250,
+        76
+      ]
+    },
+    {
+      "id": "needshuman",
+      "type": "backend",
+      "label": "needs-human check",
+      "sublabel": "DETERMINISTIC · Rust, fixed signals",
+      "tag": "adds \"A person should review this PR\" with its reasons",
+      "pos": [
+        40,
+        2030
+      ],
+      "size": [
+        250,
+        64
+      ]
+    },
+    {
+      "id": "action",
+      "type": "external",
+      "label": "GitHub Action",
+      "sublabel": "needs-human label and status, off by default",
+      "tag": "reads needsHuman from the run",
+      "pos": [
+        620,
+        2420
+      ],
+      "size": [
+        250,
+        76
       ]
     }
   ],
@@ -684,12 +729,13 @@
         "facts",
         "probe",
         "partition",
-        "marker"
+        "marker",
+        "depsrc"
       ]
     },
     {
       "kind": "region",
-      "label": "Review, one shared system prompt",
+      "label": "Review, one shared system prompt, once per part",
       "wraps": [
         "lens1",
         "lensn",
@@ -733,7 +779,8 @@
         "row",
         "post",
         "github",
-        "rowfields"
+        "rowfields",
+        "needshuman"
       ]
     },
     {
@@ -741,7 +788,8 @@
       "label": "After the run",
       "wraps": [
         "override",
-        "cost"
+        "cost",
+        "action"
       ]
     },
     {
@@ -937,11 +985,6 @@
       "to": "synth"
     },
     {
-      "id": "synth-persist",
-      "from": "synth",
-      "to": "persist"
-    },
-    {
       "id": "persist-row",
       "from": "persist",
       "to": "row"
@@ -1013,6 +1056,38 @@
       "from": "row",
       "to": "rowfields",
       "variant": "dashed"
+    },
+    {
+      "id": "worktree-depsrc",
+      "from": "worktree",
+      "to": "depsrc",
+      "label": "dependencySources",
+      "variant": "dashed"
+    },
+    {
+      "id": "depsrc-lensn",
+      "from": "depsrc",
+      "to": "lensn",
+      "label": "SDK source",
+      "variant": "dashed"
+    },
+    {
+      "id": "synth-needshuman",
+      "from": "synth",
+      "to": "needshuman",
+      "label": "report"
+    },
+    {
+      "id": "needshuman-persist",
+      "from": "needshuman",
+      "to": "persist"
+    },
+    {
+      "id": "row-action",
+      "from": "row",
+      "to": "action",
+      "label": "needsHuman",
+      "variant": "dashed"
     }
   ],
   "cards": [
@@ -1026,7 +1101,11 @@
         "scenario questions: one record per question (pass, file, answered, findings, dropped out of diff)",
         "per finding: rankWorth on every finding the ranking scored, and where it was placed",
         "lens health: failed dispatches and surfaces not reached, by reason",
-        "noRefuters, engineVersion and the pinned sha"
+        "noRefuters, engineVersion and the pinned sha",
+        "split: the parts a large PR was reviewed in, with their files and lines",
+        "needsHuman: raised or not, and each reason",
+        "filesReadOutside: repo files outside the PR a lens or question opened",
+        "dependencySources: each package fetched or skipped, and why"
       ]
     }
   ]
