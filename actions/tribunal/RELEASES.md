@@ -25,6 +25,13 @@ own commit.
 
 ## Unreleased
 
+Nothing yet.
+
+## v1.5.7 — bundles Tribunal 115.13.0
+
+Tag `tribunal-action-v1.5.7` (and `tribunal-action-v1`) at `cf608a6`. Bundled Tribunal plugin
+`115.13.0` with binary `tribunal-rust-v115.13.0`, as in v1.5.6.
+
 - The human review inputs now require Tribunal 115.13.0, the first engine that writes `needsHuman`.
   v1.5.6 checked for 115.9.0, so a run that pinned `tribunal-version` to 115.9.0 through 115.12.0
   and set `needs-human-label` or `human-review-check` passed the check and then failed after the
@@ -39,8 +46,8 @@ The engine adds `dependencySources`: a profile can let the reviewers read the so
 libraries the repo calls, at the versions its `uv.lock` or requirements file pins. Nothing changes
 for a profile without it.
 
-The features below need Tribunal 115.13.0 (this tag checks for 115.9.0 by mistake; see
-Unreleased). With `needs-human-label` or `human-review-check` set, an older engine fails the run.
+The features below need Tribunal 115.13.0 (this tag checks for 115.9.0 by mistake; v1.5.7
+fixes it). With `needs-human-label` or `human-review-check` set, an older engine fails the run.
 
 - New output `needs-human`: `true` when the review says a person should look at the pull request,
   `false` when it does not, empty when no review ran or the engine is older.
