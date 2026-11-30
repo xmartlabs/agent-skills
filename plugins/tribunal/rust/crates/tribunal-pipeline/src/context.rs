@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 use tribunal_agent::{Agent, DispatchRequest};
 use tribunal_context::anchor_checkouts;
+use tribunal_context::dependency_sources;
 use tribunal_context::exec::Tools;
 use tribunal_context::fetch_pr_context::{fetch_pr_context, FetchOptions};
 use tribunal_context::head_worktree::{parse_head_worktree, prepare_head_worktree};
@@ -819,6 +820,8 @@ pub struct ReviewContext {
     /// a split review alike. Empty when the run has no pinned checkout or
     /// `git ls-files` failed, and then `filesReadOutside` is not recorded.
     pub repo_files: Arc<RepoFiles>,
+    /// The row's `dependencySources`, when the profile names any.
+    pub dependency_sources: Option<Value>,
 }
 
 /// The files `git ls-files` lists in `dir`.
@@ -1125,6 +1128,15 @@ pub async fn context_phase<A: Agent>(
             "NO PINNED CHECKOUT — lenses and refuters fall back to prompt-level pinning, which measured 3% (lenses) and 5% (refuters) unpinned reads across 8 runs".to_owned()
         });
     }
+    let dependency_sources = add_dependency_sources(
+        rt,
+        &prepared.profile,
+        &head_pin,
+        &prepared.methodology_path,
+        (repo, &args.pr),
+        logs,
+    )
+    .await?;
 
     let section_index = if !diff_path.is_empty() && plan.all_pr_files.len() > SECTIONS_ABOVE_FILES {
         let out = format!(
@@ -1185,7 +1197,126 @@ pub async fn context_phase<A: Agent>(
         section_index,
         methodology_line: methodology_line(&prepared.methodology_path),
         repo_files: Arc::new(repo_files),
+        dependency_sources,
     })))
+}
+
+/// `lockfile` at the PR's base commit, read through the API because the pinned
+/// checkout may not hold that commit. `None` when it cannot be read.
+async fn base_lock(rt: &Runtime, repo: &str, pr: &str, lockfile: &str) -> Option<String> {
+    let base = gh_text(
+        rt,
+        &[
+            "pr",
+            "view",
+            pr,
+            "--repo",
+            repo,
+            "--json",
+            "baseRefOid",
+            "--jq",
+            ".baseRefOid",
+        ],
+    )
+    .await
+    .ok()?;
+    let base = base.trim();
+    if base.is_empty() {
+        return None;
+    }
+    gh_text(
+        rt,
+        &[
+            "api",
+            &format!("repos/{repo}/contents/{lockfile}?ref={base}"),
+            "-H",
+            "Accept: application/vnd.github.raw",
+        ],
+    )
+    .await
+    .ok()
+}
+
+/// Fetches what the profile's `dependencySources` names from the lockfile in
+/// the pinned checkout and appends the note to the methodology every reviewer
+/// reads. Without the field nothing happens; without a pinned checkout the row
+/// says the lock was not read.
+///
+/// # Errors
+/// When the note cannot be appended to the methodology file.
+pub async fn add_dependency_sources(
+    rt: &Runtime,
+    profile: &Value,
+    head_pin: &Value,
+    methodology_path: &str,
+    (repo, pr): (&str, &str),
+    logs: &mut Vec<String>,
+) -> Result<Option<Value>, String> {
+    if let Some(deps) = profile.get("dependencySources") {
+        let problems = tribunal_core::profile::profile_lookup::dependency_sources_problems(deps);
+        if !problems.is_empty() {
+            logs.push(format!(
+                "dependencySources ignored, reviewing without it: {}",
+                problems.join("; ")
+            ));
+            return Ok(Some(json!({"invalid": problems})));
+        }
+    }
+    let Some((lockfile, packages)) = dependency_sources::from_profile(profile) else {
+        return Ok(None);
+    };
+    let head = js::truthy(js::get(head_pin, "ok"))
+        .then(|| js::get(head_pin, "path").and_then(Value::as_str))
+        .flatten();
+    let Some(head) = head else {
+        logs.push("dependencySources: no pinned checkout, so the lockfile was not read".to_owned());
+        return Ok(Some(
+            json!({"lockfile": lockfile, "missing": true, "reason": "no-pinned-checkout"}),
+        ));
+    };
+    let root = rt.data_dir.join("dependency-sources");
+    let base_lock = base_lock(rt, repo, pr, &lockfile).await;
+    if base_lock.is_none() {
+        logs.push(format!(
+            "dependencySources: {lockfile} could not be read at the PR's base, so no package is made readable"
+        ));
+    }
+    let (row, note) = dependency_sources::run(
+        &rt.tools,
+        Path::new(head),
+        &lockfile,
+        &packages,
+        &root,
+        base_lock.as_deref(),
+    )
+    .await;
+    if js::truthy(js::get(&row, "missing")) {
+        logs.push(format!(
+            "dependencySources: {lockfile} is not in the pinned checkout"
+        ));
+    }
+    if !note.is_empty() {
+        let mut text = std::fs::read_to_string(methodology_path)
+            .map_err(|e| format!("cannot read {methodology_path}: {e}"))?;
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push('\n');
+        text.push_str(&note);
+        text.push('\n');
+        std::fs::write(methodology_path, text)
+            .map_err(|e| format!("cannot write {methodology_path}: {e}"))?;
+        logs.push(format!(
+            "dependencySources: {} package(s) readable, {} skipped",
+            js::get(&row, "fetched")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len),
+            js::get(&row, "skipped")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+        ));
+    }
+    Ok(Some(row))
 }
 
 /// The directory reviewers run in: the pinned checkout, else where the

@@ -17,6 +17,7 @@ pub mod classify_verdict;
 pub mod compare;
 pub mod convention_sources;
 pub mod corpus;
+pub mod dependency_sources;
 pub mod exec;
 pub mod fetch_pr_context;
 pub mod grounded_typecheck;

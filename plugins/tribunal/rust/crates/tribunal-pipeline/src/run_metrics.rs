@@ -184,6 +184,7 @@ pub fn metrics_scope(
         project_rules_sha256: prepared.project_rules_sha256.clone(),
         project_rules_source: prepared.project_rules_source.clone(),
         conventions_manifest: prepared.conventions.manifest.clone().unwrap_or(Value::Null),
+        dependency_sources: rc.dependency_sources.clone().unwrap_or(Value::Null),
         methodology: prepared.methodology_layers.clone(),
         language_support: language_support(&plan.all_pr_files),
         lens_labels: array(&review.labels),

@@ -62,6 +62,8 @@ pub struct MetricsScope {
     pub project_rules_sha256: Value,
     pub project_rules_source: Value,
     pub conventions_manifest: Value,
+    /// What the profile's `dependencySources` made readable; null without one.
+    pub dependency_sources: Value,
     /// `{role, language, module}` of the methodology the lenses read.
     pub methodology: Value,
     /// The languages of the pull request's files and the analyses each
@@ -768,6 +770,9 @@ pub fn metrics_row(s: &MetricsScope) -> Result<Value, String> {
     put("projectRulesSha256", s.project_rules_sha256.clone());
     put("projectRulesSource", s.project_rules_source.clone());
     put("conventions", s.conventions_manifest.clone());
+    if !s.dependency_sources.is_null() {
+        put("dependencySources", s.dependency_sources.clone());
+    }
     put("methodology", s.methodology.clone());
     put("languageSupport", s.language_support.clone());
     put(

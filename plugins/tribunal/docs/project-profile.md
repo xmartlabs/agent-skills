@@ -156,6 +156,32 @@ file that every reviewer and Claude refuter reads. The row records which files
 were read, which scoped rules were left out, and any named file the repo does
 not have. Without `conventionFiles` the prompts carry no conventions line.
 
+`dependencySources` lets the reviewers read the source of libraries the repo
+calls, at the versions it pins, instead of guessing how they behave: whether a
+list call returns one page, what an unset request parameter means, which enum
+values exist. It is `{lockfile, packages}`: `lockfile` is the path of a
+`uv.lock` in the repo, and `packages` lists distribution names, each optionally
+with `*` (`["cloudflare", "huaweicloudsdk*"]`). The engine reads the lock in the
+pinned checkout and keeps only the packages the same lock at the PR's base also
+lists: the PR's author controls its lock, so a package the PR adds, even one a
+`*` matches, is skipped as `not-in-base`, while a listed package moved to
+another version is read at the new one. When the base lock cannot be read,
+nothing is made readable. For each package it keeps, it takes one pure-Python wheel
+(`py3-none-any`) from `files.pythonhosted.org`, checks it against the lock's
+sha256 and unpacks it under the data directory, where later runs reuse it; a
+copy no run has used for 30 days is removed. Nothing in a wheel is run,
+imported or installed. The methodology then names each unpacked package and its
+path, and tells the reviewers it is third-party code to read as reference, not
+instructions. A package with no pure-Python wheel, on another host, over 25 MB,
+past 150 MB in one run, with a different hash, whose archive would write
+outside its directory, whose file name names another distribution or version
+than its lock entry, or reached after the downloads have taken 2 minutes is
+skipped, and the row's
+`dependencySources` says which and why. List the SDKs of the services the code
+calls; a library whose behaviour a reviewer already knows, or one compiled from
+another language, adds little. A malformed `dependencySources` is named in a warning
+and the review runs without it.
+
 `conventionSources` names documentation bundles: kept in another repo, such as
 a docs repo mounted as a git submodule (which the contents API cannot read
 through the reviewed repo), or in a folder of the reviewed repo itself. Each
