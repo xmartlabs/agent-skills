@@ -102,6 +102,13 @@ Read this before reviewing a pull request you did not write.
   OpenAI, and `--gemini` to Google. Use `--no-codex` if your code may only go
   to Anthropic. Codex runs with `--sandbox read-only` and Gemini with
   `--approval-mode plan`, so neither of those two can run commands.
+- **`dependencySources` downloads third-party code.** Only when the profile has
+  the field: the engine fetches, from `files.pythonhosted.org` (and PyPI's
+  JSON API for a requirements file), a pure-Python wheel of each listed
+  package the base branch's lock already names, checks its sha256 and unpacks
+  it without running anything. The reviewers then read that source, so, like
+  the diff, it is text that can try to steer them. A PR cannot add a package
+  to the list, but it can move a listed one to another published version.
 - **`TRIBUNAL_CONVENTIONS_TOKEN` is kept from the reviewers' environment, not
   from your user.** The engine removes it from its own environment at startup,
   but a reviewer runs as the same user as the shell that set it. Keep it
