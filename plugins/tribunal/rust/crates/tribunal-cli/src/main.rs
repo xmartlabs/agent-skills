@@ -3,7 +3,7 @@
 //! both; it posts nothing.
 //!
 //!   tribunal review --pr <n> [--repo <owner/name>] [--head-sha <sha>]
-//!     [--thread-before <iso>] [--full] [--since <sha>] [--lenses <n>] [--light-no-logic] [--partition churn|cohesion] [--lens-samples <n>]
+//!     [--thread-before <iso>] [--full] [--no-split] [--since <sha>] [--lenses <n>] [--light-no-logic] [--partition churn|cohesion] [--lens-samples <n>]
 //!     [--scenario-questions <n>|--no-scenario-questions] [--question-model <id>] [--refuters|--no-refuters]
 //!     [--block-min-worth <n>|--no-block-min-worth] [--block-pre-existing]
 //!     [--context <text>] [--bot-comments] [--runtime-confirm] [--model <id>] [--preflight]
@@ -53,7 +53,7 @@ fn usage() -> ExitCode {
     eprintln!("usage: tribunal override --ts <row ts> --title <finding title prefix> (--direction reinstated|rejected|withdrawn | --severity nit|important) --reason <how it was checked> [--by <login>] [--verified-at <sha>] [--dry-run]");
     eprintln!("usage: tribunal selfcheck [--apply] [--no-battery] [--model <id>] [--effort <level>] [--out <file>]");
     eprintln!("usage: tribunal post --from <run.json> [--verdict approve|request-changes|comment] [--delta|--edit-existing] [--over-own-review] [--over-standing-review] [--model <id>] [--effort <level>]");
-    eprintln!("usage: tribunal review --pr <n> [--repo <owner/name>] [--profile <path> [--rules <path>]] [--head-sha <sha>] [--thread-before <iso>] [--full] [--since <sha>] [--lenses <n>] [--light-no-logic] [--partition churn|cohesion] [--lens-samples <n>] [--scenario-questions <n>|--no-scenario-questions] [--question-model <id>] [--refuters|--no-refuters] [--block-min-worth <n>|--no-block-min-worth] [--block-pre-existing] [--context <text>] [--bot-comments] [--runtime-confirm] [--model <id>] [--preflight] [--max-panels <n>] [--prior-verify <n>] [--max-agents <n>] [--concurrency <n>] [--effort <level>] [--codex|--no-codex] [--gemini|--no-gemini] [--batch-panels|--no-batch-panels] [--max-output-tokens <n>] [--post|--no-post] [--out <file>]");
+    eprintln!("usage: tribunal review --pr <n> [--repo <owner/name>] [--profile <path> [--rules <path>]] [--head-sha <sha>] [--thread-before <iso>] [--full] [--no-split] [--since <sha>] [--lenses <n>] [--light-no-logic] [--partition churn|cohesion] [--lens-samples <n>] [--scenario-questions <n>|--no-scenario-questions] [--question-model <id>] [--refuters|--no-refuters] [--block-min-worth <n>|--no-block-min-worth] [--block-pre-existing] [--context <text>] [--bot-comments] [--runtime-confirm] [--model <id>] [--preflight] [--max-panels <n>] [--prior-verify <n>] [--max-agents <n>] [--concurrency <n>] [--effort <level>] [--codex|--no-codex] [--gemini|--no-gemini] [--batch-panels|--no-batch-panels] [--max-output-tokens <n>] [--post|--no-post] [--out <file>]");
     eprintln!("usage: tribunal panel --pr <n> --repo <owner/name> --head-sha <sha> --findings <file.json> [--thread-before <iso>] [--codex|--no-codex] [--gemini|--no-gemini] [--batch-panels|--no-batch-panels] [--model <id>] [--effort <level>] [--out <file>]");
     ExitCode::from(2)
 }
@@ -330,6 +330,7 @@ fn parse(argv: &[String]) -> Result<Cli, String> {
             }
             "--out" => out = Some(value(&mut it, a)?),
             "--full" => args.full = true,
+            "--no-split" => args.no_split = true,
             "--bot-comments" => args.bot_comments = true,
             "--runtime-confirm" => args.runtime_confirm = true,
             "--preflight" => args.preflight = true,
@@ -563,6 +564,7 @@ fn report(outcome: &FullOutcome, logs: &[String]) -> Value {
             if !r.prepared.cross_repo_note.is_empty() {
                 report["crossRepoNote"] = json!(r.prepared.cross_repo_note);
             }
+            report["needsHuman"] = s.needs_human.to_value();
             report
         }
     }

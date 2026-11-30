@@ -3,7 +3,9 @@
 //! workflow hands a mechanic runs natively here; the one model call left is
 //! the thread harvest, which writes the decisions no script can.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
@@ -28,6 +30,7 @@ use tribunal_core::lens::js_ext::{js_key_order, to_js_string};
 use tribunal_core::profile::conventions_channel::{conventions_channel, ConventionsChannel};
 
 use crate::agent_def;
+use crate::coverage_report::RepoFiles;
 use crate::decisions::{build_decisions, Decisions};
 use crate::plan::{build_plan, Plan, PlanInput};
 use crate::prompts::{
@@ -45,6 +48,9 @@ pub struct RunArgs {
     pub thread_before: String,
     pub bot_comments: bool,
     pub full: bool,
+    /// `--no-split`: review a large pull request in one lens pass instead of
+    /// one pass per module part ([`crate::split`]).
+    pub no_split: bool,
     pub since: String,
     pub lenses: Option<Value>,
     /// `--light-no-logic`: exclude built-in non-behavioral files from lenses.
@@ -810,8 +816,29 @@ pub struct ReviewContext {
     pub dependents: String,
     pub section_index: Option<Value>,
     pub methodology_line: String,
+    /// The pinned checkout's files the PR does not change, for every part of
+    /// a split review alike. Empty when the run has no pinned checkout or
+    /// `git ls-files` failed, and then `filesReadOutside` is not recorded.
+    pub repo_files: Arc<RepoFiles>,
     /// The row's `dependencySources`, when the profile names any.
     pub dependency_sources: Option<Value>,
+}
+
+/// The files `git ls-files` lists in `dir`.
+///
+/// # Errors
+/// When git cannot run or exits non-zero, with its stderr.
+pub async fn tracked_files(tools: &Tools, dir: &str) -> Result<HashSet<String>, String> {
+    match tools.git(&["-C", dir, "ls-files", "-z"], None).await {
+        Ok(out) if out.code == Some(0) => Ok(out
+            .stdout
+            .split('\0')
+            .filter(|f| !f.is_empty())
+            .map(str::to_owned)
+            .collect()),
+        Ok(out) => Err(out.stderr.trim().to_owned()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// What the partition did, for the preflight summary, so two plans can be
@@ -1058,6 +1085,19 @@ pub async fn context_phase<A: Agent>(
             "incrementalFallback": plan.incremental_fallback,
         });
         let mut summary = summary;
+        // How many parts a real run would review this PR in (1: one pass).
+        let split_parts = if args.no_split
+            || args.lenses.is_some()
+            || plan.incremental_scope.is_some()
+            || plan.churn <= crate::split::SPLIT_ABOVE_LINES
+        {
+            1
+        } else {
+            let name = repo.rsplit('/').next().unwrap_or(repo);
+            crate::split::plan_parts(&crate::split::file_churn(&pr_context, &plan.files), name)
+                .len()
+        };
+        summary["splitParts"] = json!(split_parts);
         for (key, value) in preflight_partition_fields(&plan) {
             summary[key.as_str()] = value;
         }
@@ -1124,6 +1164,20 @@ pub async fn context_phase<A: Agent>(
         None
     };
     let dependents = dependents_block(blast.as_ref())?;
+    let repo_files = if pinned {
+        let dir = to_js_string(js::get(&head_pin, "path"));
+        match tracked_files(&rt.tools, &dir).await {
+            Ok(tracked) => RepoFiles::new(&dir, tracked, &plan.all_pr_files),
+            Err(e) => {
+                logs.push(format!(
+                    "git ls-files failed in the pinned checkout ({e}); filesReadOutside is not recorded"
+                ));
+                RepoFiles::default()
+            }
+        }
+    } else {
+        RepoFiles::default()
+    };
 
     let delivery = DiffDelivery {
         diff_path: (!diff_path.is_empty()).then(|| diff_path.clone()),
@@ -1141,6 +1195,7 @@ pub async fn context_phase<A: Agent>(
         dependents,
         section_index,
         methodology_line: methodology_line(&prepared.methodology_path),
+        repo_files: Arc::new(repo_files),
         dependency_sources,
     })))
 }
@@ -1212,5 +1267,40 @@ pub fn reviewer_cwd(rc: &ReviewContext, rt: &Runtime) -> PathBuf {
             PathBuf::from(p)
         }
         _ => rt.operator.cwd.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tracked_files_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tracked_files_lists_the_checkout_and_fails_without_one() {
+        let dir = std::env::temp_dir().join(format!("tribunal-tracked-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("pkg")).unwrap();
+        std::fs::write(dir.join("pkg/a b.py"), "x").unwrap();
+        std::fs::write(dir.join("README.md"), "x").unwrap();
+        std::fs::write(dir.join("untracked.py"), "x").unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "pkg/a b.py", "README.md"]);
+        let tools = Tools::default();
+        let got = tracked_files(&tools, &dir.to_string_lossy()).await.unwrap();
+        let want: HashSet<String> = ["pkg/a b.py", "README.md"].map(String::from).into();
+        assert_eq!(got, want, "tracked files only, a space kept in the name");
+        let missing = dir.join("no-such-dir");
+        assert!(tracked_files(&tools, &missing.to_string_lossy())
+            .await
+            .is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -87,6 +87,7 @@ async fn questions_are_generated_merged_routed_and_answered_one_per_dispatch() {
             lens_schema: &schema,
             generator_prompt: GENERATOR_PROMPT.to_owned(),
             pr_files: &pr_files,
+            repo_files: &tribunal_pipeline::coverage_report::RepoFiles::default(),
             blast_radius: None,
         },
     )
@@ -213,6 +214,7 @@ async fn a_generator_that_returns_nothing_asks_nothing() {
             lens_schema: &schema,
             generator_prompt: GENERATOR_PROMPT.to_owned(),
             pr_files: &[],
+            repo_files: &tribunal_pipeline::coverage_report::RepoFiles::default(),
             blast_radius: None,
         },
     )
@@ -448,6 +450,7 @@ async fn a_question_about_a_file_with_no_logic_is_not_answered() {
             lens_schema: &schema,
             generator_prompt: GENERATOR_PROMPT.to_owned(),
             pr_files: &pr_files,
+            repo_files: &tribunal_pipeline::coverage_report::RepoFiles::default(),
             blast_radius: None,
         },
     )
@@ -520,6 +523,7 @@ async fn the_answers_run_at_twice_the_run_concurrency() {
             lens_schema: &schema,
             generator_prompt: GENERATOR_PROMPT.to_owned(),
             pr_files: &pr_files,
+            repo_files: &tribunal_pipeline::coverage_report::RepoFiles::default(),
             blast_radius: None,
         },
     )
@@ -590,6 +594,7 @@ async fn the_questions_run_beside_the_lenses_not_after_them() {
         lens_schema: &schema,
         generator_prompt: GENERATOR_PROMPT.to_owned(),
         pr_files: &pr_files,
+        repo_files: &tribunal_pipeline::coverage_report::RepoFiles::default(),
         blast_radius: None,
     };
     let out = tokio::time::timeout(
@@ -687,4 +692,70 @@ fn the_ranking_runs_without_questions_only_under_block_min_worth() {
         ranking_setup(Some(&q), Some(&lens), None).map(|s| s.model.as_str()),
         Some("question-stage-model")
     );
+}
+
+#[tokio::test]
+async fn a_question_records_the_repo_files_it_read_outside_the_pr() {
+    let dir = std::env::temp_dir().join(format!("tribunal-q-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let transcript = dir.join("question_1.jsonl");
+    std::fs::write(
+        &transcript,
+        concat!(
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cd /wt; sed -n 1,40p src/jobs/sync.ts; cat src/jobs/caller.ts src/web/Banner.tsx"}}]}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let fake = FakeAgent::new()
+        .answer(
+            "questions:1",
+            FakeAnswer::Structured(json!({"questions": [
+                {"file": "src/jobs/sync.ts", "line": 40, "question": "If the provider returns 503, does the job retry?"}
+            ]})),
+        )
+        .answer("question:1", FakeAnswer::Structured(json!({"findings": []})))
+        .transcript("question:1", &transcript);
+    let s = setup();
+    let prompts = ["LENS ONE PROMPT".to_owned()];
+    let files = [None];
+    let in_scope = ["src/jobs/sync.ts".to_owned()];
+    let repo = tribunal_pipeline::coverage_report::RepoFiles::new(
+        "/wt",
+        [
+            "src/jobs/sync.ts",
+            "src/jobs/caller.ts",
+            "src/web/Banner.tsx",
+        ]
+        .map(String::from)
+        .into(),
+        &[
+            "src/jobs/sync.ts".to_owned(),
+            "src/web/Banner.tsx".to_owned(),
+        ],
+    );
+    let schema = schemas::findings();
+    let inputs = |repo_files| QuestionInputs {
+        lens_setup: &s,
+        answer_model: "claude-haiku-5-5",
+        samples: 1,
+        lens_prompts: &prompts,
+        lens_files: &files,
+        lens_schema: &schema,
+        generator_prompt: GENERATOR_PROMPT.to_owned(),
+        pr_files: &in_scope,
+        repo_files,
+        blast_radius: None,
+    };
+    let out = question_stage(&fake, &inputs(&repo)).await;
+    assert_eq!(out.records[0]["filesRead"], json!(["src/jobs/sync.ts"]));
+    assert_eq!(
+        out.records[0]["filesReadOutside"],
+        json!(["src/jobs/caller.ts"]),
+        "a file of the whole PR is not outside it, though this pass's scope left it out"
+    );
+    let unknown = tribunal_pipeline::coverage_report::RepoFiles::default();
+    let out = question_stage(&fake, &inputs(&unknown)).await;
+    assert!(out.records[0].get("filesReadOutside").is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
