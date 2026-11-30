@@ -153,7 +153,8 @@ fn flag(finding: &Value, key: &str) -> bool {
 }
 
 /// Whether `finding` is at least as severe as `floor`. `Blocking` is the
-/// verdict rule: critical, or important with a behavior, risk or ranking flag.
+/// verdict rule: critical, or important with a behavior, risk or ranking flag,
+/// and neither ranked below the blocking bar nor pre-existing code.
 #[must_use]
 pub fn meets_floor(finding: &Value, floor: SeverityFloor) -> bool {
     let severity = js::get(finding, "severity").and_then(Value::as_str);
@@ -164,6 +165,11 @@ pub fn meets_floor(finding: &Value, floor: SeverityFloor) -> bool {
         SeverityFloor::Important => critical || important,
         SeverityFloor::Critical => critical,
         SeverityFloor::Blocking => {
+            if flag(finding, crate::questions::RANKED_BELOW_BLOCKING)
+                || flag(finding, crate::pre_existing::PRE_EXISTING_CODE)
+            {
+                return false;
+            }
             critical
                 || (important
                     && (flag(finding, "isBehaviorChanging")

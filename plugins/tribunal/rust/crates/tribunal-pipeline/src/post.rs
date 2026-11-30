@@ -293,16 +293,18 @@ pub fn findings_in_body(findings: &[Value], body: &str) -> Vec<Value> {
 /// The label every needs-human line carries, however the composer worded the rest.
 const NEEDS_HUMAN_LABEL: &str = "a person should review this pr:";
 
-/// Whether `line` carries the needs-human label. Emphasis marks and case are
-/// ignored: the composer's style pass may turn the bold label into prose
-/// (homosapiens rule 17), and a missed copy would be posted next to the
-/// canonical one.
+/// Whether `line` starts with the needs-human label, after any list or quote
+/// marker. Emphasis marks and case are ignored: the composer's style pass may
+/// turn the bold label into prose (homosapiens rule 17), and a missed copy
+/// would be posted next to the canonical one. A line that only quotes the
+/// label further on, such as a finding about it, is not one.
 fn carries_needs_human_label(line: &str) -> bool {
     line.chars()
         .filter(|c| !matches!(c, '*' | '_'))
         .collect::<String>()
+        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '+' | '>'))
         .to_ascii_lowercase()
-        .contains(NEEDS_HUMAN_LABEL)
+        .starts_with(NEEDS_HUMAN_LABEL)
 }
 
 /// The body with the needs-human `line` under its `Verdict suggestion:` line,

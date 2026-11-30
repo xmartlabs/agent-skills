@@ -1085,6 +1085,19 @@ fn a_line_without_bold_is_replaced_not_repeated() {
 }
 
 #[test]
+fn a_finding_that_quotes_the_label_is_kept() {
+    use tribunal_pipeline::post::with_needs_human_kept;
+    let finding = "- **Label check** in `post.rs`: the composer writes `A person should review this PR: <reasons>`.";
+    let body = format!(
+        "### Verdict suggestion: COMMENT\n\nA person should review this PR: old.\n\n{finding}\n"
+    );
+    assert_eq!(
+        with_needs_human_kept(&body, Some(NH_LINE)),
+        format!("### Verdict suggestion: COMMENT\n\n{NH_LINE}\n\n{finding}\n")
+    );
+}
+
+#[test]
 fn no_line_leaves_the_body_alone() {
     use tribunal_pipeline::post::with_needs_human_kept;
     let body = "### Verdict suggestion: COMMENT\n\nRest\n";

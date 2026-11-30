@@ -410,6 +410,18 @@ fn meets_floor_follows_the_verdict_rule() {
     ));
 }
 
+#[test]
+fn the_blocking_floor_leaves_out_what_the_verdict_leaves_out() {
+    for demoted in [
+        json!({"severity": "important", "isBehaviorChanging": true, "rankedBelowBlocking": true}),
+        json!({"severity": "critical", "rankedBelowBlocking": true}),
+        json!({"severity": "important", "touchesHighRiskSurface": true, "preExistingCode": true}),
+    ] {
+        assert!(!meets_floor(&demoted, SeverityFloor::Blocking), "{demoted}");
+        assert!(meets_floor(&demoted, SeverityFloor::Important), "{demoted}");
+    }
+}
+
 fn raised(details: &[(Signal, &str)]) -> NeedsHuman {
     NeedsHuman {
         raised: true,
