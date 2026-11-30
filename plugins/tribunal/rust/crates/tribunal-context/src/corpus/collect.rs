@@ -126,7 +126,7 @@ pub fn reply_fix(body: &str) -> Option<String> {
             .expect("a fixed pattern")
     });
     let negated = NEGATED.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:not|never|no longer)\b|n't\b").expect("a fixed pattern")
+        Regex::new(r"(?i)\b(?:not|never|no longer)\b|n['’]t\b").expect("a fixed pattern")
     });
     fix.captures_iter(body).find_map(|c| {
         let start = c.get(0).map_or(0, |m| m.start());
@@ -157,8 +157,9 @@ fn author_fixes(replies: Option<&Vec<Reply>>, author: &str) -> Vec<String> {
 }
 
 /// The author's first reply, as plain text, when no reply of theirs names a
-/// fix commit and the first one does not say the code was changed ("Done,
-/// updated the caller", "Fixed.").
+/// fix commit and the first one neither says the code was changed ("Done,
+/// updated the caller", "Fixed.") nor agrees with the comment ("Good catch",
+/// "Will fix in a follow-up").
 fn rebuttal(replies: Option<&Vec<Reply>>, author: &str) -> Option<String> {
     static TAG: OnceLock<Regex> = OnceLock::new();
     static CHANGED: OnceLock<Regex> = OnceLock::new();
@@ -180,7 +181,7 @@ fn rebuttal(replies: Option<&Vec<Reply>>, author: &str) -> Option<String> {
         .take(REBUTTAL_CAP)
         .collect();
     let changed = CHANGED.get_or_init(|| {
-        Regex::new(r"(?i)^[^A-Za-z0-9]*(?:done|fixed|updated|addressed|changed|applied)\b")
+        Regex::new(r"(?i)^[^A-Za-z0-9]*(?:done|fixed|updated|addressed|changed|applied|removed|handled|reverted|resolved|good catch|nice catch|agreed|you're right|you are right|will fix|will do|will address)\b")
             .expect("a fixed pattern")
     });
     (!text.is_empty() && !changed.is_match(&text)).then_some(text)
@@ -1071,6 +1072,7 @@ mod tests {
             ("This is not fixed in 1234567, the guard stays.", None),
             ("It was never fixed in 1234567.", None),
             ("That isn't fixed in 1234567 yet.", None),
+            ("That isn’t fixed in 1234567 yet.", None),
             ("It is no longer fixed in abcdef1 since the revert.", None),
             (
                 "Not changing it. Fixed in abcdef1 the docs only.",
@@ -1106,12 +1108,15 @@ mod tests {
             Some("This is **deliberate**: the guard matches the others.")
         );
         assert_eq!(rebuttal(Some(&replies), "nobody"), None);
-        let done = vec![r(
-            "author-dev",
+        for first in [
             "Done: updated the caller instead.",
-            "2026-01-01T00:00:00Z",
-        )];
-        assert_eq!(rebuttal(Some(&done), "author-dev"), None);
+            "Good catch, will fix in a follow-up.",
+            "Agreed.",
+            "You're right, removing it.",
+        ] {
+            let one = vec![r("author-dev", first, "2026-01-01T00:00:00Z")];
+            assert_eq!(rebuttal(Some(&one), "author-dev"), None, "{first}");
+        }
         let mut fixed = replies.clone();
         fixed.push(r("author-dev", "Fixed in 1234567.", "2026-01-04T00:00:00Z"));
         assert_eq!(rebuttal(Some(&fixed), "author-dev"), None);

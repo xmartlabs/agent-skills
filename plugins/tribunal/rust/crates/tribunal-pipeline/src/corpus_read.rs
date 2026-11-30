@@ -64,6 +64,14 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
 
+/// Text from the pull request, with any closing tag of the block it goes in
+/// broken, so it cannot end that block early and speak outside it.
+fn quoted(v: &Value, k: &str) -> String {
+    s(v, k)
+        .replace("</comment>", "</ comment>")
+        .replace("</reply>", "</ reply>")
+}
+
 /// The question put to the reader. It names no language, framework or file
 /// type: the agent reads what it needs.
 #[must_use]
@@ -88,7 +96,7 @@ For a defect or a minor point, give a severity: important when the failure reach
         file = s(item, "file"),
         seen = s(item, "seenAt"),
         fix = s(item, "fix"),
-        text = s(item, "description"),
+        text = quoted(item, "description"),
     )
 }
 
@@ -117,8 +125,8 @@ For a defect or a minor point, give a severity: important when the failure reach
         pin = s(entry, "reviewedSha"),
         file = s(item, "file"),
         seen = s(item, "seenAt"),
-        text = s(item, "description"),
-        reply = s(item, "rebuttal"),
+        text = quoted(item, "description"),
+        reply = quoted(item, "rebuttal"),
     )
 }
 
