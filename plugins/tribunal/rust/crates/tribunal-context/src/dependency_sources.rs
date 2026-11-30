@@ -724,6 +724,13 @@ pub fn parse_requirements(text: &str) -> Vec<Requirement> {
     for raw in text.lines() {
         let line = raw.split(" #").next().unwrap_or("").trim();
         let line = line.split(';').next().unwrap_or("").trim();
+        let line = line
+            .split(" --")
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches('\\')
+            .trim();
         if line.is_empty()
             || line.starts_with('#')
             || line.starts_with('-')
@@ -746,8 +753,9 @@ pub fn parse_requirements(text: &str) -> Vec<Requirement> {
         }
         let mut specs = Vec::new();
         for part in rest.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-            if let Some(op) = OPS.iter().find(|op| part.starts_with(**op)) {
-                specs.push(((*op).to_owned(), part[op.len()..].trim().to_owned()));
+            match OPS.iter().find(|op| part.starts_with(**op)) {
+                Some(op) => specs.push(((*op).to_owned(), part[op.len()..].trim().to_owned())),
+                None => specs.push(("?".to_owned(), part.to_owned())),
             }
         }
         out.push(Requirement {
@@ -786,10 +794,44 @@ fn cmp_release(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
         .unwrap_or(std::cmp::Ordering::Equal)
 }
 
+/// A bound's release segments and where it sits around that release: `-1`
+/// for a pre- or dev release (just below it), `1` for a post release (just
+/// above), `0` for the release itself. A local label is ignored.
+fn bound_parts(bound: &str) -> Option<(Vec<u64>, i8)> {
+    let bound = bound
+        .split('+')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let cut = bound
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(bound.len());
+    let r = release(bound[..cut].trim_end_matches('.'))?;
+    let rest = bound[cut..].trim_start_matches(['.', '-', '_']);
+    let pre = [
+        "a", "b", "c", "rc", "alpha", "beta", "pre", "preview", "dev",
+    ];
+    let side = if rest.is_empty() {
+        0
+    } else if pre.iter().any(|s| rest.starts_with(s)) {
+        -1
+    } else if ["post", "rev", "r"].iter().any(|s| rest.starts_with(s)) {
+        1
+    } else {
+        return None;
+    };
+    Some((r, side))
+}
+
 /// Whether the final release `v` meets one PEP 440 specifier. A specifier
-/// this cannot read (a pre-release bound) is met by nothing.
+/// this cannot read is met by nothing, so the package is left unresolved
+/// rather than read at a version the file may exclude.
 fn meets(v: &[u64], op: &str, bound: &str) -> bool {
     use std::cmp::Ordering::{Equal, Greater, Less};
+    if op == "?" {
+        return false;
+    }
     if let Some(prefix) = bound.strip_suffix(".*") {
         let Some(p) = release(prefix) else {
             return false;
@@ -801,10 +843,14 @@ fn meets(v: &[u64], op: &str, bound: &str) -> bool {
             _ => false,
         };
     }
-    let Some(b) = release(bound) else {
+    let Some((b, side)) = bound_parts(bound) else {
         return false;
     };
-    let o = cmp_release(v, &b);
+    let o = match (cmp_release(v, &b), side) {
+        (Equal, -1) => Greater,
+        (Equal, 1) => Less,
+        (o, _) => o,
+    };
     match op {
         "==" | "===" => o == Equal,
         "!=" => o != Equal,
@@ -909,6 +955,7 @@ pub fn resolve(req: &Requirement, pypi: &Value, before: Option<i64>) -> Selected
     let first_upload = |files: &[Value]| {
         files
             .iter()
+            .filter(|f| js_bool(f, "yanked") != Some(true))
             .filter_map(|f| f.get("upload_time_iso_8601").and_then(Value::as_str))
             .filter_map(utc_secs)
             .min()
@@ -935,6 +982,18 @@ pub fn resolve(req: &Requirement, pypi: &Value, before: Option<i64>) -> Selected
             None => "the newest release".to_owned(),
         };
         (v, Some(why))
+    };
+    let version = if releases.contains_key(&version) {
+        version
+    } else {
+        release(&version)
+            .and_then(|want| {
+                releases
+                    .keys()
+                    .find(|k| release(k).is_some_and(|r| cmp_release(&r, &want).is_eq()))
+                    .cloned()
+            })
+            .unwrap_or(version)
     };
     let Some(files) = releases.get(&version).and_then(Value::as_array) else {
         return Selected {
@@ -1016,8 +1075,9 @@ async fn select_requirements(
     let before = commit_secs(tools, head).await;
     let deadline = Duration::from_secs(RESOLVE_DEADLINE_SECS);
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
     for req in parse_requirements(text) {
-        if !patterns.iter().any(|p| matches(p, &req.name)) {
+        if !patterns.iter().any(|p| matches(p, &req.name)) || !seen.insert(normalize(&req.name)) {
             continue;
         }
         let listed = base.is_some_and(|b| b.contains(&normalize(&req.name)));
@@ -1340,6 +1400,34 @@ wheels = [
     }
 
     #[test]
+    fn a_hashed_or_unreadable_line_keeps_only_what_it_can_read() {
+        let text = "boto3==1.34.0 \\\n    --hash=sha256:aaaa \\\n    --hash=sha256:bbbb\n\
+            stream-chat==4.20.0 --hash=sha256:cccc\n\
+            oddpkg (==1.0)\n\
+            dup>=1.0 ; sys_platform == \"linux\"\n\
+            dup>=2.0 ; sys_platform == \"win32\"\n";
+        let r = parse_requirements(text);
+        assert_eq!(r[0].name, "boto3");
+        assert_eq!(r[0].specs, vec![("==".to_owned(), "1.34.0".to_owned())]);
+        assert_eq!(r[1].specs, vec![("==".to_owned(), "4.20.0".to_owned())]);
+        assert_eq!(r[2].specs[0].0, "?", "an unread part is kept, not dropped");
+        assert_eq!(r.len(), 5);
+    }
+
+    #[test]
+    fn pre_and_post_release_bounds_sit_around_their_release() {
+        let v = |s: &str| release(s).unwrap();
+        assert!(meets(&v("1.0"), ">=", "1.0rc1"));
+        assert!(!meets(&v("0.9"), ">=", "1.0rc1"));
+        assert!(!meets(&v("2.0"), "<", "2.0.dev0"));
+        assert!(meets(&v("1.9"), "<", "2.0.dev0"));
+        assert!(meets(&v("1.5"), "!=", "1.5rc1"));
+        assert!(!meets(&v("1.0"), ">=", "1.0.post1"));
+        assert!(meets(&v("1.1"), ">=", "1.0.post1"));
+        assert!(!meets(&v("1.0"), "?", "(==1.0)"));
+    }
+
+    #[test]
     fn utc_times_read_as_epoch_seconds() {
         assert_eq!(utc_secs("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(utc_secs("2026-11-03T20:58:46Z"), Some(1_793_739_526));
@@ -1391,15 +1479,10 @@ wheels = [
 
         let open = resolve(&req(&[(">=", "1.0")]), &data, before);
         assert_eq!(
-            open.version, "1.6",
-            "2.0 came after the commit; 2.0rc1 is not final"
+            open.version, "1.5",
+            "2.0 came after the commit, 2.0rc1 is not final, 1.6's only file is yanked"
         );
-        assert_eq!(
-            open.wheel,
-            Err(Reason::NoPureWheel),
-            "1.6's only file is yanked"
-        );
-        assert!(open.inferred.is_some());
+        assert!(open.wheel.is_ok() && open.inferred.is_some());
 
         let capped = resolve(&req(&[(">=", "1.0"), ("<", "1.6")]), &data, before);
         assert_eq!(capped.version, "1.5");
@@ -1411,7 +1494,15 @@ wheels = [
 
         assert_eq!(
             resolve(&req(&[("~=", "1.0")]), &data, before).version,
-            "1.6"
+            "1.5"
+        );
+        assert_eq!(
+            resolve(&req(&[("==", "1.0.0")]), &data, before).version,
+            "1.0"
+        );
+        assert_eq!(
+            resolve(&req(&[("?", "(==1.0)")]), &data, before).wheel,
+            Err(Reason::Unresolved)
         );
         assert_eq!(
             resolve(&req(&[(">=", "3.0")]), &data, before).wheel,
@@ -1893,7 +1984,7 @@ wheels = [
             };
             std::fs::write(
                 head.join("requirements.txt"),
-                "examplesdk>=1.0\nexamplesdk-planted==1.0\nunrelated==9\n",
+                "examplesdk>=1.0\nexamplesdk-planted==1.0\nunrelated==9\nexamplesdk>=1.0 ; sys_platform == \"win32\"\n",
             )
             .unwrap();
             git(&["init", "-q"]);
