@@ -1311,6 +1311,26 @@ these fields changes what is reviewed or the verdict.
 | `repoPrivate` | Whether the reviewed repository is private, from `gh api repos/<repo>`: `true`, `false`, or `null` when that could not be read. Anything but `true` counts as public: the engine then reads no other repository it cannot confirm is public (`docs/project-profile.md`). |
 | `foreignReposDropped` | The other repositories in the profile's `conventionSources` and `crossRepoAnchors` that a public run did not read, because they are private or their visibility is unknown. `[]` otherwise. |
 
+## Fields added 2026-11-29 (repo files read outside the PR) (Rust rows only)
+
+`filesRead` lists only files the PR changes, so a row could not say whether a
+lens or a question opened a caller, a callee or a config file elsewhere in the
+repository. These fields name those files. The engine lists the files tracked
+at the pinned checkout (`git ls-files`), less every file of the PR, and counts
+one when a word of a tool call's command or path input is that file: relative
+to the checkout, or an absolute path through the checkout's directory. A Read,
+a `sed`, a `cat`, a `grep` over the file and a `git show <sha>:<path>` count. A
+description, a search pattern and the agent's own answer do not. A file of
+another directory, such as a `dependencySources` clone, is not taken for a
+repo file with the same ending. Not recognised: a path with a space in it, and
+a read after a `cd` into a subdirectory. In a split review every part counts
+against the whole PR. Nothing here changes what is reviewed or the verdict.
+
+| Field | Meaning |
+|---|---|
+| `lensCost[].filesReadOutside` | The repository's files the PR does not change that the lens opened, sorted. `null` when the lens left no transcript, or when the run had no pinned checkout or `git ls-files` failed there (the run log says so). |
+| `scenarioQuestions.questions[].filesReadOutside` | The same for the dispatch that answered the question. Absent when the question was not asked, its dispatch left no transcript, or the run had no file list. |
+
 ## The posted-comment footer reads this row, it does not extend it
 
 Every posted GitHub comment ends with one `<sub>...</sub>` metadata line —

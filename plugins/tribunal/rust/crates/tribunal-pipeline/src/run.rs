@@ -821,6 +821,7 @@ async fn lens_pass<A: Agent>(
         lens_schema: &lens_schema,
         generator_prompt: generator_prompt(diff_in_prompt, rc.delivery.diff_path.as_deref()),
         pr_files: &rc.plan.files,
+        repo_files: &rc.repo_files,
         blast_radius: rc.blast_radius.as_ref(),
     });
     let prep_seconds = started.elapsed().as_secs_f64();

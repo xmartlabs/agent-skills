@@ -563,6 +563,8 @@ pub struct QuestionInputs<'a> {
     pub lens_schema: &'a Value,
     pub generator_prompt: String,
     pub pr_files: &'a [String],
+    /// The repo files outside the whole PR, empty when unknown.
+    pub repo_files: &'a crate::coverage_report::RepoFiles,
     pub blast_radius: Option<&'a Value>,
 }
 
@@ -680,10 +682,14 @@ pub async fn question_stage<A: Agent>(agent: &A, input: &QuestionInputs<'_>) -> 
     let results = run_all(agent, answer_concurrency, asks).await;
     for ((label, res), qi) in labels.into_iter().zip(results).zip(routed) {
         if let Some(path) = res.transcript.as_deref() {
-            out.records[qi]["filesRead"] = json!(crate::coverage_report::files_opened(
-                &crate::coverage_report::calls_in_transcript(path),
-                input.pr_files,
-            ));
+            let calls = crate::coverage_report::calls_in_transcript(path);
+            out.records[qi]["filesRead"] =
+                json!(crate::coverage_report::files_opened(&calls, input.pr_files));
+            if !input.repo_files.is_empty() {
+                out.records[qi]["filesReadOutside"] = json!(
+                    crate::coverage_report::repo_files_opened(&calls, input.repo_files)
+                );
+            }
         }
         let q = &out.questions[qi];
         if let Some(Value::Array(findings)) = answer_of(&res)
