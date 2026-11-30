@@ -1133,6 +1133,7 @@ pub async fn context_phase<A: Agent>(
         &prepared.profile,
         &head_pin,
         &prepared.methodology_path,
+        (repo, &args.pr),
         logs,
     )
     .await?;
@@ -1200,6 +1201,42 @@ pub async fn context_phase<A: Agent>(
     })))
 }
 
+/// `lockfile` at the PR's base commit, read through the API because the pinned
+/// checkout may not hold that commit. `None` when it cannot be read.
+async fn base_lock(rt: &Runtime, repo: &str, pr: &str, lockfile: &str) -> Option<String> {
+    let base = gh_text(
+        rt,
+        &[
+            "pr",
+            "view",
+            pr,
+            "--repo",
+            repo,
+            "--json",
+            "baseRefOid",
+            "--jq",
+            ".baseRefOid",
+        ],
+    )
+    .await
+    .ok()?;
+    let base = base.trim();
+    if base.is_empty() {
+        return None;
+    }
+    gh_text(
+        rt,
+        &[
+            "api",
+            &format!("repos/{repo}/contents/{lockfile}?ref={base}"),
+            "-H",
+            "Accept: application/vnd.github.raw",
+        ],
+    )
+    .await
+    .ok()
+}
+
 /// Fetches what the profile's `dependencySources` names from the lockfile in
 /// the pinned checkout and appends the note to the methodology every reviewer
 /// reads. Without the field nothing happens; without a pinned checkout the row
@@ -1212,6 +1249,7 @@ pub async fn add_dependency_sources(
     profile: &Value,
     head_pin: &Value,
     methodology_path: &str,
+    (repo, pr): (&str, &str),
     logs: &mut Vec<String>,
 ) -> Result<Option<Value>, String> {
     let Some((lockfile, packages)) = dependency_sources::from_profile(profile) else {
@@ -1227,8 +1265,21 @@ pub async fn add_dependency_sources(
         ));
     };
     let root = rt.data_dir.join("dependency-sources");
-    let (row, note) =
-        dependency_sources::run(&rt.tools, Path::new(head), &lockfile, &packages, &root).await;
+    let base_lock = base_lock(rt, repo, pr, &lockfile).await;
+    if base_lock.is_none() {
+        logs.push(format!(
+            "dependencySources: {lockfile} could not be read at the PR's base, so no package is made readable"
+        ));
+    }
+    let (row, note) = dependency_sources::run(
+        &rt.tools,
+        Path::new(head),
+        &lockfile,
+        &packages,
+        &root,
+        base_lock.as_deref(),
+    )
+    .await;
     if js::truthy(js::get(&row, "missing")) {
         logs.push(format!(
             "dependencySources: {lockfile} is not in the pinned checkout"

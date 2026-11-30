@@ -62,9 +62,16 @@ async fn without_the_field_nothing_changes() {
     );
     let mut logs = Vec::new();
     let pin = json!({"ok": true, "path": s.0.to_string_lossy()});
-    let got = add_dependency_sources(&rt, &profile(None), &pin, &m.to_string_lossy(), &mut logs)
-        .await
-        .unwrap();
+    let got = add_dependency_sources(
+        &rt,
+        &profile(None),
+        &pin,
+        &m.to_string_lossy(),
+        ("acme/web-app", "7"),
+        &mut logs,
+    )
+    .await
+    .unwrap();
     assert_eq!(got, None);
     assert_eq!(std::fs::read_to_string(&m).unwrap(), METHODOLOGY);
     assert!(logs.is_empty());
@@ -88,6 +95,7 @@ async fn without_a_pinned_checkout_the_row_says_so_and_the_methodology_stays() {
         &profile(Some(deps)),
         &json!({"ok": false, "path": null}),
         &m.to_string_lossy(),
+        ("acme/web-app", "7"),
         &mut logs,
     )
     .await
@@ -129,6 +137,25 @@ fn wheel(name: &str, data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A stand-in `gh` that answers the base commit and serves `base` as the lock
+/// at that commit, logging each call.
+#[cfg(unix)]
+fn fake_gh(dir: &Path, base: &Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let gh = dir.join("gh");
+    std::fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *baseRefOid*) echo b0b0;; *contents/uv.lock?ref=b0b0*) cat '{}' || exit 1;; *) exit 1;; esac\n",
+            dir.join("gh.calls").display(),
+            base.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    gh.to_string_lossy().into_owned()
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_named_package_is_unpacked_and_the_methodology_points_at_it() {
@@ -158,10 +185,13 @@ async fn a_named_package_is_unpacked_and_the_methodology_points_at_it() {
     )
     .unwrap();
     std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let base = s.0.join("base.lock");
+    std::fs::copy(head.join("uv.lock"), &base).unwrap();
     let rt = runtime(
         &s.0,
         Tools {
             curl: curl.to_string_lossy().into_owned(),
+            gh: fake_gh(&s.0, &base),
             ..Tools::default()
         },
     );
@@ -174,6 +204,7 @@ async fn a_named_package_is_unpacked_and_the_methodology_points_at_it() {
         &profile(Some(deps)),
         &json!({"ok": true, "path": head.to_string_lossy()}),
         &m.to_string_lossy(),
+        ("acme/web-app", "7"),
         &mut logs,
     )
     .await
@@ -201,4 +232,47 @@ async fn a_named_package_is_unpacked_and_the_methodology_points_at_it() {
     })
     .unwrap();
     assert_eq!(out["dependencySources"], row);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn without_the_base_lock_nothing_is_made_readable() {
+    let s = scratch("nobase");
+    let head = s.0.join("head");
+    std::fs::create_dir_all(&head).unwrap();
+    std::fs::write(
+        head.join("uv.lock"),
+        "version = 1\n\n[[package]]\nname = \"examplesdk\"\nversion = \"1.0\"\n",
+    )
+    .unwrap();
+    let rt = runtime(
+        &s.0,
+        Tools {
+            curl: "/nonexistent/curl".into(),
+            gh: fake_gh(&s.0, &s.0.join("no-such.lock")),
+            ..Tools::default()
+        },
+    );
+    let m = s.0.join("reviewer-method.txt");
+    std::fs::write(&m, METHODOLOGY).unwrap();
+    let mut logs = Vec::new();
+    let deps = json!({"lockfile": "uv.lock", "packages": ["examplesdk"]});
+    let row = add_dependency_sources(
+        &rt,
+        &profile(Some(deps)),
+        &json!({"ok": true, "path": head.to_string_lossy()}),
+        &m.to_string_lossy(),
+        ("acme/web-app", "7"),
+        &mut logs,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(row["baseLock"], json!("unread"), "{row}");
+    assert_eq!(std::fs::read_to_string(&m).unwrap(), METHODOLOGY);
+    assert!(
+        logs.iter()
+            .any(|l| l.contains("could not be read at the PR's base")),
+        "{logs:?}"
+    );
 }
