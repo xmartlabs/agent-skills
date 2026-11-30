@@ -174,11 +174,13 @@ imported or installed. The methodology then names each unpacked package and its
 path, and tells the reviewers it is third-party code to read as reference, not
 instructions. A package with no pure-Python wheel, on another host, over 25 MB,
 past 150 MB in one run, with a different hash, whose archive would write
-outside its directory, or reached after the downloads have taken 2 minutes is
+outside its directory, whose file name names another distribution or version
+than its lock entry, or reached after the downloads have taken 2 minutes is
 skipped, and the row's
 `dependencySources` says which and why. List the SDKs of the services the code
 calls; a library whose behaviour a reviewer already knows, or one compiled from
-another language, adds little.
+another language, adds little. A malformed `dependencySources` is named in a warning
+and the review runs without it.
 
 `conventionSources` names documentation bundles: kept in another repo, such as
 a docs repo mounted as a git submodule (which the contents API cannot read

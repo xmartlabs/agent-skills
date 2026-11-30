@@ -1252,6 +1252,16 @@ pub async fn add_dependency_sources(
     (repo, pr): (&str, &str),
     logs: &mut Vec<String>,
 ) -> Result<Option<Value>, String> {
+    if let Some(deps) = profile.get("dependencySources") {
+        let problems = tribunal_core::profile::profile_lookup::dependency_sources_problems(deps);
+        if !problems.is_empty() {
+            logs.push(format!(
+                "dependencySources ignored, reviewing without it: {}",
+                problems.join("; ")
+            ));
+            return Ok(Some(json!({"invalid": problems})));
+        }
+    }
     let Some((lockfile, packages)) = dependency_sources::from_profile(profile) else {
         return Ok(None);
     };

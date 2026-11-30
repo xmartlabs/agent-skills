@@ -271,7 +271,9 @@ fn is_package_pattern(s: &str) -> bool {
             .all(|&c| c.is_ascii_alphanumeric() || b"._-*".contains(&c))
 }
 
-/// What is wrong with `dependencySources`, one message per problem.
+/// What is wrong with `dependencySources`, one message per problem. The
+/// engine checks it where it reads the field and reviews without it on a
+/// problem, so a malformed entry never stops the review.
 #[must_use]
 pub fn dependency_sources_problems(deps: &Value) -> Vec<String> {
     let Value::Object(_) = deps else {
@@ -279,7 +281,8 @@ pub fn dependency_sources_problems(deps: &Value) -> Vec<String> {
     };
     let mut out = Vec::new();
     match js::get(deps, "lockfile") {
-        Some(Value::String(s)) if is_project_path(s) && s.ends_with("uv.lock") => {}
+        Some(Value::String(s))
+            if is_project_path(s) && (s == "uv.lock" || s.ends_with("/uv.lock")) => {}
         _ => out.push(
             "dependencySources.lockfile must be the path of a uv.lock inside the repo, such as uv.lock or backend/uv.lock".into(),
         ),
@@ -400,9 +403,6 @@ pub fn validate_profile(raw: &Value, expected_repo: &Value) -> Result<Value, Str
             errors.push("conventionFiles must be an array of paths inside the repo, with `*` only in the last segment, such as [\"CLAUDE.md\", \".claude/rules/*.md\"]".into());
         }
     }
-    if let Some(deps) = get("dependencySources") {
-        errors.extend(dependency_sources_problems(deps));
-    }
     if let Some(tribunal) = get("tribunal") {
         match tribunal {
             Value::Object(_) => errors.extend(risk_path_problems(
@@ -467,12 +467,11 @@ mod tests {
     }
 
     #[test]
-    fn dependency_sources_is_optional_and_checked_when_present() {
-        let mut p = profile();
-        assert!(validate_profile(&p, &Value::Null).is_ok());
-        p["dependencySources"] =
-            json!({"lockfile": "backend/uv.lock", "packages": ["examplesdk*", "other_pkg"]});
-        assert!(validate_profile(&p, &Value::Null).is_ok());
+    fn dependency_sources_problems_are_named_and_never_stop_the_profile() {
+        assert!(dependency_sources_problems(
+            &json!({"lockfile": "backend/uv.lock", "packages": ["examplesdk*", "other_pkg"]})
+        )
+        .is_empty());
         for bad in [
             json!("uv.lock"),
             json!({"packages": ["x"]}),
@@ -483,11 +482,16 @@ mod tests {
             json!({"lockfile": "uv.lock", "packages": ["-x"]}),
             json!({"lockfile": "uv.lock", "packages": ["x y"]}),
             json!({"lockfile": "uv.lock"}),
+            json!({"lockfile": "notuv.lock", "packages": ["x"]}),
         ] {
+            let problems = dependency_sources_problems(&bad);
+            assert!(
+                problems.iter().any(|m| m.contains("dependencySources")),
+                "{bad}: {problems:?}"
+            );
             let mut q = profile();
             q["dependencySources"] = bad.clone();
-            let err = validate_profile(&q, &Value::Null).unwrap_err();
-            assert!(err.contains("dependencySources"), "{bad}: {err}");
+            assert!(validate_profile(&q, &Value::Null).is_ok(), "{bad}");
         }
     }
 

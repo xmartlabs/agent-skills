@@ -276,3 +276,41 @@ async fn without_the_base_lock_nothing_is_made_readable() {
         "{logs:?}"
     );
 }
+
+#[tokio::test]
+async fn a_malformed_field_is_ignored_with_a_warning() {
+    let s = scratch("invalid");
+    let m = s.0.join("reviewer-method.txt");
+    std::fs::write(&m, METHODOLOGY).unwrap();
+    let rt = runtime(
+        &s.0,
+        Tools {
+            curl: "/nonexistent/curl".into(),
+            gh: "/nonexistent/gh".into(),
+            ..Tools::default()
+        },
+    );
+    let mut logs = Vec::new();
+    let deps = json!({"lockfile": "../uv.lock", "packages": ["examplesdk"]});
+    let row = add_dependency_sources(
+        &rt,
+        &profile(Some(deps)),
+        &json!({"ok": true, "path": s.0.to_string_lossy()}),
+        &m.to_string_lossy(),
+        ("acme/web-app", "7"),
+        &mut logs,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        row["invalid"][0].as_str().unwrap().contains("lockfile"),
+        "{row}"
+    );
+    assert_eq!(std::fs::read_to_string(&m).unwrap(), METHODOLOGY);
+    assert!(
+        logs.iter()
+            .any(|l| l.starts_with("dependencySources ignored")),
+        "{logs:?}"
+    );
+}

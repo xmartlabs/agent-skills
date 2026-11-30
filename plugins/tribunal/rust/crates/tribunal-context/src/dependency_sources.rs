@@ -47,6 +47,10 @@ pub enum Reason {
     NotInBase,
     /// The run's download time was spent before this package's turn.
     Deadline,
+    /// The lock's sha256 for the wheel is not 64 hex digits.
+    BadHash,
+    /// The wheel's file name names another distribution or version.
+    WrongWheel,
 }
 
 impl Reason {
@@ -62,6 +66,8 @@ impl Reason {
             Self::UnsafeArchive => "unsafe-archive",
             Self::NotInBase => "not-in-base",
             Self::Deadline => "deadline",
+            Self::BadHash => "bad-hash",
+            Self::WrongWheel => "wrong-wheel",
         }
     }
 }
@@ -144,10 +150,28 @@ fn is_pure(url: &str) -> bool {
     file.ends_with("-py3-none-any.whl") || file.ends_with("-py2.py3-none-any.whl")
 }
 
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Whether the wheel file `url` names is a release of `name` at `version`
+/// (PEP 427: `{distribution}-{version}-...`). PyPI serves a file only under
+/// the project that uploaded it, so this binds the lock entry's URL to the
+/// package the entry claims to be.
+fn wheel_is_of(url: &str, name: &str, version: &str) -> bool {
+    let file = url.rsplit('/').next().unwrap_or("");
+    let mut parts = file.split('-');
+    let (Some(dist), Some(ver)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    normalize(dist) == normalize(name) && ver.eq_ignore_ascii_case(version)
+}
+
 /// The normalised names of every package in `lock`.
 #[must_use]
 pub fn lock_names(lock: &str) -> HashSet<String> {
-    lock.split("\n[[package]]\n")
+    lock.replace("\r\n", "\n")
+        .split("\n[[package]]\n")
         .skip(1)
         .filter_map(|block| {
             block
@@ -165,10 +189,12 @@ pub fn lock_names(lock: &str) -> HashSet<String> {
 /// this a PR could add a package of its own choosing that a `*` pattern
 /// matches, and the reviewers would read it as the library's source. A PR may
 /// still move a listed package to another version, which only its publisher
-/// can release. `None` (the base lock could not be read) refuses them all.
+/// can release. `None` (the base lock could not be read, or listed no
+/// package) refuses them all.
 #[must_use]
-pub fn only_in_base(selected: Vec<Selected>, base: Option<&str>) -> Vec<Selected> {
-    let names = base.map(lock_names).unwrap_or_default();
+pub fn only_in_base(selected: Vec<Selected>, base: Option<&HashSet<String>>) -> Vec<Selected> {
+    let empty = HashSet::new();
+    let names = base.unwrap_or(&empty);
     selected
         .into_iter()
         .map(|mut s| {
@@ -185,6 +211,7 @@ pub fn only_in_base(selected: Vec<Selected>, base: Option<&str>) -> Vec<Selected
 /// `name`, `version` and a `wheels = [ ... ]` list of `{ url, hash, size }`.
 #[must_use]
 pub fn select(lock: &str, patterns: &[String]) -> Vec<Selected> {
+    let lock = lock.replace("\r\n", "\n");
     let mut out = Vec::new();
     for block in lock.split("\n[[package]]\n").skip(1) {
         let block = block.split("\n[[").next().unwrap_or(block);
@@ -232,13 +259,28 @@ pub fn select(lock: &str, patterns: &[String]) -> Vec<Selected> {
             continue;
         }
         let pure: Vec<&Wheel> = wheels.iter().filter(|w| is_pure(&w.url)).collect();
+        let hosted: Vec<&Wheel> = pure
+            .iter()
+            .copied()
+            .filter(|w| w.url.starts_with(WHEEL_HOST))
+            .collect();
+        let hashed: Vec<&Wheel> = hosted
+            .iter()
+            .copied()
+            .filter(|w| is_hex64(&w.sha256))
+            .collect();
         let wheel = if pure.is_empty() {
             Err(Reason::NoPureWheel)
+        } else if hosted.is_empty() {
+            Err(Reason::UntrustedHost)
+        } else if hashed.is_empty() {
+            Err(Reason::BadHash)
         } else {
-            pure.iter()
-                .find(|w| w.url.starts_with(WHEEL_HOST) && w.sha256.len() == 64)
+            hashed
+                .iter()
+                .find(|w| wheel_is_of(&w.url, name, version))
                 .map(|w| (*w).clone())
-                .ok_or(Reason::UntrustedHost)
+                .ok_or(Reason::WrongWheel)
         };
         out.push(Selected {
             name: name.to_owned(),
@@ -613,6 +655,7 @@ async fn download(
             "--show-error",
             "--proto",
             "=https",
+            "--globoff",
             "--max-time",
             &timeout,
             "--max-filesize",
@@ -680,7 +723,8 @@ pub fn from_profile(profile: &Value) -> Option<(String, Vec<String>)> {
 /// Reads the lock at `<head>/<lockfile>`, refusing a symlink, then selects,
 /// keeps only the packages `base_lock` (the same lock at the PR's base) also
 /// names, and fetches. The row says when the lock is missing, and
-/// `baseLock: "unread"` when the base lock could not be read.
+/// `baseLock: "unread"` when the base lock could not be read or listed no
+/// package.
 pub async fn run(
     tools: &Tools,
     head: &Path,
@@ -700,10 +744,11 @@ pub async fn run(
             String::new(),
         );
     };
-    let selected = only_in_base(select(&lock, patterns), base_lock);
+    let base_names = base_lock.map(lock_names).filter(|n| !n.is_empty());
+    let selected = only_in_base(select(&lock, patterns), base_names.as_ref());
     let fetched = fetch(tools, &selected, root).await;
     let mut row = row(lockfile, patterns, &fetched);
-    if base_lock.is_none() {
+    if base_names.is_none() {
         row["baseLock"] = json!("unread");
     }
     (row, note(&fetched))
@@ -809,6 +854,56 @@ wheels = [
 
     fn pats(p: &[&str]) -> Vec<String> {
         p.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn entry(name: &str, url_file: &str, hash: &str) -> String {
+        format!(
+            "\n[[package]]\nname = \"{name}\"\nversion = \"1.0\"\nwheels = [\n    {{ url = \"{WHEEL_HOST}packages/x/{url_file}\", hash = \"sha256:{hash}\", size = 5 }},\n]\n"
+        )
+    }
+
+    #[test]
+    fn a_hash_that_is_not_hex_is_refused_without_a_panic() {
+        let wide = "\u{e9}".repeat(32);
+        assert_eq!(wide.len(), 64);
+        let lock = format!(
+            "version = 1\n{}",
+            entry("examplesdk", "examplesdk-1.0-py3-none-any.whl", &wide)
+        );
+        let s = select(&lock, &pats(&["examplesdk"]));
+        assert_eq!(s[0].wheel, Err(Reason::BadHash));
+    }
+
+    #[test]
+    fn a_wheel_of_another_distribution_or_version_is_refused() {
+        let h = "a".repeat(64);
+        for file in [
+            "otherpkg-1.0-py3-none-any.whl",
+            "examplesdk-2.0-py3-none-any.whl",
+            "examplesdk_extra-1.0-py3-none-any.whl",
+        ] {
+            let lock = format!("version = 1\n{}", entry("examplesdk", file, &h));
+            let s = select(&lock, &pats(&["examplesdk"]));
+            assert_eq!(s[0].wheel, Err(Reason::WrongWheel), "{file}");
+        }
+        let lock = format!(
+            "version = 1\n{}",
+            entry(
+                "Example_SDK.elb",
+                "example_sdk_elb-1.0-py3-none-any.whl",
+                &h
+            )
+        );
+        assert!(select(&lock, &pats(&["example-sdk*"]))[0].wheel.is_ok());
+    }
+
+    #[test]
+    fn a_crlf_lock_reads_as_its_lf_form() {
+        let crlf = LOCK.replace('\n', "\r\n");
+        let p = pats(&["examplesdk*", "example-sdk*"]);
+        assert_eq!(select(&crlf, &p), select(LOCK, &p));
+        assert!(!select(&crlf, &p).is_empty());
+        assert_eq!(lock_names(&crlf), lock_names(LOCK));
     }
 
     #[test]
@@ -1182,6 +1277,38 @@ wheels = [
             assert_eq!(row["baseLock"], json!("unread"));
             assert!(row["fetched"].as_array().unwrap().is_empty(), "{row}");
             assert_eq!(note, "", "an unread base lock makes nothing readable");
+        }
+
+        #[tokio::test]
+        async fn a_base_lock_with_no_package_counts_as_unread() {
+            let d = scratch("emptybase");
+            std::fs::write(
+                d.join("uv.lock"),
+                format!(
+                    "version = 1\n{}",
+                    entry(
+                        "examplesdk",
+                        "examplesdk-1.0-py3-none-any.whl",
+                        &"a".repeat(64)
+                    )
+                ),
+            )
+            .unwrap();
+            let tools = Tools {
+                curl: "/nonexistent/curl".into(),
+                ..Tools::default()
+            };
+            let (row, note) = run(
+                &tools,
+                &d,
+                "uv.lock",
+                &pats(&["examplesdk"]),
+                &d.join("deps"),
+                Some("<html>not a lock</html>"),
+            )
+            .await;
+            assert_eq!(row["baseLock"], json!("unread"), "{row}");
+            assert_eq!(note, "");
         }
 
         #[tokio::test]
