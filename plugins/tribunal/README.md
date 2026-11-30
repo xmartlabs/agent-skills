@@ -86,6 +86,11 @@ Read this before reviewing a pull request you did not write.
   controls: the diff, the description, the comments. A PR crafted to steer the
   model (prompt injection) can get commands run with your user's permissions,
   including your `gh` login and anything in your environment.
+  Their `Bash` refuses to walk the disk from its root, a home directory or a
+  system directory (`find /`, `find ~`, `cd /` and similar, through the CLI's
+  permission rules), and they are told to search only the checkout and the
+  directories their prompt names. That keeps a lens from scanning your disk
+  for a library's source; it is not a sandbox.
 - **So review untrusted PRs in an isolated environment**: a container, a VM or
   a cloud dev box with no credentials beyond a read-only GitHub token, and with
   `--no-post`. PRs from your own team are the case it was built for.
