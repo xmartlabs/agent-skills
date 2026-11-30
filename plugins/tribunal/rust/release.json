@@ -1,22 +1,22 @@
 {
-  "tag": "tribunal-rust-v115.12.0",
+  "tag": "tribunal-rust-v115.13.0",
   "repo": "xmartlabs/agent-skills",
   "assets": {
     "aarch64-apple-darwin": {
-      "name": "tribunal-v115.12.0-aarch64-apple-darwin.tar.gz",
-      "sha256": "4af0a05c3a799c4d311692cf45162228d9f7724924f1adde624990f9387c4cb1"
+      "name": "tribunal-v115.13.0-aarch64-apple-darwin.tar.gz",
+      "sha256": "d0e14a908529420e97c2a06e07337418745998b84a92d75631839e6ad44d2ef0"
     },
     "x86_64-apple-darwin": {
-      "name": "tribunal-v115.12.0-x86_64-apple-darwin.tar.gz",
-      "sha256": "41806b7dce6ed6be1396836c895c93a76d57a1cbc2c0c1b05d20776a0fcb7512"
+      "name": "tribunal-v115.13.0-x86_64-apple-darwin.tar.gz",
+      "sha256": "edb9f11b3eb1e877148e316397ff939914cfe582b5b23e1a9620367f6d1458d8"
     },
     "x86_64-pc-windows-msvc": {
-      "name": "tribunal-v115.12.0-x86_64-pc-windows-msvc.zip",
-      "sha256": "d220e2f206a56aa0b360011fc0e52e79cd09d09f19413408991fd7364a19eb55"
+      "name": "tribunal-v115.13.0-x86_64-pc-windows-msvc.zip",
+      "sha256": "b8b30d5424d50576766ef982451b116192c03c72c06ec7bc4728c9daf179c273"
     },
     "x86_64-unknown-linux-musl": {
-      "name": "tribunal-v115.12.0-x86_64-unknown-linux-musl.tar.gz",
-      "sha256": "905b7cbdbb9c0510e06858e27e2581a4bc7b07b0ba41baa7eda17dd376667d14"
+      "name": "tribunal-v115.13.0-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "3b9f943d204ca5c0b491d8c4c1f6e6f9c9f6095a41a944f31d6645a510778ca0"
     }
   }
 }
