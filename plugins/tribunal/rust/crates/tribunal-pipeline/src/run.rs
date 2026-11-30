@@ -733,6 +733,12 @@ async fn lens_pass<A: Agent>(
     logs: &mut Vec<String>,
 ) -> Result<LensPass, String> {
     let started = std::time::Instant::now();
+    // One plain lens per pass: over the whole PR, or over one part of a split
+    // review, so a large PR still gets one reader per module.
+    if args.lens_plain && rc.plan.lens_plan.len() > 1 {
+        rc.plan.lens_plan.truncate(1);
+        rc.plan.lens_plan[0].files = None;
+    }
     let samples = effective_lens_samples(args);
     if samples > 1 {
         let planned = rc.plan.lens_plan.len();
@@ -832,7 +838,7 @@ async fn lens_pass<A: Agent>(
         }
         let mut plain = setup.clone();
         plain.agent.body = PLAIN_LENS_SYSTEM.to_owned();
-        logs.push("Lens mode plain: one lens with a plain review prompt and no methodology; the scenario questions keep the methodology setup.".to_owned());
+        logs.push("Lens mode plain: one lens per pass with a plain review prompt and no methodology; the scenario questions keep the methodology setup.".to_owned());
         plain
     } else {
         setup.clone()

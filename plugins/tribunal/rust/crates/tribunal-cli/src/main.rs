@@ -368,9 +368,6 @@ fn parse(argv: &[String]) -> Result<Cli, String> {
     args.no_refuters = !refuters
         .unwrap_or(args.codex == Some(true) || args.gemini == Some(true) || args.runtime_confirm);
     args.no_refuters_by_flag = refuters == Some(false);
-    if args.lens_plain && args.lenses.is_none() {
-        args.lenses = Some(json!(1));
-    }
     if policy.effort.is_none() {
         policy.effort = operator_effort();
         policy.effort_source = policy.effort.as_ref().map(|_| "operator-settings".into());
@@ -1684,7 +1681,7 @@ mod tests {
     }
 
     #[test]
-    fn lens_mode_plain_is_opt_in_and_forces_one_lens() {
+    fn lens_mode_plain_is_opt_in_and_keeps_the_split() {
         let arg = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
         let off = parse(&arg(&["--pr", "7"])).unwrap().args;
         assert!(!off.lens_plain);
@@ -1693,7 +1690,8 @@ mod tests {
             .unwrap()
             .args;
         assert!(on.lens_plain);
-        assert_eq!(on.lenses, Some(json!(1)));
+        // Not a lens-count override: that would turn the large-PR split off.
+        assert_eq!(on.lenses, None);
         assert!(parse(&arg(&["--pr", "7", "--lens-mode", "loose"])).is_err());
     }
 
