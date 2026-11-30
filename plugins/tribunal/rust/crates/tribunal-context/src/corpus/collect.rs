@@ -71,8 +71,9 @@ pub struct Comment {
     pub line: u64,
     /// The commit the comment was made on.
     pub commit: String,
-    /// The fix commit a marker names, often abbreviated. `None` for a
-    /// [`LINE_CHANGED`] comment, whose fix is found in the history.
+    /// The fix commit a marker or the author's reply names, often
+    /// abbreviated. `None` for a [`LINE_CHANGED`] comment, whose fix is found
+    /// in the history, and for an [`UNMARKED`] one until then.
     pub fix: Option<String>,
     pub author: String,
     pub bot: bool,
@@ -119,15 +120,19 @@ pub fn reply_fix(body: &str) -> Option<String> {
     .map(|c| c[1].to_lowercase())
 }
 
-/// The earliest reply by the pull request's author that names a fix commit.
-fn author_fix(replies: Option<&Vec<Reply>>, pr_author: Option<&str>) -> Option<String> {
-    let author = pr_author?;
-    replies?
-        .iter()
-        .filter(|r| r.author == author)
-        .filter_map(|r| reply_fix(&r.body).map(|f| (&r.created_at, f)))
-        .min_by(|a, b| a.0.cmp(b.0))
-        .map(|(_, f)| f)
+/// The commits the pull request's author named in replies, earliest reply
+/// first.
+fn author_fixes(replies: Option<&Vec<Reply>>, author: &str) -> Vec<String> {
+    let mut named: Vec<(&String, String)> = replies
+        .map(|r| {
+            r.iter()
+                .filter(|r| r.author == author)
+                .filter_map(|r| reply_fix(&r.body).map(|f| (&r.created_at, f)))
+                .collect()
+        })
+        .unwrap_or_default();
+    named.sort_by(|a, b| a.0.cmp(b.0));
+    named.into_iter().map(|(_, f)| f).collect()
 }
 
 fn count(map: &mut BTreeMap<String, usize>, reason: &str) {
@@ -441,6 +446,18 @@ impl Repo<'_> {
     }
 }
 
+/// The full sha of a commit a reply named, when it is in the pull request and
+/// is not the commented commit or one before it. A sha from another branch, an
+/// older commit or a word that only looks like a sha ("defaced") is not a fix.
+/// The commented commit need not be an ancestor: after a rebase it is not, and
+/// the author's named fix is still the fix.
+async fn in_pr(repo: &Repo<'_>, named: &str, seen_at: &str, head: Option<&str>) -> Option<String> {
+    let full = repo.resolve(named).await?;
+    let head = head?;
+    // A commit is its own ancestor, so this also refuses the commented one.
+    (!repo.is_ancestor(&full, seen_at).await && repo.is_ancestor(&full, head).await).then_some(full)
+}
+
 fn quotable(line: &str) -> bool {
     let q = line.trim();
     q.chars().count() >= MIN_QUOTE
@@ -550,7 +567,10 @@ pub fn prepare_out(out: &Path, repo: &str) -> Result<(), String> {
                 status.as_deref().unwrap_or("missing")
             ));
         }
-        if name.starts_with(&prefix) {
+        let number = name
+            .strip_prefix(&prefix)
+            .and_then(|r| r.strip_suffix(".json"));
+        if number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
             ours.push(path);
         }
     }
@@ -632,28 +652,42 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
         let mut items = Vec::new();
         for mut c in comments {
             let reason = async {
+                if c.source == UNMARKED && pr_author.as_deref() == Some(c.author.as_str()) {
+                    return Err("pr-author");
+                }
+                let seen_at = repo.commit(&c.commit).await.ok_or("commit-not-found")?;
+                let mut replied = None;
                 if c.source == UNMARKED {
-                    if pr_author.as_deref() == Some(c.author.as_str()) {
-                        return Err("pr-author");
+                    let mut why = "no-author-reply";
+                    if args.author_reply {
+                        match pr_author.as_deref() {
+                            None => why = "pr-author-unknown",
+                            Some(author) => {
+                                for f in author_fixes(listing.replies.get(&c.id), author) {
+                                    why = "reply-fix-not-in-pr";
+                                    if let Some(full) =
+                                        in_pr(&repo, &f, &seen_at, head.as_deref()).await
+                                    {
+                                        replied = Some(full);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                     }
-                    let replied = args
-                        .author_reply
-                        .then(|| author_fix(listing.replies.get(&c.id), pr_author.as_deref()))
-                        .flatten();
-                    if let Some(f) = replied {
-                        c.fix = Some(f);
+                    if replied.is_some() {
                         c.source = AUTHOR_REPLY;
                     } else if args.line_changed {
                         c.source = LINE_CHANGED;
                     } else {
-                        return Err("no-author-reply");
+                        return Err(why);
                     }
                 }
-                let seen_at = repo.commit(&c.commit).await.ok_or("commit-not-found")?;
                 let from = c.start_line.unwrap_or(c.line).min(c.line);
-                let fix = match &c.fix {
-                    Some(f) => repo.commit(f).await.ok_or("fix-not-found")?,
-                    None => {
+                let fix = match (&replied, &c.fix) {
+                    (Some(full), _) => full.clone(),
+                    (None, Some(f)) => repo.commit(f).await.ok_or("fix-not-found")?,
+                    (None, None) => {
                         let head = head.as_deref().ok_or("no-head")?;
                         repo.first_change(&seen_at, head, &c.path, from, c.line)
                             .await?
@@ -664,6 +698,9 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
                     .await
                     .ok_or("file-not-readable")?;
                 let quote = best_quote(&lines, from, c.line);
+                if let Some(full) = &replied {
+                    c.fix = Some(full.clone());
+                }
                 Ok::<_, &'static str>(Item {
                     line: quote.as_ref().map_or(c.line, |q| q.0),
                     quote: quote.map(|q| q.1),
@@ -902,7 +939,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fix_comes_from_the_authors_earliest_reply_that_names_one() {
+    fn the_authors_replies_name_fixes_earliest_first() {
         let r = |author: &str, body: &str, at: &str| Reply {
             author: author.to_owned(),
             body: body.to_owned(),
@@ -915,12 +952,11 @@ mod tests {
             r("author-dev", "Fixed in 1111111", "2026-01-02T00:00:00Z"),
         ];
         assert_eq!(
-            author_fix(Some(&replies), Some("author-dev")).as_deref(),
-            Some("1111111")
+            author_fixes(Some(&replies), "author-dev"),
+            ["1111111", "2222222"]
         );
-        assert_eq!(author_fix(Some(&replies), None), None);
-        assert_eq!(author_fix(Some(&replies), Some("someone")), None);
-        assert_eq!(author_fix(None, Some("author-dev")), None);
+        assert!(author_fixes(Some(&replies), "someone").is_empty());
+        assert!(author_fixes(None, "author-dev").is_empty());
     }
 
     #[test]

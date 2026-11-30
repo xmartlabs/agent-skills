@@ -106,8 +106,12 @@ made on. Three kinds of source find them, and all are on by default:
 - `author-reply`: any inline comment, by a person or a bot, that the pull request's author answered
   in its thread with a reply that opens with "Fixed in <sha>" or "Addressed in <sha>". That commit is
   the fix. It finds fixes the author made away from the commented lines, which `line-changed` cannot
-  see. A reply by anyone else, or one that names no commit ("Fixed."), does not count. When the
-  author named several, the earliest reply wins.
+  see. The commit must be in the pull request, and must not be the commented commit or one before
+  it; after a rebase the commented commit may be gone from the history, and the named fix still
+  counts. A reply by
+  anyone else, one that names no commit ("Fixed."), and a commit outside the pull request do not
+  count. When the author named several, the earliest one that is in the pull request wins. When the
+  pull request's author cannot be read, no reply is trusted.
 - `line-changed`: any inline comment, by a person or a bot, whose commented lines a later commit of
   the same pull request changed. The fix is the first such commit. Replies inside a thread and
   comments by the pull request's own author are left out. This works for any team, with any mix of
@@ -137,7 +141,9 @@ It needs a local clone of the repository (`--checkout`) whose `origin` is the Gi
 - keeps the comments of the sources in `--source` (a comma list, `coderabbit,author-reply,line-changed`
   by default), with the fix from the marker (the last commit of a range), from the author's reply, or
   from the history, in that order. With `author-reply` and no `line-changed`, a comment the author
-  did not answer with a commit is dropped as `no-author-reply`;
+  did not answer with a commit is dropped as `no-author-reply`, one whose named commits are all
+  outside the pull request as `reply-fix-not-in-pr`, and one on a pull request whose author could
+  not be read as `pr-author-unknown`. With `line-changed` on, those fall back to it;
 - fetches each pull request's head into a private ref, `refs/tribunal-corpus/pr-<n>`, and any commit
   still missing by its sha. For `line-changed` it follows the commented lines through each later
   commit of the pull request (first parent only), moving them as earlier hunks add or remove lines,

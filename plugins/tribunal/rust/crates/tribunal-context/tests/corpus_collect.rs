@@ -603,7 +603,8 @@ async fn a_rerun_replaces_only_this_repositorys_candidates() {
     std::fs::create_dir_all(&out).unwrap();
     let stale = out.join("pr-acme-widgets-99.json");
     let other = out.join("pr-acme-gadgets-5.json");
-    for p in [&stale, &other] {
+    let longer_name = out.join("pr-acme-widgets-extra-3.json");
+    for p in [&stale, &other, &longer_name] {
         std::fs::write(p, "{\"status\": \"candidate\"}\n").unwrap();
     }
     collect(&tools, &args(&checkout, &out)).await.unwrap();
@@ -611,6 +612,10 @@ async fn a_rerun_replaces_only_this_repositorys_candidates() {
     collect(&tools, &args(&checkout, &out)).await.unwrap();
     assert!(!stale.exists());
     assert!(other.exists());
+    assert!(
+        longer_name.exists(),
+        "acme/widgets-extra is another repository"
+    );
     assert_eq!(
         std::fs::read_to_string(out.join("pr-acme-widgets-7.json")).unwrap(),
         first
@@ -949,12 +954,23 @@ async fn a_rewritten_history_is_not_read_as_a_fix() {
 }
 
 /// A comment the author answered with "Fixed in <sha>" counts with that
-/// commit as its fix, even when the fix did not touch the commented lines. A
-/// reply by someone else, or one that names no commit, does not count: with
+/// commit as its fix, even when the fix did not touch the commented lines.
+/// The commit must be one of the pull request's, after the commented one. A
+/// reply by someone else, one that names no commit, a word that looks like a
+/// sha and a commit outside the pull request do not count: with
 /// `line-changed` also on, that comment falls back to it.
-async fn run_author_reply(line_changed: bool) -> (Value, Value, Shas) {
-    let base = common::scratch(&format!("corpus-collect-author-reply-{line_changed}"));
+async fn run_author_reply(line_changed: bool, author_known: bool) -> (Value, Option<Value>, Shas) {
+    let base = common::scratch(&format!(
+        "corpus-collect-author-reply-{line_changed}-{author_known}"
+    ));
     let (checkout, s) = build(&base, &PYTHON);
+    // A commit after c2 on another branch: later than the comment, but not
+    // in the pull request.
+    git(&checkout, &["fetch", "-q", "origin", "refs/pull/7/head"]);
+    git(&checkout, &["checkout", "-q", "--detach", &s.c2]);
+    write(&checkout, PYTHON.widgets, &["def widget_names(items=()):"]);
+    let elsewhere = commit(&checkout, "elsewhere");
+    git(&checkout, &["checkout", "-q", "main"]);
     let short = |sha: &str| sha[..7].to_owned();
     let mut fixed = comment(
         21,
@@ -992,10 +1008,55 @@ async fn run_author_reply(line_changed: bool) -> (Value, Value, Shas) {
         &s.c2,
     );
     not_author["in_reply_to_id"] = json!(14);
+    let reply = |id: u64, at: &str, body: String, parent: u64| {
+        let mut r = comment(
+            id,
+            at,
+            "author-dev",
+            &body,
+            7,
+            PYTHON.widgets,
+            None,
+            5,
+            &s.c2,
+        );
+        r["in_reply_to_id"] = json!(parent);
+        r
+    };
     let page = vec![
         not_author,
         no_sha,
         fixed,
+        reply(
+            20,
+            "2026-01-20T00:00:00Z",
+            format!("Fixed in {}", short(&s.y)),
+            14,
+        ),
+        reply(
+            24,
+            "2026-01-24T00:00:00Z",
+            format!("Fixed in {}", short(&elsewhere)),
+            14,
+        ),
+        reply(
+            25,
+            "2026-01-25T00:00:00Z",
+            format!("Fixed in {}", short(&s.c1)),
+            14,
+        ),
+        reply(
+            19,
+            "2026-01-19T00:00:00Z",
+            "Fixed in defaced, see below".to_owned(),
+            14,
+        ),
+        reply(
+            18,
+            "2026-01-18T00:00:00Z",
+            format!("Fixed in {}", short(&s.c1)),
+            11,
+        ),
         comment(
             14,
             "2026-01-14T00:00:00Z",
@@ -1021,7 +1082,11 @@ async fn run_author_reply(line_changed: bool) -> (Value, Value, Shas) {
     ];
     let calls = vec![
         json!({"args": page_args(1), "stdout": Value::Array(page).to_string(), "stderr": "", "code": 0}),
-        json!({"args": ["api", "repos/acme/widgets/pulls/7"], "stdout": json!({"user": {"login": "author-dev"}}).to_string(), "stderr": "", "code": 0}),
+        if author_known {
+            json!({"args": ["api", "repos/acme/widgets/pulls/7"], "stdout": json!({"user": {"login": "author-dev"}}).to_string(), "stderr": "", "code": 0})
+        } else {
+            json!({"args": ["api", "repos/acme/widgets/pulls/7"], "stdout": "", "stderr": "HTTP 502", "code": 1})
+        },
     ];
     let tools = common::tools(&common::recordings(&base, calls));
     let out = base.join("out");
@@ -1030,16 +1095,18 @@ async fn run_author_reply(line_changed: bool) -> (Value, Value, Shas) {
     a.author_reply = true;
     a.line_changed = line_changed;
     let summary = collect(&tools, &a).await.unwrap();
-    let pr7 = read(&out.join("pr-acme-widgets-7.json"));
+    let file = out.join("pr-acme-widgets-7.json");
+    let pr7 = file.exists().then(|| read(&file));
     (summary, pr7, s)
 }
 
 #[tokio::test]
 async fn the_authors_reply_names_the_fix() {
-    let (summary, pr7, s) = run_author_reply(false).await;
-    assert_eq!(summary["commentsRead"], 5);
-    assert_eq!(summary["droppedComments"], json!({"reply": 3}));
-    assert_eq!(summary["droppedItems"], json!({"no-author-reply": 1}));
+    let (summary, pr7, s) = run_author_reply(false, true).await;
+    let pr7 = pr7.unwrap();
+    assert_eq!(summary["commentsRead"], 10);
+    assert_eq!(summary["droppedComments"], json!({"reply": 8}));
+    assert_eq!(summary["droppedItems"], json!({"reply-fix-not-in-pr": 1}));
     assert_eq!(summary["itemsHeldBySource"], json!({"author-reply": 1}));
     let item = &pr7["knownReal"][0];
     assert_eq!(item["id"], "count-is-fine-as-is");
@@ -1056,7 +1123,8 @@ async fn the_authors_reply_names_the_fix() {
 
 #[tokio::test]
 async fn without_the_authors_fix_a_comment_falls_back_to_its_lines() {
-    let (summary, pr7, s) = run_author_reply(true).await;
+    let (summary, pr7, s) = run_author_reply(true, true).await;
+    let pr7 = pr7.unwrap();
     assert_eq!(summary["droppedItems"], json!({}));
     assert_eq!(
         summary["itemsHeldBySource"],
@@ -1082,4 +1150,101 @@ async fn without_the_authors_fix_a_comment_falls_back_to_its_lines() {
             ("names-has-no-default", "line-changed", s.c3.as_str()),
         ]
     );
+}
+
+/// When the pull request's author cannot be read, no reply can be trusted:
+/// the comments are dropped with a reason that says so, not as unanswered.
+#[tokio::test]
+async fn an_unknown_author_is_not_read_as_no_reply() {
+    let (summary, pr7, _) = run_author_reply(false, false).await;
+    assert_eq!(summary["droppedItems"], json!({"pr-author-unknown": 2}));
+    assert!(pr7.is_none());
+}
+
+/// After a rebase the commented commit is not in the pull request's history,
+/// but the commit the author named is: it is the fix.
+#[tokio::test]
+async fn a_named_fix_survives_a_rebase() {
+    let base = common::scratch("corpus-collect-reply-rebased");
+    let work = base.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q"]);
+    write(
+        &work,
+        "src/widgets.py",
+        &["def widget_count(items):", "    return len(items)"],
+    );
+    commit(&work, "c0");
+    git(&work, &["checkout", "-q", "-b", "old"]);
+    write(
+        &work,
+        "src/widgets.py",
+        &["def widget_count(items):", "    return len(list(items))"],
+    );
+    let r1 = commit(&work, "count lists");
+    git(&work, &["checkout", "-q", "main"]);
+    git(&work, &["checkout", "-q", "-b", "new"]);
+    write(
+        &work,
+        "src/widgets.py",
+        &["def widget_count(items):", "    return len(list(items))"],
+    );
+    commit(&work, "count lists (rebased)");
+    write(&work, "src/count.py", &["COUNT_WITHOUT_LIST = True"]);
+    let r2 = commit(&work, "count without a list");
+    git(&work, &["checkout", "-q", "main"]);
+    git(&base, &["clone", "-q", "--bare", "work", "remote.git"]);
+    let remote = base.join("remote.git");
+    git(&remote, &["update-ref", "refs/pull/5/head", &r2]);
+    git(&remote, &["update-ref", "refs/keep/old", &r1]);
+    git(&remote, &["branch", "-D", "old", "new"]);
+    git(
+        &remote,
+        &["config", "uploadpack.allowReachableSHA1InWant", "true"],
+    );
+    git(
+        &base,
+        &["clone", "-q", "--no-local", "remote.git", "checkout"],
+    );
+    let mut reply = comment(
+        2,
+        "2026-01-02T00:00:00Z",
+        "author-dev",
+        &format!("Fixed in {}.", &r2[..7]),
+        5,
+        "src/widgets.py",
+        None,
+        2,
+        &r1,
+    );
+    reply["in_reply_to_id"] = json!(1);
+    let page = vec![
+        reply,
+        comment(
+            1,
+            "2026-01-01T00:00:00Z",
+            "reviewer-a",
+            "This builds a list for nothing",
+            5,
+            "src/widgets.py",
+            None,
+            2,
+            &r1,
+        ),
+    ];
+    let calls = vec![
+        json!({"args": page_args(1), "stdout": Value::Array(page).to_string(), "stderr": "", "code": 0}),
+        json!({"args": ["api", "repos/acme/widgets/pulls/5"], "stdout": json!({"user": {"login": "author-dev"}}).to_string(), "stderr": "", "code": 0}),
+    ];
+    let tools = common::tools(&common::recordings(&base, calls));
+    let out = base.join("out");
+    let mut a = args(&base.join("checkout"), &out);
+    a.markers = vec![];
+    a.author_reply = true;
+    a.line_changed = true;
+    let summary = collect(&tools, &a).await.unwrap();
+    assert_eq!(summary["itemsHeldBySource"], json!({"author-reply": 1}));
+    let pr5 = read(&out.join("pr-acme-widgets-5.json"));
+    assert_eq!(pr5["knownReal"][0]["fix"], json!(r2));
+    assert_eq!(pr5["reviewedSha"], json!(r1));
 }
