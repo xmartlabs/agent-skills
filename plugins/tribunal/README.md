@@ -12,10 +12,11 @@ saw and cost about a quarter of a run.
 
 Works on any open PR, including your own.
 
-> **Built for JavaScript and TypeScript.** It was measured on a Node, Express
-> and Prisma backend and a React frontend. Several steps only understand JS/TS
-> files, so on other languages the review runs but with less to go on. Details
-> in [Which stacks it works on](#which-stacks-it-works-on).
+> **Built for JavaScript and TypeScript, measured on Python too.** It was
+> measured on a Node, Express and Prisma backend, a React frontend and five
+> public Python repositories. Several steps only understand JS/TS files, so on
+> other languages the review runs but with less to go on. Details in
+> [Which stacks it works on](#which-stacks-it-works-on).
 
 > **It runs shell commands while it reads the PR.** Review pull requests from
 > people you do not trust only in an isolated environment: see
@@ -86,6 +87,11 @@ Read this before reviewing a pull request you did not write.
   controls: the diff, the description, the comments. A PR crafted to steer the
   model (prompt injection) can get commands run with your user's permissions,
   including your `gh` login and anything in your environment.
+  Their `Bash` refuses to walk the disk from its root, a home directory or a
+  system directory (`find /`, `find ~`, `cd /` and similar, through the CLI's
+  permission rules), and they are told to search only the checkout and the
+  directories their prompt names. That keeps a lens from scanning your disk
+  for a library's source; it is not a sandbox.
 - **So review untrusted PRs in an isolated environment**: a container, a VM or
   a cloud dev box with no credentials beyond a read-only GitHub token, and with
   `--no-post`. PRs from your own team are the case it was built for.
@@ -442,7 +448,7 @@ A review runs against one repo, and that repo needs a profile, `.claude/review-p
 | **React and TypeScript frontend** | **Tested.** Same. |
 | **Playwright and TypeScript end-to-end test suite** (`reviewer: "e2e"`) | **Tested on one suite.** Its reviewer checks the tests themselves: whether a test can fail for the bug it names, waits and locators, route mocks, secrets in traces, writes to real environments and retries. |
 | Another JavaScript or TypeScript stack (Nest, Fastify, Next.js, plain JavaScript, a different ORM) | Should work, **not measured**. Every step runs. The default text still talks about Prisma, Zod and BullMQ, or React, so put your stack's own traps in `review-rules.md`. |
-| **Python** (`reviewer: "python"`; Django, FastAPI, Flask, SQLAlchemy, scripts and workers) | **Not measured: only five smoke runs on small PRs, with no known defects to score them against.** Its reviewer knows the usual Python traps (mutable defaults, naive datetimes, blocking calls in async code, unsafe deserialization, ORM N+1, migrations) but nothing about your codebase, so put that in `review-rules.md`. Three steps do nothing (below). |
+| **Python** (`reviewer: "python"`; Django, FastAPI, Flask, SQLAlchemy, scripts and workers) | **Measured on five public repositories** (prowler, SurfSense, bunkerweb, MONAI, narwhals): 21 merged PRs with 109 defects their authors fixed after a review comment, two runs each on 115.10.0. A run raised 59 to 62% of them somewhere (questions included) and put 29 to 32% in its report; of the 26 important ones, 62 to 77% raised and 46 to 54% in the report. On nine PRs with no known defect it blocked none, and 4 of its 68 findings were wrong. Detection drops above 1,000 changed lines, so since 115.11.0 such a PR is reviewed in parts. Defects that depend on how an SDK behaves were seen 2 of 8 times without its source and 10 of 16 with [`dependencySources`](docs/project-profile.md). Its reviewer knows the usual Python traps (mutable defaults, naive datetimes, blocking calls in async code, unsafe deserialization, ORM N+1, migrations) but nothing about your codebase, so put that in `review-rules.md`. Three steps do nothing (below). |
 | Java, Go, mobile, anything else | Runs if you register the repo as `backend`, `frontend` or `e2e`, but **no run was tried** on such a repo, three steps do nothing (below), and no reviewer is written for your language. Replace the intro and traps in your rules file. |
 
 Three steps read the code itself rather than the diff, and they only

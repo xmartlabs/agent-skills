@@ -21,6 +21,49 @@ const GRACE: Duration = Duration::from_secs(5);
 
 const STDERR_TAIL_BYTES: usize = 4096;
 
+/// Commands that walk a directory tree. With one of [`WALK_ROOTS`] as the
+/// first argument they search the whole disk or a whole home directory: a lens
+/// looking for a library's source ran `find / -name cloudflare` on a
+/// reviewer's machine, again and again, until another process killed them.
+const WALKERS: &[&str] = &["find", "bfs", "fd", "rg", "ls -R", "du"];
+const WALK_ROOTS: &[&str] = &[
+    "/",
+    "~",
+    "~/",
+    "$HOME",
+    "/Users",
+    "/home",
+    "/root",
+    "/usr",
+    "/opt",
+    "/Library",
+    "/System",
+    "/Applications",
+    "/Volumes",
+    "/private",
+    "/nix",
+];
+
+/// Told to every child that has `Bash`, after its own system prompt.
+pub const NO_DISK_WALK: &str = "Your Bash tool runs on the reviewer's own machine. Search only inside the working directory and in directories your instructions name, such as unpacked dependency sources. Never walk the whole disk, a home directory or a system directory (`find /`, `find ~`, `cd /` and the like): those commands are refused. When the source of a library is in none of those places, say you could not read it.";
+
+/// The `--disallowedTools` rules that refuse a walk from a root, and a `cd` to
+/// one, which would let a relative walk start there.
+#[must_use]
+pub fn disk_walk_rules() -> Vec<String> {
+    let mut v = Vec::new();
+    for w in WALKERS {
+        for r in WALK_ROOTS {
+            v.push(format!("Bash({w} {r}:*)"));
+        }
+    }
+    for r in WALK_ROOTS {
+        v.push(format!("Bash(cd {r}:*)"));
+        v.push(format!("Bash(pushd {r}:*)"));
+    }
+    v
+}
+
 /// A system prompt longer than this goes to the child in a file instead of on
 /// the command line. Windows caps a whole command line at 32,767 characters
 /// and Linux caps one argument at 128 KiB, and a lens prompt that carries the
@@ -205,6 +248,11 @@ impl ClaudeAgent {
         a.extend(["--tools".to_owned(), tools.clone()]);
         if !tools.is_empty() {
             a.extend(["--allowedTools".to_owned(), tools]);
+        }
+        if req.tools.iter().any(|t| t == "Bash") {
+            a.push("--disallowedTools".to_owned());
+            a.extend(disk_walk_rules());
+            a.extend(["--append-system-prompt".to_owned(), NO_DISK_WALK.to_owned()]);
         }
         if let Some(schema) = &req.schema {
             a.extend(["--json-schema".to_owned(), schema.to_string()]);
@@ -545,6 +593,34 @@ mod tests {
         );
         assert_eq!(tool_calls(stream), ["Bash", "StructuredOutput"]);
         assert_eq!(CliResult::parse(stream).unwrap().num_turns, 3);
+    }
+
+    #[test]
+    fn a_child_with_bash_may_not_walk_the_disk() {
+        let a = ClaudeAgent::new("claude").args(&req());
+        let at = a.iter().position(|x| x == "--disallowedTools").unwrap();
+        let rules: Vec<&String> = a[at + 1..]
+            .iter()
+            .take_while(|x| !x.starts_with("--"))
+            .collect();
+        for r in [
+            "Bash(find /:*)",
+            "Bash(find ~:*)",
+            "Bash(bfs /:*)",
+            "Bash(rg /Users:*)",
+            "Bash(cd /:*)",
+        ] {
+            assert!(rules.iter().any(|x| *x == r), "{r}");
+        }
+        assert!(a
+            .windows(2)
+            .any(|w| w[0] == "--append-system-prompt" && w[1] == NO_DISK_WALK));
+
+        let mut read_only = req();
+        read_only.tools = vec!["Read".into()];
+        let a = ClaudeAgent::new("claude").args(&read_only);
+        assert!(!a.contains(&"--disallowedTools".to_owned()));
+        assert!(!a.contains(&"--append-system-prompt".to_owned()));
     }
 
     #[test]
