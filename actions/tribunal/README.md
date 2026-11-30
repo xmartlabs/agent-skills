@@ -271,7 +271,7 @@ workflow's group. A status shows under its own name.
 
 Some reviews should not end at the bot. When the review says a person should look at the pull
 request, the action can say so in three ways: a label, a commit status that can hold the merge, and
-a rule that keeps `verdict: suggested` from approving. All three require Tribunal 115.9.0 or later;
+a rule that keeps `verdict: suggested` from approving. All three require Tribunal 115.13.0 or later;
 with `needs-human-label` or `human-review-check` set, an older engine fails the run with a clear
 error.
 
@@ -594,9 +594,9 @@ Security).
 | `lens-samples` | empty | Integer 1–4: independent samples per lens; empty inherits the engine's default. On the maintainers' labelled corpus (November 2026) `'2'` cost 1.3x to 1.6x per review and found no more defects than one sample. Use it only on large or high-risk PRs, where paying more for an unmeasured gain is easier to justify. |
 | `bot-comments` | `false` | Also vet existing bot findings. |
 | `typecheck-dir` | empty | A checkout of the repository with its dependencies installed, for the typecheck. Empty skips it. See [Optional typecheck](#optional-typecheck). |
-| `needs-human-label` | empty | A label the action adds while the review says a person should look at the pull request and removes when it does not. Empty leaves labels alone. Must differ from `label`. Needs Tribunal 115.9.0 or later and `pull-requests: write`. |
+| `needs-human-label` | empty | A label the action adds while the review says a person should look at the pull request and removes when it does not. Empty leaves labels alone. Must differ from `label`. Needs Tribunal 115.13.0 or later and `pull-requests: write`. |
 | `findings-check` | `off` | `off`, `inform` or `enforce`: set a "Tribunal findings" commit status with the count of open blocking and should-fix findings. Needs `statuses: write`. See [Findings check](#findings-check). |
-| `human-review-check` | `off` | `off` or `on`: set a "Tribunal human review" commit status on the reviewed commit, pending while the review says a person should look at the pull request and success when it does not. A commit the action does not review gets the status `human-review-on-skip` says. Needs Tribunal 115.9.0 or later and `statuses: write`, also in a separate gate job (the gate action takes this input too). |
+| `human-review-check` | `off` | `off` or `on`: set a "Tribunal human review" commit status on the reviewed commit, pending while the review says a person should look at the pull request and success when it does not. A commit the action does not review gets the status `human-review-on-skip` says. Needs Tribunal 115.13.0 or later and `statuses: write`, also in a separate gate job (the gate action takes this input too). |
 | `human-review-on-skip` | `carry` | The "Tribunal human review" status on a commit the action does not review (skipped by `drafts`, `paths`, `once`, a missing Claude credential or the engine) while `human-review-check` is `on`. `carry` copies the status of the push's previous head (still read after a force-push), else of the commit the action last reviewed (pending when that review's status is not posted yet), else of the newest earlier commit that has one ("Carried from …"), or sets success when none has one, so a push after a raised flag does not clear it; `success` sets success ("Not reviewed by Tribunal"); `pending` asks for a person. A head that already has this pull request's status keeps it; another pull request's status (its description ends with that one's `(#number)`) is replaced, and `carry` sets pending when it meets one. Fork pull requests and label changes get none. The gate action takes this input too. |
 | `upload-run` | `true` | Upload the run record, the report and the logs as an artifact (14 days). Never on a public repository (see Security). |
 | `upload-transcripts` | `false` | Also upload every model dispatch's transcript. Never on a public repository (see Security). |
@@ -608,7 +608,7 @@ Security).
 | `posted` | `true` when the review was posted. |
 | `blocking` | Open blocking findings after the review. Empty when `findings-check` is `off` or they could not be counted. |
 | `should-fix` | Open should-fix findings after the review. Empty in the same cases. |
-| `needs-human` | `true` when the review raised needsHuman, `false` when it did not, empty when no review ran or the engine predates 115.9.0. With `verdict: suggested`, a raised flag turns an approval into a comment. |
+| `needs-human` | `true` when the review raised needsHuman, `false` when it did not, empty when no review ran or the engine predates 115.13.0. With `verdict: suggested`, a raised flag turns an approval into a comment. |
 | `approval` | `true` on a `pull_request_review` event with `human-review-check: on`, when the action checked whether the approval clears the "Tribunal human review" status. Empty otherwise. The gate action has it too. |
 
 ## Runner requirements
