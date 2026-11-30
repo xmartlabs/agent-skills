@@ -131,7 +131,8 @@ request's author answered with an explanation instead of a change ("This is deli
 the guard"), on lines no later commit of the pull request changed. The code it points at is then
 believed right at the pin, so a review that raises the same point there raises a false positive. Each
 goes under `knownFalse` with `rebuttal`, the author's first reply as plain text, and no `fix`. A reply
-that names a fix is not a rebuttal, and a rebuttal on lines a later commit changed is dropped as
+that names a fix, or a first reply that opens with "Done", "Fixed", "Updated", "Addressed", "Changed"
+or "Applied", is not a rebuttal, and a rebuttal on lines a later commit changed is dropped as
 `rebutted-lines-changed` (with `line-changed` on it is collected as a fix instead). Known-false items
 are placed at the pin the other items chose. Turn it on with
 `--source coderabbit,author-reply,line-changed,author-rebuttal`.

@@ -157,9 +157,11 @@ fn author_fixes(replies: Option<&Vec<Reply>>, author: &str) -> Vec<String> {
 }
 
 /// The author's first reply, as plain text, when no reply of theirs names a
-/// fix commit.
+/// fix commit and the first one does not say the code was changed ("Done,
+/// updated the caller", "Fixed.").
 fn rebuttal(replies: Option<&Vec<Reply>>, author: &str) -> Option<String> {
     static TAG: OnceLock<Regex> = OnceLock::new();
+    static CHANGED: OnceLock<Regex> = OnceLock::new();
     let mine: Vec<&Reply> = replies?.iter().filter(|r| r.author == author).collect();
     if mine.iter().any(|r| reply_fix(&r.body).is_some()) {
         return None;
@@ -177,7 +179,11 @@ fn rebuttal(replies: Option<&Vec<Reply>>, author: &str) -> Option<String> {
         .chars()
         .take(REBUTTAL_CAP)
         .collect();
-    (!text.is_empty()).then_some(text)
+    let changed = CHANGED.get_or_init(|| {
+        Regex::new(r"(?i)^[^A-Za-z0-9]*(?:done|fixed|updated|addressed|changed|applied)\b")
+            .expect("a fixed pattern")
+    });
+    (!text.is_empty() && !changed.is_match(&text)).then_some(text)
 }
 
 fn count(map: &mut BTreeMap<String, usize>, reason: &str) {
@@ -1100,6 +1106,12 @@ mod tests {
             Some("This is **deliberate**: the guard matches the others.")
         );
         assert_eq!(rebuttal(Some(&replies), "nobody"), None);
+        let done = vec![r(
+            "author-dev",
+            "Done: updated the caller instead.",
+            "2026-01-01T00:00:00Z",
+        )];
+        assert_eq!(rebuttal(Some(&done), "author-dev"), None);
         let mut fixed = replies.clone();
         fixed.push(r("author-dev", "Fixed in 1234567.", "2026-01-04T00:00:00Z"));
         assert_eq!(rebuttal(Some(&fixed), "author-dev"), None);
