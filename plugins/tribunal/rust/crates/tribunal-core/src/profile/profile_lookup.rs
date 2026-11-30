@@ -282,9 +282,10 @@ pub fn dependency_sources_problems(deps: &Value) -> Vec<String> {
     let mut out = Vec::new();
     match js::get(deps, "lockfile") {
         Some(Value::String(s))
-            if is_project_path(s) && (s == "uv.lock" || s.ends_with("/uv.lock")) => {}
+            if is_project_path(s)
+                && (s == "uv.lock" || s.ends_with("/uv.lock") || s.ends_with(".txt")) => {}
         _ => out.push(
-            "dependencySources.lockfile must be the path of a uv.lock inside the repo, such as uv.lock or backend/uv.lock".into(),
+            "dependencySources.lockfile must be the path of a uv.lock or a pip requirements file (.txt) inside the repo, such as uv.lock or backend/requirements.txt".into(),
         ),
     }
     let packages_ok = match js::get(deps, "packages") {
@@ -472,6 +473,10 @@ mod tests {
             &json!({"lockfile": "backend/uv.lock", "packages": ["examplesdk*", "other_pkg"]})
         )
         .is_empty());
+        assert!(dependency_sources_problems(
+            &json!({"lockfile": "api/requirements.txt", "packages": ["examplesdk"]})
+        )
+        .is_empty());
         for bad in [
             json!("uv.lock"),
             json!({"packages": ["x"]}),
@@ -483,6 +488,7 @@ mod tests {
             json!({"lockfile": "uv.lock", "packages": ["x y"]}),
             json!({"lockfile": "uv.lock"}),
             json!({"lockfile": "notuv.lock", "packages": ["x"]}),
+            json!({"lockfile": "requirements.in", "packages": ["x"]}),
         ] {
             let problems = dependency_sources_problems(&bad);
             assert!(
