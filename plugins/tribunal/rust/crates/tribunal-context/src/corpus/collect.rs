@@ -34,6 +34,10 @@ pub const DEFAULT_MAX_COMMENTS: usize = 1000;
 pub const LINE_CHANGED: &str = "line-changed";
 /// The source that reads the fix from the pull request author's reply.
 pub const AUTHOR_REPLY: &str = "author-reply";
+/// Known-false items: comments the author answered without changing the code.
+pub const AUTHOR_REBUTTAL: &str = "author-rebuttal";
+/// The longest rebuttal kept.
+const REBUTTAL_CAP: usize = 1500;
 /// The sources `tribunal corpus collect` uses when `--source` is not given.
 pub const DEFAULT_SOURCES: &[&str] = &["coderabbit", AUTHOR_REPLY, LINE_CHANGED];
 const PAGE: usize = 100;
@@ -56,6 +60,9 @@ pub struct CollectArgs {
     pub author_reply: bool,
     /// Also keep comments whose lines a later commit changed.
     pub line_changed: bool,
+    /// Also keep, as known-false items, comments the author answered without
+    /// naming a fix, on lines no later commit changed.
+    pub known_false: bool,
     /// Comments created before this ISO date or instant are not read.
     pub since: Option<String>,
     pub max_comments: usize,
@@ -105,19 +112,33 @@ pub struct Listing {
     pub dropped: BTreeMap<String, usize>,
 }
 
-/// The fix commit a reply names when it opens with "Fixed in" or "Addressed
-/// in", an optional "commit", and a sha: "Fixed in 8756140.", "✅ Addressed in
-/// commit `df16928`, on the server". `None` for any other reply, "Fixed." with
-/// no commit included.
+/// The fix commit a reply names with "fixed in" or "addressed in", an optional
+/// "commit", and a sha, anywhere in the reply: "Fixed in 8756140.", "✅
+/// Addressed in commit `df16928`", "Confirmed and fixed in d3ab796b2". Not when
+/// "not", "never", "no longer" or "n't" is among the three words before it in
+/// the same sentence, and not "Fixed." with no commit.
 #[must_use]
 pub fn reply_fix(body: &str) -> Option<String> {
     static FIX: OnceLock<Regex> = OnceLock::new();
-    FIX.get_or_init(|| {
-        Regex::new(r"(?i)^[^A-Za-z0-9]*(?:fixed|addressed) in (?:commit )?`?([0-9a-f]{7,40})\b")
+    static NEGATED: OnceLock<Regex> = OnceLock::new();
+    let fix = FIX.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:fixed|addressed) in (?:commits? )?`?([0-9a-f]{7,40})\b")
             .expect("a fixed pattern")
+    });
+    let negated = NEGATED.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:not|never|no longer)\b|n't\b").expect("a fixed pattern")
+    });
+    fix.captures_iter(body).find_map(|c| {
+        let start = c.get(0).map_or(0, |m| m.start());
+        // Only the same sentence: "Not changing it. Fixed in 1a2b3c4" names a fix.
+        let sentence = body[..start]
+            .rsplit(['.', '!', '?', ':', ';', '\n'])
+            .next()
+            .unwrap_or("");
+        let before: Vec<&str> = sentence.split_whitespace().rev().take(3).collect();
+        let before: Vec<&str> = before.into_iter().rev().collect();
+        (!negated.is_match(&before.join(" "))).then(|| c[1].to_lowercase())
     })
-    .captures(body.trim_start())
-    .map(|c| c[1].to_lowercase())
 }
 
 /// The commits the pull request's author named in replies, earliest reply
@@ -133,6 +154,30 @@ fn author_fixes(replies: Option<&Vec<Reply>>, author: &str) -> Vec<String> {
         .unwrap_or_default();
     named.sort_by(|a, b| a.0.cmp(b.0));
     named.into_iter().map(|(_, f)| f).collect()
+}
+
+/// The author's first reply, as plain text, when no reply of theirs names a
+/// fix commit.
+fn rebuttal(replies: Option<&Vec<Reply>>, author: &str) -> Option<String> {
+    static TAG: OnceLock<Regex> = OnceLock::new();
+    let mine: Vec<&Reply> = replies?.iter().filter(|r| r.author == author).collect();
+    if mine.iter().any(|r| reply_fix(&r.body).is_some()) {
+        return None;
+    }
+    let first = mine
+        .into_iter()
+        .min_by(|a, b| a.created_at.cmp(&b.created_at))?;
+    let plain = TAG
+        .get_or_init(|| Regex::new(r"(?s)<!--.*?-->|<[^>]+>").expect("a fixed pattern"))
+        .replace_all(&first.body, "");
+    let text: String = plain
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(REBUTTAL_CAP)
+        .collect();
+    (!text.is_empty()).then_some(text)
 }
 
 fn count(map: &mut BTreeMap<String, usize>, reason: &str) {
@@ -487,9 +532,11 @@ fn best_quote(lines: &[String], from: u64, to: u64) -> Option<(u64, String)> {
 struct Item {
     c: Comment,
     seen_at: String,
+    /// Empty for a known-false item, which has no fix.
     fix: String,
     line: u64,
     quote: Option<String>,
+    rebuttal: Option<String>,
 }
 
 async fn holds(repo: &Repo<'_>, pin: &str, it: &Item) -> Result<(), &'static str> {
@@ -506,7 +553,7 @@ async fn holds(repo: &Repo<'_>, pin: &str, it: &Item) -> Result<(), &'static str
             return Err("quote-not-at-pin");
         }
     }
-    if repo.is_ancestor(&it.fix, pin).await {
+    if !it.fix.is_empty() && repo.is_ancestor(&it.fix, pin).await {
         return Err("fix-already-in-pin");
     }
     Ok(())
@@ -596,6 +643,9 @@ fn sources(args: &CollectArgs) -> Vec<String> {
     if args.line_changed {
         v.push(LINE_CHANGED.to_owned());
     }
+    if args.known_false {
+        v.push(AUTHOR_REBUTTAL.to_owned());
+    }
     v
 }
 
@@ -622,7 +672,7 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
         tools,
         &args.repo,
         &args.markers,
-        args.author_reply || args.line_changed,
+        args.author_reply || args.line_changed || args.known_false,
         args.since.as_deref(),
         args.max_comments,
     )
@@ -657,6 +707,8 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
                 }
                 let seen_at = repo.commit(&c.commit).await.ok_or("commit-not-found")?;
                 let mut replied = None;
+                let mut rebuttal_text = None;
+                let mut changed_by: Option<String> = None;
                 if c.source == UNMARKED {
                     let mut why = "no-author-reply";
                     if args.author_reply {
@@ -675,8 +727,35 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
                             }
                         }
                     }
+                    let rebutted = if args.known_false && replied.is_none() {
+                        pr_author
+                            .as_deref()
+                            .and_then(|a| rebuttal(listing.replies.get(&c.id), a))
+                    } else {
+                        None
+                    };
                     if replied.is_some() {
                         c.source = AUTHOR_REPLY;
+                    } else if let Some(text) = rebutted {
+                        // A rebuttal on lines a later commit changed is not
+                        // one: the author changed the code after all.
+                        let head = head.as_deref().ok_or("no-head")?;
+                        let from = c.start_line.unwrap_or(c.line).min(c.line);
+                        match repo
+                            .first_change(&seen_at, head, &c.path, from, c.line)
+                            .await
+                        {
+                            Err("lines-unchanged") => {
+                                c.source = AUTHOR_REBUTTAL;
+                                rebuttal_text = Some(text);
+                            }
+                            Err(e) => return Err(e),
+                            Ok(f) if args.line_changed => {
+                                c.source = LINE_CHANGED;
+                                changed_by = Some(f);
+                            }
+                            Ok(_) => return Err("rebutted-lines-changed"),
+                        }
                     } else if args.line_changed {
                         c.source = LINE_CHANGED;
                     } else {
@@ -685,13 +764,17 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
                 }
                 let from = c.start_line.unwrap_or(c.line).min(c.line);
                 let fix = match (&replied, &c.fix) {
+                    _ if c.source == AUTHOR_REBUTTAL => String::new(),
                     (Some(full), _) => full.clone(),
                     (None, Some(f)) => repo.commit(f).await.ok_or("fix-not-found")?,
-                    (None, None) => {
-                        let head = head.as_deref().ok_or("no-head")?;
-                        repo.first_change(&seen_at, head, &c.path, from, c.line)
-                            .await?
-                    }
+                    (None, None) => match changed_by.take() {
+                        Some(f) => f,
+                        None => {
+                            let head = head.as_deref().ok_or("no-head")?;
+                            repo.first_change(&seen_at, head, &c.path, from, c.line)
+                                .await?
+                        }
+                    },
                 };
                 let lines = repo
                     .lines(&seen_at, &c.path)
@@ -706,6 +789,7 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
                     quote: quote.map(|q| q.1),
                     seen_at,
                     fix,
+                    rebuttal: rebuttal_text,
                     c: c.clone(),
                 })
             }
@@ -727,13 +811,21 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
                 pins.push(p);
             }
         }
-        let mut best: Option<(usize, usize)> = None;
         let mut verdicts: HashMap<(usize, usize), Result<(), &'static str>> = HashMap::new();
+        // Known-false items follow the pin the real ones chose; they decide
+        // it only in a pull request that has none.
+        let mut best: Option<((usize, usize), usize)> = None;
         for (pi, pin) in pins.iter().enumerate() {
-            let mut n = 0;
+            let mut n = (0, 0);
             for (ii, it) in items.iter().enumerate() {
                 let v = holds(&repo, pin, it).await;
-                n += usize::from(v.is_ok());
+                if v.is_ok() {
+                    if it.fix.is_empty() {
+                        n.1 += 1;
+                    } else {
+                        n.0 += 1;
+                    }
+                }
                 verdicts.insert((pi, ii), v);
             }
             if best.is_none_or(|(bn, _)| n > bn) {
@@ -743,6 +835,7 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
         let (_, pi) = best.expect("at least one pin");
         let pin = &pins[pi];
         let mut real = Vec::new();
+        let mut known_false = Vec::new();
         let mut skipped = Vec::new();
         let mut ids: HashMap<String, usize> = HashMap::new();
         for (ii, it) in items.iter().enumerate() {
@@ -767,6 +860,32 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
                 None => at,
             };
             let kind = if it.c.bot { "bot" } else { "person" };
+            let description: String =
+                format!("{}. {}", it.c.title.trim_end_matches('.'), it.c.text)
+                    .trim()
+                    .chars()
+                    .take(DESCRIPTION_CAP)
+                    .collect();
+            if let Some(reb) = &it.rebuttal {
+                known_false.push(json!({
+                    "id": id,
+                    "file": it.c.path,
+                    "line": it.line,
+                    "quote": it.quote,
+                    "description": description,
+                    "evidence": format!("At {}, {at}. The pull request's author answered the comment and no later commit of the pull request changed these lines.", &pin[..12]),
+                    "raisedBy": format!("{} ({}) inline comment {}", it.c.author, kind, it.c.url),
+                    "rebuttal": reb,
+                    "source": it.c.source,
+                    "reviewer": it.c.author,
+                    "reviewerKind": kind,
+                    "reviewerSeverity": it.c.reviewer_severity,
+                    "tier": "candidate",
+                    "comment": it.c.url,
+                    "seenAt": it.seen_at,
+                }));
+                continue;
+            }
             let how = match it.c.source {
                 MARKED => format!("{} marked the comment addressed", it.c.author),
                 AUTHOR_REPLY => {
@@ -776,12 +895,6 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
                 _ => "the first later commit of the pull request that changed the commented lines"
                     .to_owned(),
             };
-            let description: String =
-                format!("{}. {}", it.c.title.trim_end_matches('.'), it.c.text)
-                    .trim()
-                    .chars()
-                    .take(DESCRIPTION_CAP)
-                    .collect();
             real.push(json!({
                 "id": id,
                 "file": it.c.path,
@@ -802,7 +915,7 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
                 "fix": it.fix,
             }));
         }
-        let entry = json!({
+        let mut entry = json!({
             "repo": args.repo,
             "pr": pr,
             "headSha": head,
@@ -813,6 +926,9 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
             "knownReal": real,
             "skipped": skipped,
         });
+        if !known_false.is_empty() {
+            entry["knownFalse"] = Value::Array(known_false);
+        }
         let path = args.out.join(file_name(&args.repo, pr));
         let mut text = serde_json::to_string_pretty(&entry).map_err(|e| e.to_string())?;
         text.push('\n');
@@ -936,6 +1052,57 @@ mod tests {
         ] {
             assert_eq!(reply_fix(body).as_deref(), fix, "{body}");
         }
+    }
+
+    #[test]
+    fn a_fix_named_later_in_a_reply_counts_unless_negated() {
+        for (body, fix) in [
+            (
+                "Confirmed and fixed in d3ab796b2: DuckDB turns big ints into DOUBLE.",
+                Some("d3ab796b2"),
+            ),
+            ("Good catch, addressed in commit 1a2b3c4.", Some("1a2b3c4")),
+            ("This is not fixed in 1234567, the guard stays.", None),
+            ("It was never fixed in 1234567.", None),
+            ("That isn't fixed in 1234567 yet.", None),
+            ("It is no longer fixed in abcdef1 since the revert.", None),
+            (
+                "Not changing it. Fixed in abcdef1 the docs only.",
+                Some("abcdef1"),
+            ),
+        ] {
+            assert_eq!(reply_fix(body).as_deref(), fix, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_rebuttal_is_the_authors_first_reply_when_none_names_a_fix() {
+        let r = |author: &str, body: &str, at: &str| Reply {
+            author: author.to_owned(),
+            body: body.to_owned(),
+            created_at: at.to_owned(),
+        };
+        let replies = vec![
+            r("author-dev", "Also see the docs.", "2026-01-03T00:00:00Z"),
+            r(
+                "reviewer-b",
+                "I agree with the bot.",
+                "2026-01-01T00:00:00Z",
+            ),
+            r(
+                "author-dev",
+                "<!-- x --> This is   **deliberate**:\nthe guard matches the others.",
+                "2026-01-02T00:00:00Z",
+            ),
+        ];
+        assert_eq!(
+            rebuttal(Some(&replies), "author-dev").as_deref(),
+            Some("This is **deliberate**: the guard matches the others.")
+        );
+        assert_eq!(rebuttal(Some(&replies), "nobody"), None);
+        let mut fixed = replies.clone();
+        fixed.push(r("author-dev", "Fixed in 1234567.", "2026-01-04T00:00:00Z"));
+        assert_eq!(rebuttal(Some(&fixed), "author-dev"), None);
     }
 
     #[test]

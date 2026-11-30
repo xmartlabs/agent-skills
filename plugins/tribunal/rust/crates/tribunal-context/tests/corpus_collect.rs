@@ -428,6 +428,7 @@ fn args(checkout: &Path, out: &Path) -> CollectArgs {
         markers: vec![source("coderabbit").unwrap()],
         author_reply: false,
         line_changed: false,
+        known_false: false,
         since: None,
         max_comments: DEFAULT_MAX_COMMENTS,
     }
@@ -1247,4 +1248,143 @@ async fn a_named_fix_survives_a_rebase() {
     let pr5 = read(&out.join("pr-acme-widgets-5.json"));
     assert_eq!(pr5["knownReal"][0]["fix"], json!(r2));
     assert_eq!(pr5["reviewedSha"], json!(r1));
+}
+
+/// With `author-rebuttal`, a comment the author answered without naming a fix,
+/// on lines nobody changed later, is a `knownFalse` item carrying the reply. A
+/// rebuttal on lines a later commit changed is not one, a reply that names a
+/// fix in passing is a fix, and without the source nothing is known false.
+async fn run_known_false(known_false: bool) -> (Value, Value, Shas) {
+    let base = common::scratch(&format!("corpus-collect-known-false-{known_false}"));
+    let (checkout, s) = build(&base, &PYTHON);
+    let short = |sha: &str| sha[..7].to_owned();
+    let reply = |id: u64, at: &str, body: String, parent: u64| {
+        let mut r = comment(
+            id,
+            at,
+            "author-dev",
+            &body,
+            7,
+            PYTHON.widgets,
+            None,
+            4,
+            &s.c1,
+        );
+        r["in_reply_to_id"] = json!(parent);
+        r
+    };
+    let page = vec![
+        reply(
+            43,
+            "2026-01-23T00:00:00Z",
+            format!("Confirmed and fixed in {}.", short(&s.c3)),
+            33,
+        ),
+        reply(
+            42,
+            "2026-01-22T00:00:00Z",
+            "Not changing this, callers always pass items.".to_owned(),
+            32,
+        ),
+        reply(
+            41,
+            "2026-01-21T00:00:00Z",
+            "This is deliberate: empty input counts as zero.".to_owned(),
+            31,
+        ),
+        comment(
+            34,
+            "2026-01-14T00:00:00Z",
+            "reviewer-a",
+            "Count may be stale",
+            7,
+            PYTHON.widgets,
+            None,
+            2,
+            &s.c1,
+        ),
+        comment(
+            33,
+            "2026-01-13T00:00:00Z",
+            "reviewer-a",
+            "Names has no default\nCallers pass nothing.",
+            7,
+            PYTHON.widgets,
+            None,
+            5,
+            &s.c2,
+        ),
+        comment(
+            32,
+            "2026-01-12T00:00:00Z",
+            "reviewer-a",
+            "Total needs a default",
+            7,
+            PYTHON.widgets,
+            None,
+            3,
+            &s.c1,
+        ),
+        comment(
+            31,
+            "2026-01-11T00:00:00Z",
+            "copilot-reviewer[bot]",
+            "Count is fine as is?",
+            7,
+            PYTHON.widgets,
+            None,
+            4,
+            &s.c1,
+        ),
+    ];
+    let calls = vec![
+        json!({"args": page_args(1), "stdout": Value::Array(page).to_string(), "stderr": "", "code": 0}),
+        json!({"args": ["api", "repos/acme/widgets/pulls/7"], "stdout": json!({"user": {"login": "author-dev"}}).to_string(), "stderr": "", "code": 0}),
+    ];
+    let tools = common::tools(&common::recordings(&base, calls));
+    let out = base.join("out");
+    let mut a = args(&checkout, &out);
+    a.markers = vec![];
+    a.author_reply = true;
+    a.known_false = known_false;
+    let summary = collect(&tools, &a).await.unwrap();
+    (summary, read(&out.join("pr-acme-widgets-7.json")), s)
+}
+
+#[tokio::test]
+async fn an_answered_comment_on_unchanged_lines_is_known_false() {
+    let (summary, pr7, s) = run_known_false(true).await;
+    assert_eq!(
+        summary["droppedItems"],
+        json!({"no-author-reply": 1, "rebutted-lines-changed": 1})
+    );
+    assert_eq!(
+        summary["itemsHeldBySource"],
+        json!({"author-rebuttal": 1, "author-reply": 1})
+    );
+    assert_eq!(pr7["reviewedSha"], json!(s.c2));
+    assert_eq!(pr7["knownReal"][0]["id"], "names-has-no-default");
+    assert_eq!(pr7["knownReal"][0]["fix"], json!(s.c3));
+    let kf = &pr7["knownFalse"][0];
+    assert_eq!(kf["id"], "count-is-fine-as-is");
+    assert_eq!(kf["source"], "author-rebuttal");
+    assert_eq!(
+        kf["rebuttal"],
+        "This is deliberate: empty input counts as zero."
+    );
+    assert_eq!(kf["seenAt"], json!(s.c1));
+    assert!(kf.get("fix").is_none());
+    assert_eq!(pr7["knownFalse"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        pr7["candidateSource"]["sources"],
+        json!(["author-reply", "author-rebuttal"])
+    );
+    assert_eq!(violations(&pr7), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn without_the_source_nothing_is_known_false() {
+    let (summary, pr7, _) = run_known_false(false).await;
+    assert!(pr7.get("knownFalse").is_none());
+    assert_eq!(summary["droppedItems"], json!({"no-author-reply": 3}));
 }

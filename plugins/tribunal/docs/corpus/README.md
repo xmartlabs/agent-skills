@@ -104,8 +104,9 @@ and the author changed them: that is a good lead for a defect present at the com
 made on. Three kinds of source find them, and all are on by default:
 
 - `author-reply`: any inline comment, by a person or a bot, that the pull request's author answered
-  in its thread with a reply that opens with "Fixed in <sha>" or "Addressed in <sha>". That commit is
-  the fix. It finds fixes the author made away from the commented lines, which `line-changed` cannot
+  in its thread with a reply that says "fixed in <sha>" or "addressed in <sha>" ("Fixed in 8756140.",
+  "Confirmed and fixed in d3ab796b2"), unless "not", "never", "no longer" or "n't" comes just before it
+  in the same sentence. That commit is the fix. It finds fixes the author made away from the commented lines, which `line-changed` cannot
   see. The commit must be in the pull request, and must not be the commented commit or one before
   it; after a rebase the commented commit may be gone from the history, and the named fix still
   counts. A reply by
@@ -122,6 +123,18 @@ made on. Three kinds of source find them, and all are on by default:
 
 A commit that changes the commented lines is not always a fix for what the comment said: it may be a
 refactor that passed through. That is why every candidate is read before it becomes a label.
+
+### Known false
+
+A fourth source, `author-rebuttal`, is off by default and finds the opposite: a comment the pull
+request's author answered with an explanation instead of a change ("This is deliberate", "Not changing
+the guard"), on lines no later commit of the pull request changed. The code it points at is then
+believed right at the pin, so a review that raises the same point there raises a false positive. Each
+goes under `knownFalse` with `rebuttal`, the author's first reply as plain text, and no `fix`. A reply
+that names a fix is not a rebuttal, and a rebuttal on lines a later commit changed is dropped as
+`rebutted-lines-changed` (with `line-changed` on it is collected as a fix instead). Known-false items
+are placed at the pin the other items chose. Turn it on with
+`--source coderabbit,author-reply,line-changed,author-rebuttal`.
 
 About one addressed CodeRabbit comment in four turned out to be a defect worth a label when this was
 tried by hand on one team's repositories. Most of the rest were real but minor (test hygiene,
@@ -174,7 +187,8 @@ tribunal corpus read --in ~/corpus/widgets --checkout ~/src/widgets --max-usd 3
 
 For each candidate item without a proposal, one agent (Sonnet 5.5, effort medium, with `Read` and
 `Bash`) works in a detached worktree of the entry's pin. It reads the code, runs `git show` on the fix,
-and answers with:
+and answers with the following. A `knownFalse` item gets the author's reply in its question instead of
+a fix, and `not-a-defect` there means the comment was wrong, which is what makes it a known false.
 
 - a verdict: `defect`, `minor`, `not-a-defect` or `cannot-tell`;
 - a severity: `important` or `nit`;
@@ -206,7 +220,8 @@ Read the code at the pin yourself, with the proposal as a starting point. For ea
 - set `tier` to what your corpus uses, for example `author-fixed`;
 - remove `proposal`, or keep it for the record.
 
-Delete the items that are not defects. When every item of the file is decided, set `status` to
+Delete the items that are not defects. Keep a `knownFalse` item whose proposal is `not-a-defect` and
+that you agree with; delete the others. When every item of the file is decided, set `status` to
 `labelled` and move the file into your corpus directory.
 
 Keep the corpus out of the reviewed repository and out of this one.

@@ -1045,8 +1045,8 @@ fn need(flags: &std::collections::HashMap<String, String>, name: &str) -> Result
 
 async fn corpus_collect(argv: &[String]) -> Result<(), String> {
     use tribunal_context::corpus::collect::{
-        collect, summary_text, CollectArgs, AUTHOR_REPLY, DEFAULT_MAX_COMMENTS, DEFAULT_SOURCES,
-        LINE_CHANGED,
+        collect, summary_text, CollectArgs, AUTHOR_REBUTTAL, AUTHOR_REPLY, DEFAULT_MAX_COMMENTS,
+        DEFAULT_SOURCES, LINE_CHANGED,
     };
     use tribunal_context::corpus::source::{names, source};
     let (f, as_json) = corpus_flags(
@@ -1073,7 +1073,12 @@ async fn corpus_collect(argv: &[String]) -> Result<(), String> {
     let mut markers = Vec::new();
     let mut line_changed = false;
     let mut author_reply = false;
+    let mut known_false = false;
     for name in &wanted {
+        if name == AUTHOR_REBUTTAL {
+            known_false = true;
+            continue;
+        }
         if name == LINE_CHANGED {
             line_changed = true;
             continue;
@@ -1086,6 +1091,7 @@ async fn corpus_collect(argv: &[String]) -> Result<(), String> {
             let mut k = names();
             k.push(AUTHOR_REPLY);
             k.push(LINE_CHANGED);
+            k.push(AUTHOR_REBUTTAL);
             k.join(", ")
         };
         markers.push(
@@ -1113,6 +1119,7 @@ async fn corpus_collect(argv: &[String]) -> Result<(), String> {
         markers,
         author_reply,
         line_changed,
+        known_false,
         since: f.get("since").cloned(),
         max_comments,
     };

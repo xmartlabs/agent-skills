@@ -61,6 +61,45 @@
         }
       }
     },
+    "knownFalse": {
+      "type": "array",
+      "description": "Comments the pull request's author answered without changing the commented lines. The code they point at is believed right at the pin, so a review that raises the same point there raises a false positive. Collected with the `author-rebuttal` source; a person accepts each one.",
+      "items": {
+        "type": "object",
+        "required": ["id", "file", "description", "rebuttal"],
+        "properties": {
+          "id": { "type": "string" },
+          "file": { "type": "string" },
+          "line": { "type": ["integer", "null"] },
+          "quote": { "type": ["string", "null"], "description": "A whole line of the file at the pin, trimmed." },
+          "description": { "type": "string", "description": "What the comment claimed." },
+          "rebuttal": { "type": "string", "description": "The author's first reply, as plain text: why the code stayed as it was." },
+          "evidence": { "type": ["string", "null"] },
+          "raisedBy": { "type": ["string", "null"] },
+          "source": { "type": ["string", "null"] },
+          "reviewerSeverity": { "type": ["string", "null"] },
+          "tier": { "type": ["string", "null"] },
+          "comment": { "type": ["string", "null"] },
+          "seenAt": { "type": ["string", "null"], "description": "The commit the reviewer commented on." },
+          "proposal": {
+            "type": "object",
+            "description": "What `tribunal corpus read` proposed. A person decides; nothing here changes status or tier.",
+            "required": ["verdict", "description", "model", "costUsd", "date"],
+            "properties": {
+              "verdict": { "type": "string", "enum": ["defect", "minor", "not-a-defect", "cannot-tell"] },
+              "severity": { "type": ["string", "null"], "enum": ["important", "nit", null] },
+              "description": { "type": "string" },
+              "quote": { "type": ["string", "null"] },
+              "quoteFound": { "type": ["boolean", "null"] },
+              "reasoning": { "type": ["string", "null"] },
+              "model": { "type": "string" },
+              "costUsd": { "type": "number" },
+              "date": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
     "skipped": {
       "type": "array",
       "items": {
