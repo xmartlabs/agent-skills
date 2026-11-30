@@ -426,6 +426,7 @@ fn args(checkout: &Path, out: &Path) -> CollectArgs {
         checkout: checkout.to_owned(),
         out: out.to_owned(),
         markers: vec![source("coderabbit").unwrap()],
+        author_reply: false,
         line_changed: false,
         since: None,
         max_comments: DEFAULT_MAX_COMMENTS,
@@ -945,4 +946,140 @@ async fn a_rewritten_history_is_not_read_as_a_fix() {
     let summary = collect(&tools, &a).await.unwrap();
     assert_eq!(summary["droppedItems"], json!({"history-rewritten": 1}));
     assert!(!out.join("pr-acme-widgets-5.json").exists());
+}
+
+/// A comment the author answered with "Fixed in <sha>" counts with that
+/// commit as its fix, even when the fix did not touch the commented lines. A
+/// reply by someone else, or one that names no commit, does not count: with
+/// `line-changed` also on, that comment falls back to it.
+async fn run_author_reply(line_changed: bool) -> (Value, Value, Shas) {
+    let base = common::scratch(&format!("corpus-collect-author-reply-{line_changed}"));
+    let (checkout, s) = build(&base, &PYTHON);
+    let short = |sha: &str| sha[..7].to_owned();
+    let mut fixed = comment(
+        21,
+        "2026-01-21T00:00:00Z",
+        "author-dev",
+        &format!("Fixed in `{}`, by counting present items.", short(&s.c3)),
+        7,
+        PYTHON.widgets,
+        None,
+        4,
+        &s.c1,
+    );
+    fixed["in_reply_to_id"] = json!(11);
+    let mut no_sha = comment(
+        22,
+        "2026-01-22T00:00:00Z",
+        "author-dev",
+        "Fixed.",
+        7,
+        PYTHON.widgets,
+        None,
+        5,
+        &s.c2,
+    );
+    no_sha["in_reply_to_id"] = json!(14);
+    let mut not_author = comment(
+        23,
+        "2026-01-23T00:00:00Z",
+        "reviewer-b",
+        &format!("Fixed in {}", short(&s.c2)),
+        7,
+        PYTHON.widgets,
+        None,
+        5,
+        &s.c2,
+    );
+    not_author["in_reply_to_id"] = json!(14);
+    let page = vec![
+        not_author,
+        no_sha,
+        fixed,
+        comment(
+            14,
+            "2026-01-14T00:00:00Z",
+            "reviewer-a",
+            "Names has no default\nCallers pass nothing.",
+            7,
+            PYTHON.widgets,
+            None,
+            5,
+            &s.c2,
+        ),
+        comment(
+            11,
+            "2026-01-11T00:00:00Z",
+            "copilot-reviewer[bot]",
+            "Count is fine as is?",
+            7,
+            PYTHON.widgets,
+            None,
+            4,
+            &s.c1,
+        ),
+    ];
+    let calls = vec![
+        json!({"args": page_args(1), "stdout": Value::Array(page).to_string(), "stderr": "", "code": 0}),
+        json!({"args": ["api", "repos/acme/widgets/pulls/7"], "stdout": json!({"user": {"login": "author-dev"}}).to_string(), "stderr": "", "code": 0}),
+    ];
+    let tools = common::tools(&common::recordings(&base, calls));
+    let out = base.join("out");
+    let mut a = args(&checkout, &out);
+    a.markers = vec![];
+    a.author_reply = true;
+    a.line_changed = line_changed;
+    let summary = collect(&tools, &a).await.unwrap();
+    let pr7 = read(&out.join("pr-acme-widgets-7.json"));
+    (summary, pr7, s)
+}
+
+#[tokio::test]
+async fn the_authors_reply_names_the_fix() {
+    let (summary, pr7, s) = run_author_reply(false).await;
+    assert_eq!(summary["commentsRead"], 5);
+    assert_eq!(summary["droppedComments"], json!({"reply": 3}));
+    assert_eq!(summary["droppedItems"], json!({"no-author-reply": 1}));
+    assert_eq!(summary["itemsHeldBySource"], json!({"author-reply": 1}));
+    let item = &pr7["knownReal"][0];
+    assert_eq!(item["id"], "count-is-fine-as-is");
+    assert_eq!(item["source"], "author-reply");
+    assert_eq!(item["fix"], json!(s.c3));
+    assert_eq!(item["reviewerKind"], "bot");
+    assert!(item["evidence"]
+        .as_str()
+        .unwrap()
+        .contains("named the commit in a reply"));
+    assert_eq!(pr7["candidateSource"]["sources"], json!(["author-reply"]));
+    assert_eq!(violations(&pr7), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn without_the_authors_fix_a_comment_falls_back_to_its_lines() {
+    let (summary, pr7, s) = run_author_reply(true).await;
+    assert_eq!(summary["droppedItems"], json!({}));
+    assert_eq!(
+        summary["itemsHeldBySource"],
+        json!({"author-reply": 1, "line-changed": 1})
+    );
+    assert_eq!(pr7["reviewedSha"], json!(s.c2));
+    let got: Vec<(&str, &str, &str)> = pr7["knownReal"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["id"].as_str().unwrap(),
+                i["source"].as_str().unwrap(),
+                i["fix"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("count-is-fine-as-is", "author-reply", s.c3.as_str()),
+            ("names-has-no-default", "line-changed", s.c3.as_str()),
+        ]
+    );
 }

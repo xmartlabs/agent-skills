@@ -384,7 +384,8 @@ fn corpus_commands_refuse_missing_flags() {
         &dir,
     );
     assert_eq!(source.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&source.stderr).contains("known: coderabbit, line-changed"));
+    assert!(String::from_utf8_lossy(&source.stderr)
+        .contains("known: coderabbit, author-reply, line-changed"));
 }
 
 /// The CLI reaches `gh` through `PATH`; a stand-in that lists no comments

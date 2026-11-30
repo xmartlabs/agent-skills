@@ -5,6 +5,9 @@
 //!
 //! - a marker source ([`CommentSource`]): a reviewer that writes into its own
 //!   comment which commit addressed it ("Addressed in commit 3a0af6f");
+//! - [`AUTHOR_REPLY`]: any inline comment, by a person or a bot, that the pull
+//!   request's author answered in its thread with the fix commit ("Fixed in
+//!   8756140"). It finds fixes made away from the commented lines;
 //! - [`LINE_CHANGED`]: any inline comment, by a person or a bot, whose
 //!   commented lines a later commit of the pull request changed. The fix is
 //!   the first such commit, found by following the lines through each commit's
@@ -27,15 +30,19 @@ use crate::exec::Tools;
 
 /// Comments read when `--max-comments` is not given.
 pub const DEFAULT_MAX_COMMENTS: usize = 1000;
-/// The source that needs no marker.
+/// The source that reads the fix from the history.
 pub const LINE_CHANGED: &str = "line-changed";
+/// The source that reads the fix from the pull request author's reply.
+pub const AUTHOR_REPLY: &str = "author-reply";
 /// The sources `tribunal corpus collect` uses when `--source` is not given.
-pub const DEFAULT_SOURCES: &[&str] = &["coderabbit", LINE_CHANGED];
+pub const DEFAULT_SOURCES: &[&str] = &["coderabbit", AUTHOR_REPLY, LINE_CHANGED];
 const PAGE: usize = 100;
 /// A quote shorter than this matches too many lines to anchor anything.
 const MIN_QUOTE: usize = 12;
 const DESCRIPTION_CAP: usize = 700;
 const MARKED: &str = "reviewer-addressed";
+/// A comment no marker addressed, whose fix `collect` still has to find.
+const UNMARKED: &str = "unmarked";
 
 #[derive(Debug, Clone)]
 pub struct CollectArgs {
@@ -44,6 +51,9 @@ pub struct CollectArgs {
     pub out: PathBuf,
     /// Marker sources, tried in order.
     pub markers: Vec<CommentSource>,
+    /// Also keep comments the pull request's author answered with the fix
+    /// commit. Tried before `line_changed`.
+    pub author_reply: bool,
     /// Also keep comments whose lines a later commit changed.
     pub line_changed: bool,
     /// Comments created before this ISO date or instant are not read.
@@ -66,7 +76,8 @@ pub struct Comment {
     pub fix: Option<String>,
     pub author: String,
     pub bot: bool,
-    /// [`MARKED`] or [`LINE_CHANGED`].
+    /// [`MARKED`], or [`UNMARKED`] until `collect` finds the fix through
+    /// [`AUTHOR_REPLY`] or [`LINE_CHANGED`].
     pub source: &'static str,
     pub title: String,
     pub text: String,
@@ -75,12 +86,48 @@ pub struct Comment {
     pub created_at: String,
 }
 
+/// A reply in a comment's thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub author: String,
+    pub body: String,
+    pub created_at: String,
+}
+
 /// What the listing read and why each comment it did not keep was left out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listing {
     pub comments: Vec<Comment>,
+    /// Replies by the id of the comment that opened the thread.
+    pub replies: HashMap<u64, Vec<Reply>>,
     pub read: usize,
     pub dropped: BTreeMap<String, usize>,
+}
+
+/// The fix commit a reply names when it opens with "Fixed in" or "Addressed
+/// in", an optional "commit", and a sha: "Fixed in 8756140.", "✅ Addressed in
+/// commit `df16928`, on the server". `None` for any other reply, "Fixed." with
+/// no commit included.
+#[must_use]
+pub fn reply_fix(body: &str) -> Option<String> {
+    static FIX: OnceLock<Regex> = OnceLock::new();
+    FIX.get_or_init(|| {
+        Regex::new(r"(?i)^[^A-Za-z0-9]*(?:fixed|addressed) in (?:commit )?`?([0-9a-f]{7,40})\b")
+            .expect("a fixed pattern")
+    })
+    .captures(body.trim_start())
+    .map(|c| c[1].to_lowercase())
+}
+
+/// The earliest reply by the pull request's author that names a fix commit.
+fn author_fix(replies: Option<&Vec<Reply>>, pr_author: Option<&str>) -> Option<String> {
+    let author = pr_author?;
+    replies?
+        .iter()
+        .filter(|r| r.author == author)
+        .filter_map(|r| reply_fix(&r.body).map(|f| (&r.created_at, f)))
+        .min_by(|a, b| a.0.cmp(b.0))
+        .map(|(_, f)| f)
 }
 
 fn count(map: &mut BTreeMap<String, usize>, reason: &str) {
@@ -103,7 +150,7 @@ fn plain_reader() -> CommentSource {
 fn read_comment(
     c: &Value,
     markers: &[CommentSource],
-    line_changed: bool,
+    unmarked: bool,
 ) -> Result<Comment, &'static str> {
     if !c["in_reply_to_id"].is_null() {
         return Err("reply");
@@ -115,11 +162,7 @@ fn read_comment(
     let marked = own.and_then(|m| m.addressed_fix(body).map(|f| (f, m)));
     let (fix, source, reader) = match marked {
         Some((f, m)) => (Some(f), MARKED, m.clone()),
-        None if line_changed => (
-            None,
-            LINE_CHANGED,
-            own.cloned().unwrap_or_else(plain_reader),
-        ),
+        None if unmarked => (None, UNMARKED, own.cloned().unwrap_or_else(plain_reader)),
         None => {
             return Err(match own {
                 Some(m) if body.contains(&m.marker) => "no-fix-commit",
@@ -173,7 +216,7 @@ pub async fn list_comments(
     tools: &Tools,
     repo: &str,
     markers: &[CommentSource],
-    line_changed: bool,
+    unmarked: bool,
     since: Option<&str>,
     max: usize,
 ) -> Result<Listing, String> {
@@ -222,7 +265,14 @@ pub async fn list_comments(
                 break 'pages;
             }
             listing.read += 1;
-            match read_comment(c, markers, line_changed) {
+            if let Some(parent) = c["in_reply_to_id"].as_u64() {
+                listing.replies.entry(parent).or_default().push(Reply {
+                    author: c["user"]["login"].as_str().unwrap_or("").to_owned(),
+                    body: c["body"].as_str().unwrap_or("").to_owned(),
+                    created_at: created.to_owned(),
+                });
+            }
+            match read_comment(c, markers, unmarked) {
                 Ok(comment) => listing.comments.push(comment),
                 Err(reason) => count(&mut listing.dropped, reason),
             }
@@ -520,6 +570,9 @@ fn severity_of(reviewer: Option<&str>) -> Value {
 
 fn sources(args: &CollectArgs) -> Vec<String> {
     let mut v: Vec<String> = args.markers.iter().map(|m| m.name.clone()).collect();
+    if args.author_reply {
+        v.push(AUTHOR_REPLY.to_owned());
+    }
     if args.line_changed {
         v.push(LINE_CHANGED.to_owned());
     }
@@ -549,7 +602,7 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
         tools,
         &args.repo,
         &args.markers,
-        args.line_changed,
+        args.author_reply || args.line_changed,
         args.since.as_deref(),
         args.max_comments,
     )
@@ -571,16 +624,30 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
     for (pr, mut comments) in by_pr {
         comments.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
         let head = repo.fetch_pr(pr).await;
-        let pr_author = if comments.iter().any(|c| c.source == LINE_CHANGED) {
+        let pr_author = if comments.iter().any(|c| c.source == UNMARKED) {
             pr_author(tools, &args.repo, pr).await
         } else {
             None
         };
         let mut items = Vec::new();
-        for c in comments {
+        for mut c in comments {
             let reason = async {
-                if c.source == LINE_CHANGED && pr_author.as_deref() == Some(c.author.as_str()) {
-                    return Err("pr-author");
+                if c.source == UNMARKED {
+                    if pr_author.as_deref() == Some(c.author.as_str()) {
+                        return Err("pr-author");
+                    }
+                    let replied = args
+                        .author_reply
+                        .then(|| author_fix(listing.replies.get(&c.id), pr_author.as_deref()))
+                        .flatten();
+                    if let Some(f) = replied {
+                        c.fix = Some(f);
+                        c.source = AUTHOR_REPLY;
+                    } else if args.line_changed {
+                        c.source = LINE_CHANGED;
+                    } else {
+                        return Err("no-author-reply");
+                    }
                 }
                 let seen_at = repo.commit(&c.commit).await.ok_or("commit-not-found")?;
                 let from = c.start_line.unwrap_or(c.line).min(c.line);
@@ -663,11 +730,14 @@ pub async fn collect(tools: &Tools, args: &CollectArgs) -> Result<Value, String>
                 None => at,
             };
             let kind = if it.c.bot { "bot" } else { "person" };
-            let how = if it.c.source == MARKED {
-                format!("{} marked the comment addressed", it.c.author)
-            } else {
-                "the first later commit of the pull request that changed the commented lines"
-                    .to_owned()
+            let how = match it.c.source {
+                MARKED => format!("{} marked the comment addressed", it.c.author),
+                AUTHOR_REPLY => {
+                    "the pull request's author named the commit in a reply to the comment"
+                        .to_owned()
+                }
+                _ => "the first later commit of the pull request that changed the commented lines"
+                    .to_owned(),
             };
             let description: String =
                 format!("{}. {}", it.c.title.trim_end_matches('.'), it.c.text)
@@ -800,6 +870,57 @@ mod tests {
         // A deletion before moves them up; one after leaves them.
         assert_eq!(hit_or_shift((1, 3, 0), 5, 7), Ok(-3));
         assert_eq!(hit_or_shift((9, 1, 4), 5, 7), Ok(0));
+    }
+
+    #[test]
+    fn a_reply_names_the_fix_only_when_it_opens_with_it() {
+        for (body, fix) in [
+            (
+                "Fixed in 8756140. The evaluator now declares it.",
+                Some("8756140"),
+            ),
+            (
+                "Fixed in df16928, on the server and in the forms:",
+                Some("df16928"),
+            ),
+            ("✅ Addressed in commit `B37952C`", Some("b37952c")),
+            (
+                "  fixed in 0123456789abcdef0123456789abcdef01234567",
+                Some("0123456789abcdef0123456789abcdef01234567"),
+            ),
+            ("Fixed. Both routes now look the run up first.", None),
+            ("Fixed on both sides.", None),
+            (
+                "Checked this one: not fixed in 8756140, it was right.",
+                None,
+            ),
+            ("Fixed in the next PR", None),
+            ("Fixed in abc12", None),
+        ] {
+            assert_eq!(reply_fix(body).as_deref(), fix, "{body}");
+        }
+    }
+
+    #[test]
+    fn the_fix_comes_from_the_authors_earliest_reply_that_names_one() {
+        let r = |author: &str, body: &str, at: &str| Reply {
+            author: author.to_owned(),
+            body: body.to_owned(),
+            created_at: at.to_owned(),
+        };
+        let replies = vec![
+            r("author-dev", "Fixed in 2222222", "2026-01-03T00:00:00Z"),
+            r("reviewer-b", "Fixed in 9999999", "2026-01-01T00:00:00Z"),
+            r("author-dev", "Thanks, looking", "2026-01-01T00:00:00Z"),
+            r("author-dev", "Fixed in 1111111", "2026-01-02T00:00:00Z"),
+        ];
+        assert_eq!(
+            author_fix(Some(&replies), Some("author-dev")).as_deref(),
+            Some("1111111")
+        );
+        assert_eq!(author_fix(Some(&replies), None), None);
+        assert_eq!(author_fix(Some(&replies), Some("someone")), None);
+        assert_eq!(author_fix(None, Some("author-dev")), None);
     }
 
     #[test]
