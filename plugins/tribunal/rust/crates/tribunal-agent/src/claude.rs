@@ -230,7 +230,15 @@ impl ClaudeAgent {
             "--verbose".to_owned(),
             "--no-session-persistence".to_owned(),
         ];
+        // EXPERIMENT (not for merge): keep Claude Code's default system prompt
+        // for the plain lens and append its text, as the 2026-11-30 baseline did.
+        let append_plain = std::env::var("TRIBUNAL_EXP_PLAIN_APPEND").is_ok_and(|v| v == "1")
+            && req
+                .system_prompt
+                .as_deref()
+                .is_some_and(|sp| sp.starts_with("You review pull requests for defects."));
         match (prompt_file, &req.system_prompt) {
+            _ if append_plain => {}
             (Some(path), _) => a.extend([
                 "--system-prompt-file".to_owned(),
                 path.to_string_lossy().into_owned(),
@@ -252,7 +260,15 @@ impl ClaudeAgent {
         if req.tools.iter().any(|t| t == "Bash") {
             a.push("--disallowedTools".to_owned());
             a.extend(disk_walk_rules());
-            a.extend(["--append-system-prompt".to_owned(), NO_DISK_WALK.to_owned()]);
+            let appended = match (&req.system_prompt, append_plain) {
+                (Some(sp), true) => format!("{sp}\n\n{NO_DISK_WALK}"),
+                _ => NO_DISK_WALK.to_owned(),
+            };
+            a.extend(["--append-system-prompt".to_owned(), appended]);
+        } else if append_plain {
+            if let Some(sp) = &req.system_prompt {
+                a.extend(["--append-system-prompt".to_owned(), sp.clone()]);
+            }
         }
         if let Some(schema) = &req.schema {
             a.extend(["--json-schema".to_owned(), schema.to_string()]);

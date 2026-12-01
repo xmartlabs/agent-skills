@@ -907,16 +907,91 @@ async fn lens_pass<A: Agent>(
         // The methodology prompts above already counted this lens's diff
         // receipt, so the plain block is built against a scratch counter.
         let diff_block = lens_delivery.lens_diff_block(&mut exposure.clone())?;
-        for t in tasks.iter_mut().take(lens_count) {
-            t.prompt = keep_runtime_paragraph(
-                &t.prompt,
-                plain_lens_prompt(
-                    &pr_number,
+        // EXPERIMENT (not for merge): give the plain lens the PR's title and
+        // description, as the 2026-11-30 baseline had.
+        let pr_text = if std::env::var("TRIBUNAL_EXP_PLAIN_PR_TEXT").is_ok_and(|v| v == "1") {
+            let title = js::get(&rc.pr_context, "title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let body = std::process::Command::new("gh")
+                .args([
+                    "pr",
+                    "view",
+                    &to_js_string(Some(&pr_number)),
+                    "--repo",
                     &prepared.repo,
-                    &rc.decisions.context_block,
-                    &diff_block,
-                ),
+                    "--json",
+                    "body",
+                    "--jq",
+                    ".body",
+                ])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .chars()
+                        .take(4000)
+                        .collect::<String>()
+                })
+                .unwrap_or_default();
+            logs.push(format!(
+                "EXPERIMENT plain lens PR text: title {} chars, description {} chars",
+                title.len(),
+                body.len()
+            ));
+            format!("Title: {title}\n\nDescription:\n{body}\n\n")
+        } else {
+            String::new()
+        };
+        // EXPERIMENT (not for merge): the methodology's correctness sentence
+        // on tests, added to the plain lens's scope.
+        let ask_tests = std::env::var("TRIBUNAL_EXP_PLAIN_TESTS").is_ok_and(|v| v == "1");
+        if ask_tests {
+            logs.push("EXPERIMENT plain lens also asks for tests that cannot fail".to_owned());
+        }
+        // EXPERIMENT (not for merge): drop the thread decisions block, and/or
+        // ask for the 2026-11-30 baseline's four-field findings only.
+        let no_decisions = std::env::var("TRIBUNAL_EXP_PLAIN_NO_DECISIONS").is_ok_and(|v| v == "1");
+        let light_schema = std::env::var("TRIBUNAL_EXP_PLAIN_LIGHT_SCHEMA").is_ok_and(|v| v == "1");
+        logs.push(format!(
+            "EXPERIMENT plain lens: no_decisions={no_decisions} light_schema={light_schema}"
+        ));
+        let decisions = if no_decisions {
+            ""
+        } else {
+            rc.decisions.context_block.as_str()
+        };
+        for t in tasks.iter_mut().take(lens_count) {
+            let mut p = plain_lens_prompt(
+                &pr_number,
+                &prepared.repo,
+                &format!("{pr_text}{decisions}"),
+                &diff_block,
             );
+            if ask_tests {
+                p = p.replacen(
+                    "missing handling of inputs or states.",
+                    "missing handling of inputs or states, tests that cannot fail for the regression they name.",
+                    1,
+                );
+            }
+            if light_schema {
+                if let Some(cut) = p.find("\n\nReport every defect you find with:") {
+                    p.truncate(cut);
+                    p.push_str("\n\nReport every defect you find with its file, its line at the head commit, a short title, a severity (critical, important or nit) and a description that says the input or state, what happens, and why.");
+                }
+                t.schema = json!({
+                    "type": "object", "required": ["findings"], "properties": {
+                        "findings": {"type": "array", "items": {
+                            "type": "object", "required": ["file", "title", "severity", "description"], "properties": {
+                                "file": {"type": "string"}, "line": {"type": "number"}, "title": {"type": "string"},
+                                "severity": {"type": "string", "enum": ["critical", "important", "nit"]},
+                                "description": {"type": "string"}}}}}
+                });
+            }
+            t.prompt = keep_runtime_paragraph(&t.prompt, p);
         }
         let mut plain = setup.clone();
         let conventions = match prepared.conventions.file_path() {
