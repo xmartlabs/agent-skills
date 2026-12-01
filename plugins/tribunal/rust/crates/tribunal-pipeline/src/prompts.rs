@@ -213,8 +213,11 @@ pub enum LensReference<'a> {
 }
 
 /// `--lens-mode plain`: the system prompt of the one plain lens. It carries no
-/// methodology, so the lens reviews the way a single plain agent does.
-pub const PLAIN_LENS_SYSTEM: &str = "You review pull requests for defects.";
+/// methodology, so the lens reviews the way a single plain agent does. It
+/// replaces the lens agent's own body, so it repeats that body's read-only
+/// rule: without it nothing stops the lens from running a repo's tests, which
+/// in an end-to-end suite can write to a real environment.
+pub const PLAIN_LENS_SYSTEM: &str = "You review pull requests for defects.\n\nUse the shell for reading and nothing else. You are a reviewer, not an editor: do not write, move or delete files, do not change branches or the checkout's state, and do not run the project's build, tests or migrations.";
 
 /// The plain lens's system prompt with the repo's conventions, when it has
 /// any: they are the profile's rules, which the methodology lenses carry in
@@ -329,6 +332,23 @@ mod tests {
         assert!(p.contains("{file, line, quote}"));
         assert!(p.contains("DIFF HERE") && p.contains("Title: x"));
         assert!(!p.contains("METHODOLOGY") && !PLAIN_LENS_SYSTEM.contains("METHODOLOGY"));
+    }
+
+    #[test]
+    fn the_plain_lens_system_keeps_the_read_only_rule_with_or_without_conventions() {
+        for s in [
+            plain_lens_system(None),
+            plain_lens_system(Some("Use the repository's logger.")),
+        ] {
+            assert!(
+                s.contains("do not run the project's build, tests or migrations"),
+                "{s}"
+            );
+            assert!(
+                s.contains("Use the shell for reading and nothing else"),
+                "{s}"
+            );
+        }
     }
 
     #[test]
