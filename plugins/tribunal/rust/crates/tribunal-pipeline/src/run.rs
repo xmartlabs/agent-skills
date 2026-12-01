@@ -275,6 +275,21 @@ pub fn choose_lens_mode(requested: LensMode, lines: f64) -> (LensModeChoice, Opt
     }
 }
 
+/// The size `--lens-mode auto` reads: the plan's churn, or on an incremental
+/// review the whole PR's changed lines, so a large PR re-reviewed over a small
+/// increment keeps the methodology lenses and the thread decisions they read.
+fn auto_mode_lines(incremental: bool, churn: f64, pr_context: &Value) -> f64 {
+    if !incremental {
+        return churn;
+    }
+    let n = |k: &str| {
+        js::get(pr_context, k)
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+    };
+    n("additions") + n("deletions")
+}
+
 /// The plain lens's `<context>` for this PR: the title from the PR context
 /// and the description from the human text the fetch step wrote.
 fn plain_context_for(pr_context: &Value, logs: &mut Vec<String>) -> String {
@@ -470,7 +485,14 @@ pub async fn run_review<A: Agent>(
         .question_model
         .clone()
         .unwrap_or_else(|| DEFAULT_QUESTION_MODEL.to_owned());
-    let (lens_mode, auto_log) = choose_lens_mode(args.lens_mode, rc.plan.churn);
+    let (lens_mode, auto_log) = choose_lens_mode(
+        args.lens_mode,
+        auto_mode_lines(
+            rc.plan.incremental_scope.is_some(),
+            rc.plan.churn,
+            &rc.pr_context,
+        ),
+    );
     logs.extend(auto_log);
     let plain_context = lens_mode
         .plain
@@ -2342,6 +2364,18 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn auto_reads_the_whole_pr_on_an_incremental_review() {
+        let pr = json!({"additions": 900, "deletions": 300});
+        assert_eq!(auto_mode_lines(false, 120.0, &pr), 120.0);
+        assert_eq!(auto_mode_lines(true, 120.0, &pr), 1200.0);
+        assert!(
+            !choose_lens_mode(LensMode::Auto, auto_mode_lines(true, 120.0, &pr))
+                .0
+                .plain
+        );
     }
 
     #[test]
