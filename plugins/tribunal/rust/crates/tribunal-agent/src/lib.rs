@@ -50,6 +50,9 @@ pub struct DispatchRequest {
     pub label: String,
     /// The agent definition's body. `None` keeps the CLI's default prompt.
     pub system_prompt: Option<String>,
+    /// Keep the CLI's default system prompt and append `system_prompt` to it
+    /// instead of replacing it.
+    pub append_system_prompt: bool,
     pub prompt: String,
     /// A full model id. `None` leaves it to the CLI's default.
     pub model: Option<String>,
@@ -79,6 +82,7 @@ impl DispatchRequest {
         Self {
             label: label.into(),
             system_prompt: None,
+            append_system_prompt: false,
             prompt: prompt.into(),
             model: None,
             effort: None,

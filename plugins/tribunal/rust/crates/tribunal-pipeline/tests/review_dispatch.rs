@@ -27,6 +27,7 @@ fn setup(concurrency: usize) -> ReviewerSetup {
         timeout: Duration::from_secs(90),
         concurrency,
         effort: None,
+        append_system_prompt: false,
     }
 }
 
@@ -171,6 +172,21 @@ async fn the_warm_up_asks_what_a_lens_asks_before_its_user_message() {
     assert_eq!(warm.tools, lens.tools);
     assert_eq!(warm.schema, lens.schema);
     assert_eq!(warm.cwd, lens.cwd);
+}
+
+#[tokio::test]
+async fn an_appending_setup_asks_every_lens_and_the_warm_up_to_append() {
+    let fake = FakeAgent::new().otherwise(FakeAnswer::Structured(json!({"findings": []})));
+    let mut setup = setup(4);
+    let _ = dispatch_lenses(&fake, &setup, &lens_tasks(2), true).await;
+    assert!(fake.calls().iter().all(|c| !c.append_system_prompt));
+
+    let fake = FakeAgent::new().otherwise(FakeAnswer::Structured(json!({"findings": []})));
+    setup.append_system_prompt = true;
+    let _ = dispatch_lenses(&fake, &setup, &lens_tasks(2), true).await;
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 3);
+    assert!(calls.iter().all(|c| c.append_system_prompt));
 }
 
 #[tokio::test]

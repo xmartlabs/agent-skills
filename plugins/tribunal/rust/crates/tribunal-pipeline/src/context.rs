@@ -38,6 +38,17 @@ use crate::prompts::{
 };
 use crate::schemas;
 
+/// `--lens-mode`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LensMode {
+    /// The plain lens up to [`crate::prompts::PLAIN_LENS_MAX_LINES`] changed
+    /// lines, the methodology lenses above.
+    #[default]
+    Auto,
+    Plain,
+    Methodology,
+}
+
 /// What the operator asked for, as the workflow's `args` carry it.
 #[derive(Debug, Clone, Default)]
 pub struct RunArgs {
@@ -55,10 +66,10 @@ pub struct RunArgs {
     pub lenses: Option<Value>,
     /// `--light-no-logic`: exclude built-in non-behavioral files from lenses.
     pub light_no_logic: bool,
-    /// `--lens-mode`: true (`plain`, the default) runs one lens per pass with
-    /// a short, plain review prompt; false (`methodology`) runs the focus
-    /// lenses with the review methodology.
-    pub lens_plain: bool,
+    /// `--lens-mode`: `auto` (the default) picks by the PR's size, `plain`
+    /// runs one lens per pass with a short, plain review prompt, and
+    /// `methodology` runs the focus lenses with the review methodology.
+    pub lens_mode: LensMode,
     /// `--partition churn|cohesion` for the A/B override.
     pub partition_mode: Option<String>,
     pub context: Option<String>,

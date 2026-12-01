@@ -64,6 +64,21 @@ pub fn disk_walk_rules() -> Vec<String> {
     v
 }
 
+/// The text appended to the CLI's default system prompt when the request asks
+/// to append rather than replace: its own system prompt, then [`NO_DISK_WALK`]
+/// for a child with `Bash`, as one block.
+fn appended_system_prompt(req: &DispatchRequest) -> Option<String> {
+    if !req.append_system_prompt {
+        return None;
+    }
+    let sp = req.system_prompt.as_deref()?;
+    Some(if req.tools.iter().any(|t| t == "Bash") {
+        format!("{sp}\n\n{NO_DISK_WALK}")
+    } else {
+        sp.to_owned()
+    })
+}
+
 /// A system prompt longer than this goes to the child in a file instead of on
 /// the command line. Windows caps a whole command line at 32,767 characters
 /// and Linux caps one argument at 128 KiB, and a lens prompt that carries the
@@ -230,13 +245,19 @@ impl ClaudeAgent {
             "--verbose".to_owned(),
             "--no-session-persistence".to_owned(),
         ];
-        match (prompt_file, &req.system_prompt) {
-            (Some(path), _) => a.extend([
+        let appended = appended_system_prompt(req);
+        match (prompt_file, &req.system_prompt, &appended) {
+            (Some(path), _, Some(_)) => a.extend([
+                "--append-system-prompt-file".to_owned(),
+                path.to_string_lossy().into_owned(),
+            ]),
+            (Some(path), _, None) => a.extend([
                 "--system-prompt-file".to_owned(),
                 path.to_string_lossy().into_owned(),
             ]),
-            (None, Some(sp)) => a.extend(["--system-prompt".to_owned(), sp.clone()]),
-            (None, None) => {}
+            (None, _, Some(text)) => a.extend(["--append-system-prompt".to_owned(), text.clone()]),
+            (None, Some(sp), None) => a.extend(["--system-prompt".to_owned(), sp.clone()]),
+            (None, None, None) => {}
         }
         if let Some(m) = req.model.as_deref().filter(|m| !m.is_empty()) {
             a.extend(["--model".to_owned(), m.to_owned()]);
@@ -252,7 +273,9 @@ impl ClaudeAgent {
         if req.tools.iter().any(|t| t == "Bash") {
             a.push("--disallowedTools".to_owned());
             a.extend(disk_walk_rules());
-            a.extend(["--append-system-prompt".to_owned(), NO_DISK_WALK.to_owned()]);
+            if appended.is_none() {
+                a.extend(["--append-system-prompt".to_owned(), NO_DISK_WALK.to_owned()]);
+            }
         }
         if let Some(schema) = &req.schema {
             a.extend(["--json-schema".to_owned(), schema.to_string()]);
@@ -315,8 +338,8 @@ impl Agent for ClaudeAgent {
                 req.cwd.display()
             ));
         }
-        let prompt_file = match req
-            .system_prompt
+        let system_text = appended_system_prompt(req).or_else(|| req.system_prompt.clone());
+        let prompt_file = match system_text
             .as_deref()
             .filter(|sp| sp.len() > SYSTEM_PROMPT_ARG_BYTES)
         {
@@ -575,6 +598,48 @@ mod tests {
         assert!(!a
             .iter()
             .any(|x| x == "--system-prompt" || x.contains(&long)));
+    }
+
+    #[test]
+    fn an_appended_system_prompt_keeps_the_default_one_and_carries_the_disk_rule() {
+        let replaces = |a: &[String]| {
+            a.iter()
+                .any(|x| x == "--system-prompt" || x == "--system-prompt-file")
+        };
+        let appends = |a: &[String]| {
+            a.windows(2)
+                .filter(|w| w[0] == "--append-system-prompt")
+                .map(|w| w[1].clone())
+                .collect::<Vec<_>>()
+        };
+        let mut r = req();
+        r.system_prompt = Some("plain text".into());
+        r.append_system_prompt = true;
+        let a = ClaudeAgent::new("claude").args(&r);
+        assert!(!replaces(&a));
+        assert_eq!(appends(&a), [format!("plain text\n\n{NO_DISK_WALK}")]);
+
+        r.tools = vec!["Read".into()];
+        let a = ClaudeAgent::new("claude").args(&r);
+        assert!(!replaces(&a));
+        assert_eq!(appends(&a), ["plain text"]);
+
+        let long = "x".repeat(SYSTEM_PROMPT_ARG_BYTES + 1);
+        r.system_prompt = Some(long.clone());
+        let a = ClaudeAgent::new("claude").args_with_prompt_file(&r, Some(Path::new("/t/sp.md")));
+        assert!(a
+            .windows(2)
+            .any(|w| w[0] == "--append-system-prompt-file" && w[1] == "/t/sp.md"));
+        assert!(!replaces(&a) && appends(&a).is_empty());
+        assert!(!a.iter().any(|x| x.contains(&long)));
+
+        let mut r = req();
+        r.system_prompt = Some("plain text".into());
+        let a = ClaudeAgent::new("claude").args(&r);
+        assert!(a
+            .windows(2)
+            .any(|w| w[0] == "--system-prompt" && w[1] == "plain text"));
+        assert_eq!(appends(&a), [NO_DISK_WALK]);
     }
 
     #[test]

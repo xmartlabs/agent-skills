@@ -204,11 +204,12 @@ pub fn metrics_scope(
         } else {
             Value::Null
         },
-        lens_mode: if args.lens_plain {
-            json!("plain")
-        } else {
-            json!("methodology")
-        },
+        lens_mode: review.lens_mode.map_or(Value::Null, |m| {
+            json!(if m.plain { "plain" } else { "methodology" })
+        }),
+        lens_mode_source: review
+            .lens_mode
+            .map_or(Value::Null, |m| json!(if m.auto { "auto" } else { "flag" })),
         per_group_churn: json!(plan.per_group_churn),
         use_codex_head: panel.use_codex,
         external_probe_answered: verify.probe_answered.map_or(Value::Null, Value::Bool),

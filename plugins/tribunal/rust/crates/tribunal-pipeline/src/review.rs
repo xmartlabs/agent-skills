@@ -303,6 +303,9 @@ pub struct ReviewerSetup {
     /// The operator's effort, which a Workflow subagent inherits from its
     /// session. `None` leaves the CLI's default.
     pub effort: Option<String>,
+    /// Append the agent body to the CLI's default system prompt instead of
+    /// replacing it: the plain lens.
+    pub append_system_prompt: bool,
 }
 
 pub fn lens_task(label: String, prompt: String) -> ReviewerTask {
@@ -345,6 +348,7 @@ fn lens_request(
 ) -> DispatchRequest {
     let mut req = DispatchRequest::new(label, prompt, setup.cwd.clone());
     req.system_prompt = Some(setup.agent.body.clone());
+    req.append_system_prompt = setup.append_system_prompt;
     req.model = Some(setup.model.clone());
     req.effort = setup.effort.clone();
     req.tools = setup.agent.tools.clone();
