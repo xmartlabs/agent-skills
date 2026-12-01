@@ -212,6 +212,33 @@ pub enum LensReference<'a> {
     SharedWithDiff,
 }
 
+/// `--lens-mode plain`: the system prompt of the one plain lens. It carries no
+/// methodology, so the lens reviews the way a single plain agent does.
+pub const PLAIN_LENS_SYSTEM: &str = "You review pull requests for defects.";
+
+/// The plain lens's system prompt with the repo's conventions, when it has
+/// any: they are the profile's rules, which the methodology lenses carry in
+/// the same place.
+#[must_use]
+pub fn plain_lens_system(conventions: Option<&str>) -> String {
+    match conventions {
+        Some(c) if !c.trim().is_empty() => format!(
+            "{PLAIN_LENS_SYSTEM}\n\nThe repository's review conventions follow. A change that breaks one of them is a defect to report.\n\n# CONVENTIONS\n\n{c}\n"
+        ),
+        _ => PLAIN_LENS_SYSTEM.to_owned(),
+    }
+}
+
+/// `--lens-mode plain`: the one lens's request. The same six-line review a
+/// single plain agent was given in the 2026-11-30 baseline, plus the fields
+/// the findings schema requires.
+#[must_use]
+pub fn plain_lens_prompt(pr: &Value, repo: &str, context_block: &str, diff_block: &str) -> String {
+    format!(
+        "Review pull request #{pr} of {repo}. The working directory is the repository at the pull request's head commit.\n\n<context>\n{context_block}\n</context>\n\n<diff>\n{diff_block}\n</diff>\n\nFind the defects this pull request introduces or exposes: behaviour a user or caller can reach that is wrong, crashes, data loss, security holes, broken contracts with callers or with the libraries it uses, missing handling of inputs or states. Read whatever code you need, in the diff and outside it. Do not report style or naming.\n\nReport every defect you find with: title; file; line at the head commit (0 if you do not know it); severity (critical, important or nit); description (the input or state, what happens, and why); evidence (the code that shows it, quoted from the file, or \"No relevant quotes found\"); isBehaviorChanging; touchesHighRiskSurface; confidence from 0 to 1.\n\nFor an important or critical defect, also give verifiedBy: the code its claim depends on, as {{file, line, quote}} entries (a type, signature or config value it assumes, not the changed line). Set mechanicalClaim to \"type-error\", \"undefined-symbol\" or \"signature-mismatch\" only when the claim is that the code does not compile or typecheck; leave it out otherwise."
+    )
+}
+
 /// The line a lens carries instead of the two file lines when the reference
 /// text is part of its system prompt.
 pub const SHARED_REFERENCE_NOTICE: &str = "REFERENCE: the review methodology, and the repo's conventions when it has any, are part of your system prompt. Do not read the methodology or conventions files.";
@@ -281,6 +308,38 @@ pub fn lens_dispatch_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plain_lens_asks_for_the_schema_fields_and_carries_no_methodology() {
+        let p = plain_lens_prompt(&json!(7), "acme/widgets", "Title: x", "DIFF HERE");
+        for field in [
+            "title",
+            "file",
+            "severity",
+            "description",
+            "evidence",
+            "isBehaviorChanging",
+            "touchesHighRiskSurface",
+            "confidence",
+            "verifiedBy",
+            "mechanicalClaim",
+        ] {
+            assert!(p.contains(field), "{field}");
+        }
+        assert!(p.contains("{file, line, quote}"));
+        assert!(p.contains("DIFF HERE") && p.contains("Title: x"));
+        assert!(!p.contains("METHODOLOGY") && !PLAIN_LENS_SYSTEM.contains("METHODOLOGY"));
+    }
+
+    #[test]
+    fn the_plain_lens_system_carries_the_conventions_only_when_there_are_some() {
+        assert_eq!(plain_lens_system(None), PLAIN_LENS_SYSTEM);
+        assert_eq!(plain_lens_system(Some("  \n")), PLAIN_LENS_SYSTEM);
+        let s = plain_lens_system(Some("Use the repository's logger."));
+        assert!(s.starts_with(PLAIN_LENS_SYSTEM));
+        assert!(s.contains("# CONVENTIONS\n\nUse the repository's logger."));
+        assert!(!s.contains("METHODOLOGY"));
+    }
     use tribunal_context::proc::fallback_tmpdir;
     use tribunal_core::profile::conventions_channel::conventions_channel;
 

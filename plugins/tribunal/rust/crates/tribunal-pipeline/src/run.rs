@@ -47,8 +47,8 @@ use crate::panel::{
 };
 use crate::plan::LensSlot;
 use crate::prompts::{
-    lens_dispatch_prompt, lens_system_prompt, DiffDelivery, DiffExposure, LensPromptInput,
-    LensReference, SHARED_REFERENCE_NOTICE,
+    lens_dispatch_prompt, lens_system_prompt, plain_lens_prompt, plain_lens_system, DiffDelivery,
+    DiffExposure, LensPromptInput, LensReference, PLAIN_LENS_SYSTEM, SHARED_REFERENCE_NOTICE,
 };
 use crate::questions::{
     generator_prompt, lenses_with_questions, rank_and_place, rank_prompt, ranking_setup,
@@ -657,6 +657,15 @@ struct LensPass {
 /// The lenses' system prompt and setup for `rc`, after the light files left
 /// the lenses' diff. Returns the setup, whether the methodology is shared,
 /// whether the diff is in the system prompt, and the lenses' diff.
+/// The plain lens's request, with the runtime-claim paragraph carried over
+/// when `--runtime-confirm` put it on the methodology prompt it replaces.
+fn keep_runtime_paragraph(replaced: &str, mut plain: String) -> String {
+    if replaced.ends_with(runtime_case::LENS_PARAGRAPH) {
+        plain.push_str(runtime_case::LENS_PARAGRAPH);
+    }
+    plain
+}
+
 fn lens_setup(
     rt: &Runtime,
     args: &RunArgs,
@@ -733,6 +742,12 @@ async fn lens_pass<A: Agent>(
     logs: &mut Vec<String>,
 ) -> Result<LensPass, String> {
     let started = std::time::Instant::now();
+    // One plain lens per pass: over the whole PR, or over one part of a split
+    // review, so a large PR still gets one reader per module.
+    if args.lens_plain && rc.plan.lens_plan.len() > 1 {
+        rc.plan.lens_plan.truncate(1);
+        rc.plan.lens_plan[0].files = None;
+    }
     let samples = effective_lens_samples(args);
     if samples > 1 {
         let planned = rc.plan.lens_plan.len();
@@ -817,6 +832,46 @@ async fn lens_pass<A: Agent>(
     let lens_schema = tasks
         .first()
         .map_or_else(schemas::findings, |t| t.schema.clone());
+    // The plain lens replaces the methodology lenses' request and system
+    // prompt only; the questions above keep the methodology lenses' setup and
+    // prompts, so the arm differs in the lenses alone.
+    let lens_dispatch_setup = if args.lens_plain {
+        // The methodology prompts above already counted this lens's diff
+        // receipt, so the plain block is built against a scratch counter.
+        let diff_block = lens_delivery.lens_diff_block(&mut exposure.clone())?;
+        for t in tasks.iter_mut().take(lens_count) {
+            t.prompt = keep_runtime_paragraph(
+                &t.prompt,
+                plain_lens_prompt(
+                    &pr_number,
+                    &prepared.repo,
+                    &rc.decisions.context_block,
+                    &diff_block,
+                ),
+            );
+        }
+        let mut plain = setup.clone();
+        let conventions = match prepared.conventions.file_path() {
+            None => None,
+            Some(p) => match std::fs::read_to_string(p) {
+                Ok(text) => Some(text),
+                Err(e) => {
+                    logs.push(format!(
+                        "Lens mode plain: the conventions file {p} could not be read ({e}); the plain lens runs without them."
+                    ));
+                    None
+                }
+            },
+        };
+        plain.agent.body = plain_lens_system(conventions.as_deref());
+        logs.push(format!(
+            "Lens mode plain: one lens per pass with a plain review prompt and no methodology ({}); the scenario questions keep the methodology setup.",
+            if plain.agent.body.len() > PLAIN_LENS_SYSTEM.len() { "with the repo's conventions" } else { "no conventions" }
+        ));
+        plain
+    } else {
+        setup.clone()
+    };
     let question_inputs = args.scenario_questions.map(|samples| QuestionInputs {
         lens_setup: &setup,
         answer_model: input.answer_model,
@@ -835,7 +890,14 @@ async fn lens_pass<A: Agent>(
         warmup,
         lens_seconds,
         questions,
-    } = lenses_with_questions(agent, &setup, &tasks, shared, question_inputs.as_ref()).await;
+    } = lenses_with_questions(
+        agent,
+        &lens_dispatch_setup,
+        &tasks,
+        shared,
+        question_inputs.as_ref(),
+    )
+    .await;
     let bot = if input.with_bot && dispatches.len() > lens_count {
         dispatches.split_off(lens_count).into_iter().next()
     } else {
@@ -2268,5 +2330,21 @@ mod shared_diff_tests {
         assert_eq!(logs.len(), 2);
         assert!(logs[0].contains("could not be read"));
         assert!(logs[1].contains("not a usable diff"));
+    }
+}
+
+#[cfg(test)]
+mod plain_lens_tests {
+    use super::{keep_runtime_paragraph, runtime_case};
+
+    #[test]
+    fn the_plain_lens_keeps_the_runtime_claim_paragraph_only_when_it_was_asked() {
+        let asked = format!("methodology prompt{}", runtime_case::LENS_PARAGRAPH);
+        let kept = keep_runtime_paragraph(&asked, "plain".to_owned());
+        assert_eq!(kept, format!("plain{}", runtime_case::LENS_PARAGRAPH));
+        assert_eq!(
+            keep_runtime_paragraph("methodology prompt", "plain".to_owned()),
+            "plain"
+        );
     }
 }

@@ -79,6 +79,8 @@ pub struct MetricsScope {
     /// `churn` or `cohesion` when the profile has `groupBy` or the run passed
     /// `--partition`; absent (null) otherwise, so a default row is unchanged.
     pub partition_mode: Value,
+    /// `--lens-mode`: `plain` (the default) or `methodology`.
+    pub lens_mode: Value,
     pub per_group_churn: Value,
     pub use_codex_head: bool,
     pub external_probe_answered: Value,
@@ -784,6 +786,9 @@ pub fn metrics_row(s: &MetricsScope) -> Result<Value, String> {
     put("filePartitionMode", s.file_partition_mode.clone());
     if !s.partition_mode.is_null() {
         put("partitionMode", s.partition_mode.clone());
+    }
+    if !s.lens_mode.is_null() {
+        put("lensMode", s.lens_mode.clone());
     }
     put("perGroupChurn", s.per_group_churn.clone());
     put("codexEnabled", json!(s.use_codex_head));
