@@ -79,7 +79,7 @@ pub struct MetricsScope {
     /// `churn` or `cohesion` when the profile has `groupBy` or the run passed
     /// `--partition`; absent (null) otherwise, so a default row is unchanged.
     pub partition_mode: Value,
-    /// `plain` when the run passed `--lens-mode plain`; absent otherwise.
+    /// `--lens-mode`: `plain` (the default) or `methodology`.
     pub lens_mode: Value,
     pub per_group_churn: Value,
     pub use_codex_head: bool,

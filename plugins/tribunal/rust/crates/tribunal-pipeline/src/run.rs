@@ -657,6 +657,15 @@ struct LensPass {
 /// The lenses' system prompt and setup for `rc`, after the light files left
 /// the lenses' diff. Returns the setup, whether the methodology is shared,
 /// whether the diff is in the system prompt, and the lenses' diff.
+/// The plain lens's request, with the runtime-claim paragraph carried over
+/// when `--runtime-confirm` put it on the methodology prompt it replaces.
+fn keep_runtime_paragraph(replaced: &str, mut plain: String) -> String {
+    if replaced.ends_with(runtime_case::LENS_PARAGRAPH) {
+        plain.push_str(runtime_case::LENS_PARAGRAPH);
+    }
+    plain
+}
+
 fn lens_setup(
     rt: &Runtime,
     args: &RunArgs,
@@ -827,20 +836,33 @@ async fn lens_pass<A: Agent>(
     // prompt only; the questions above keep the methodology lenses' setup and
     // prompts, so the arm differs in the lenses alone.
     let lens_dispatch_setup = if args.lens_plain {
-        let diff_block = lens_delivery.lens_diff_block(exposure)?;
+        // The methodology prompts above already counted this lens's diff
+        // receipt, so the plain block is built against a scratch counter.
+        let diff_block = lens_delivery.lens_diff_block(&mut exposure.clone())?;
         for t in tasks.iter_mut().take(lens_count) {
-            t.prompt = plain_lens_prompt(
-                &pr_number,
-                &prepared.repo,
-                &rc.decisions.context_block,
-                &diff_block,
+            t.prompt = keep_runtime_paragraph(
+                &t.prompt,
+                plain_lens_prompt(
+                    &pr_number,
+                    &prepared.repo,
+                    &rc.decisions.context_block,
+                    &diff_block,
+                ),
             );
         }
         let mut plain = setup.clone();
-        let conventions = prepared
-            .conventions
-            .file_path()
-            .and_then(|p| std::fs::read_to_string(p).ok());
+        let conventions = match prepared.conventions.file_path() {
+            None => None,
+            Some(p) => match std::fs::read_to_string(p) {
+                Ok(text) => Some(text),
+                Err(e) => {
+                    logs.push(format!(
+                        "Lens mode plain: the conventions file {p} could not be read ({e}); the plain lens runs without them."
+                    ));
+                    None
+                }
+            },
+        };
         plain.agent.body = plain_lens_system(conventions.as_deref());
         logs.push(format!(
             "Lens mode plain: one lens per pass with a plain review prompt and no methodology ({}); the scenario questions keep the methodology setup.",
@@ -2308,5 +2330,21 @@ mod shared_diff_tests {
         assert_eq!(logs.len(), 2);
         assert!(logs[0].contains("could not be read"));
         assert!(logs[1].contains("not a usable diff"));
+    }
+}
+
+#[cfg(test)]
+mod plain_lens_tests {
+    use super::{keep_runtime_paragraph, runtime_case};
+
+    #[test]
+    fn the_plain_lens_keeps_the_runtime_claim_paragraph_only_when_it_was_asked() {
+        let asked = format!("methodology prompt{}", runtime_case::LENS_PARAGRAPH);
+        let kept = keep_runtime_paragraph(&asked, "plain".to_owned());
+        assert_eq!(kept, format!("plain{}", runtime_case::LENS_PARAGRAPH));
+        assert_eq!(
+            keep_runtime_paragraph("methodology prompt", "plain".to_owned()),
+            "plain"
+        );
     }
 }
