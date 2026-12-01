@@ -654,9 +654,6 @@ struct LensPass {
     setup: ReviewerSetup,
 }
 
-/// The lenses' system prompt and setup for `rc`, after the light files left
-/// the lenses' diff. Returns the setup, whether the methodology is shared,
-/// whether the diff is in the system prompt, and the lenses' diff.
 /// The plain lens's request, with the runtime-claim paragraph carried over
 /// when `--runtime-confirm` put it on the methodology prompt it replaces.
 fn keep_runtime_paragraph(replaced: &str, mut plain: String) -> String {
@@ -666,6 +663,23 @@ fn keep_runtime_paragraph(replaced: &str, mut plain: String) -> String {
     plain
 }
 
+/// `--lens-mode plain` keeps one lens per pass, over the whole pass, and
+/// counts it, so the metrics row's `lensCount` is the lenses dispatched, not
+/// the ones planned (a split review already recounts them over its parts).
+fn one_plain_lens(lens_plan: &mut Vec<LensSlot>, lens_count: &mut f64) {
+    if lens_plan.len() > 1 {
+        lens_plan.truncate(1);
+        lens_plan[0].files = None;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    {
+        *lens_count = lens_plan.len() as f64;
+    }
+}
+
+/// The lenses' system prompt and setup for `rc`, after the light files left
+/// the lenses' diff. Returns the setup, whether the methodology is shared,
+/// whether the diff is in the system prompt, and the lenses' diff.
 fn lens_setup(
     rt: &Runtime,
     args: &RunArgs,
@@ -744,9 +758,8 @@ async fn lens_pass<A: Agent>(
     let started = std::time::Instant::now();
     // One plain lens per pass: over the whole PR, or over one part of a split
     // review, so a large PR still gets one reader per module.
-    if args.lens_plain && rc.plan.lens_plan.len() > 1 {
-        rc.plan.lens_plan.truncate(1);
-        rc.plan.lens_plan[0].files = None;
+    if args.lens_plain {
+        one_plain_lens(&mut rc.plan.lens_plan, &mut rc.plan.lens_count);
     }
     let samples = effective_lens_samples(args);
     if samples > 1 {
@@ -2335,7 +2348,29 @@ mod shared_diff_tests {
 
 #[cfg(test)]
 mod plain_lens_tests {
-    use super::{keep_runtime_paragraph, runtime_case};
+    use super::{keep_runtime_paragraph, one_plain_lens, runtime_case};
+    use crate::plan::LensSlot;
+    use serde_json::json;
+
+    #[test]
+    fn the_plain_lens_plan_counts_the_one_lens_it_keeps() {
+        let slot = |f: &str| LensSlot {
+            focus: json!(f),
+            files: Some(vec![format!("{f}.py")]),
+        };
+        let mut plan = vec![slot("correctness"), slot("security")];
+        let mut count = 2.0;
+        one_plain_lens(&mut plan, &mut count);
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].focus, json!("correctness"));
+        assert_eq!(plan[0].files, None);
+        assert!((count - 1.0).abs() < f64::EPSILON);
+
+        let mut empty: Vec<LensSlot> = Vec::new();
+        let mut zero = 0.0;
+        one_plain_lens(&mut empty, &mut zero);
+        assert!(empty.is_empty() && zero == 0.0);
+    }
 
     #[test]
     fn the_plain_lens_keeps_the_runtime_claim_paragraph_only_when_it_was_asked() {
