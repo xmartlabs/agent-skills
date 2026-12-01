@@ -47,8 +47,8 @@ use crate::panel::{
 };
 use crate::plan::LensSlot;
 use crate::prompts::{
-    lens_dispatch_prompt, lens_system_prompt, plain_lens_prompt, DiffDelivery, DiffExposure,
-    LensPromptInput, LensReference, PLAIN_LENS_SYSTEM, SHARED_REFERENCE_NOTICE,
+    lens_dispatch_prompt, lens_system_prompt, plain_lens_prompt, plain_lens_system, DiffDelivery,
+    DiffExposure, LensPromptInput, LensReference, PLAIN_LENS_SYSTEM, SHARED_REFERENCE_NOTICE,
 };
 use crate::questions::{
     generator_prompt, lenses_with_questions, rank_and_place, rank_prompt, ranking_setup,
@@ -837,8 +837,15 @@ async fn lens_pass<A: Agent>(
             );
         }
         let mut plain = setup.clone();
-        plain.agent.body = PLAIN_LENS_SYSTEM.to_owned();
-        logs.push("Lens mode plain: one lens per pass with a plain review prompt and no methodology; the scenario questions keep the methodology setup.".to_owned());
+        let conventions = prepared
+            .conventions
+            .file_path()
+            .and_then(|p| std::fs::read_to_string(p).ok());
+        plain.agent.body = plain_lens_system(conventions.as_deref());
+        logs.push(format!(
+            "Lens mode plain: one lens per pass with a plain review prompt and no methodology ({}); the scenario questions keep the methodology setup.",
+            if plain.agent.body.len() > PLAIN_LENS_SYSTEM.len() { "with the repo's conventions" } else { "no conventions" }
+        ));
         plain
     } else {
         setup.clone()
