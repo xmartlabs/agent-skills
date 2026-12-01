@@ -410,6 +410,7 @@ pub async fn run_review<A: Agent>(
     } else {
         Vec::new()
     };
+    let whole_rc = whole_pass_wanted(args, part_contexts.len()).then(|| rc.clone());
     let split = if part_contexts.is_empty() {
         None
     } else {
@@ -445,6 +446,38 @@ pub async fn run_review<A: Agent>(
                 logs,
             )
             .await?;
+            before_dispatch += pass.prep_seconds;
+            passes.push(pass);
+        }
+        if let Some(mut whole) = whole_rc {
+            logs.push(
+                "Whole pass: one more plain lens over the whole diff, without scenario questions (--whole-pass).".into(),
+            );
+            let whole_args = RunArgs {
+                scenario_questions: None,
+                lens_samples: None,
+                ..args.clone()
+            };
+            let mut pass = lens_pass(
+                agent,
+                rt,
+                &whole_args,
+                policy,
+                &prepared,
+                &mut whole,
+                &LensPassInput {
+                    lens_agent: &lens_agent,
+                    label_map: &label_map,
+                    with_bot: false,
+                    answer_model: &answer_model,
+                },
+                &mut exposure,
+                logs,
+            )
+            .await?;
+            for l in &mut pass.labels {
+                WHOLE_PASS_LABEL.clone_into(l);
+            }
             before_dispatch += pass.prep_seconds;
             passes.push(pass);
         }
@@ -661,6 +694,15 @@ fn keep_runtime_paragraph(replaced: &str, mut plain: String) -> String {
         plain.push_str(runtime_case::LENS_PARAGRAPH);
     }
     plain
+}
+
+/// The lens label of the `--whole-pass` lens, so its findings can be told
+/// from the parts' in the metrics row.
+pub const WHOLE_PASS_LABEL: &str = "whole-diff";
+
+/// `--whole-pass` adds its lens only to a split review with the plain lens.
+fn whole_pass_wanted(args: &RunArgs, parts: usize) -> bool {
+    args.whole_pass && args.lens_plain && parts > 1
 }
 
 /// The lenses a pass dispatches: `--lens-mode plain` keeps one lens over the
@@ -2361,7 +2403,22 @@ mod shared_diff_tests {
 
 #[cfg(test)]
 mod plain_lens_tests {
-    use super::{dispatched_lens_plan, keep_runtime_paragraph, runtime_case};
+    use super::{dispatched_lens_plan, keep_runtime_paragraph, runtime_case, whole_pass_wanted};
+    use crate::context::RunArgs;
+
+    #[test]
+    fn the_whole_pass_runs_only_on_a_split_plain_review_that_asked_for_it() {
+        let args = |whole_pass, lens_plain| RunArgs {
+            whole_pass,
+            lens_plain,
+            ..RunArgs::default()
+        };
+        assert!(whole_pass_wanted(&args(true, true), 2));
+        assert!(!whole_pass_wanted(&args(true, true), 1));
+        assert!(!whole_pass_wanted(&args(true, true), 0));
+        assert!(!whole_pass_wanted(&args(false, true), 3));
+        assert!(!whole_pass_wanted(&args(true, false), 3));
+    }
     use crate::plan::LensSlot;
     use serde_json::json;
 

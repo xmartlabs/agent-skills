@@ -59,6 +59,10 @@ pub struct RunArgs {
     /// a short, plain review prompt; false (`methodology`) runs the focus
     /// lenses with the review methodology.
     pub lens_plain: bool,
+    /// `--whole-pass`: on a split review with the plain lens, one more plain
+    /// lens over the whole diff, without scenario questions, so a defect that
+    /// spans the parts has a reader that sees all of them.
+    pub whole_pass: bool,
     /// `--partition churn|cohesion` for the A/B override.
     pub partition_mode: Option<String>,
     pub context: Option<String>,
