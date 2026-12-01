@@ -422,7 +422,7 @@ pub async fn run_review<A: Agent>(
             budget += part.plan.lens_budget;
             groups += part.plan.group_count;
             logs.push(format!(
-                "Split part {} of {count}: {} files, {} changed lines, {} lenses.",
+                "Split part {} of {count}: {} files, {} changed lines, {} lenses planned.",
                 i + 1,
                 part.plan.files.len(),
                 part.plan.churn,
@@ -663,18 +663,26 @@ fn keep_runtime_paragraph(replaced: &str, mut plain: String) -> String {
     plain
 }
 
-/// `--lens-mode plain` keeps one lens per pass, over the whole pass, and
-/// counts it, so the metrics row's `lensCount` is the lenses dispatched, not
-/// the ones planned (a split review already recounts them over its parts).
-fn one_plain_lens(lens_plan: &mut Vec<LensSlot>, lens_count: &mut f64) {
-    if lens_plan.len() > 1 {
-        lens_plan.truncate(1);
-        lens_plan[0].files = None;
-    }
-    #[allow(clippy::cast_precision_loss)]
-    {
-        *lens_count = lens_plan.len() as f64;
-    }
+/// The lenses a pass dispatches: `--lens-mode plain` keeps one lens over the
+/// whole pass, then `--lens-samples` repeats each. The pass counts this plan
+/// as its `lensCount`, as a split review already did over its parts.
+fn dispatched_lens_plan(plan: &[LensSlot], plain: bool, samples: u32) -> Vec<LensSlot> {
+    let kept: Vec<LensSlot> = if plain {
+        plan.iter()
+            .take(1)
+            .map(|s| LensSlot {
+                focus: s.focus.clone(),
+                files: if plan.len() > 1 {
+                    None
+                } else {
+                    s.files.clone()
+                },
+            })
+            .collect()
+    } else {
+        plan.to_vec()
+    };
+    sampled_lens_plan(&kept, samples)
 }
 
 /// The lenses' system prompt and setup for `rc`, after the light files left
@@ -758,13 +766,18 @@ async fn lens_pass<A: Agent>(
     let started = std::time::Instant::now();
     // One plain lens per pass: over the whole PR, or over one part of a split
     // review, so a large PR still gets one reader per module.
-    if args.lens_plain {
-        one_plain_lens(&mut rc.plan.lens_plan, &mut rc.plan.lens_count);
-    }
     let samples = effective_lens_samples(args);
+    let planned = if args.lens_plain {
+        1.min(rc.plan.lens_plan.len())
+    } else {
+        rc.plan.lens_plan.len()
+    };
+    rc.plan.lens_plan = dispatched_lens_plan(&rc.plan.lens_plan, args.lens_plain, samples);
+    #[allow(clippy::cast_precision_loss)]
+    {
+        rc.plan.lens_count = rc.plan.lens_plan.len() as f64;
+    }
     if samples > 1 {
-        let planned = rc.plan.lens_plan.len();
-        rc.plan.lens_plan = sampled_lens_plan(&rc.plan.lens_plan, samples);
         logs.push(format!(
             "Lens samples: {samples} independent dispatches of each of the {planned} planned lenses ({} in all); the pre-panel dedup merges the claims they share.",
             rc.plan.lens_plan.len()
@@ -2348,28 +2361,27 @@ mod shared_diff_tests {
 
 #[cfg(test)]
 mod plain_lens_tests {
-    use super::{keep_runtime_paragraph, one_plain_lens, runtime_case};
+    use super::{dispatched_lens_plan, keep_runtime_paragraph, runtime_case};
     use crate::plan::LensSlot;
     use serde_json::json;
 
     #[test]
-    fn the_plain_lens_plan_counts_the_one_lens_it_keeps() {
+    fn the_dispatched_plan_keeps_one_plain_lens_and_repeats_it_per_sample() {
         let slot = |f: &str| LensSlot {
             focus: json!(f),
             files: Some(vec![format!("{f}.py")]),
         };
-        let mut plan = vec![slot("correctness"), slot("security")];
-        let mut count = 2.0;
-        one_plain_lens(&mut plan, &mut count);
-        assert_eq!(plan.len(), 1);
-        assert_eq!(plan[0].focus, json!("correctness"));
-        assert_eq!(plan[0].files, None);
-        assert!((count - 1.0).abs() < f64::EPSILON);
-
-        let mut empty: Vec<LensSlot> = Vec::new();
-        let mut zero = 0.0;
-        one_plain_lens(&mut empty, &mut zero);
-        assert!(empty.is_empty() && zero == 0.0);
+        let plan = vec![slot("correctness"), slot("security")];
+        let plain = dispatched_lens_plan(&plan, true, 1);
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0].focus, json!("correctness"));
+        assert_eq!(plain[0].files, None);
+        assert_eq!(dispatched_lens_plan(&plan, true, 3).len(), 3);
+        assert_eq!(dispatched_lens_plan(&plan, false, 1), plan);
+        assert_eq!(dispatched_lens_plan(&plan, false, 2).len(), 4);
+        let one = vec![slot("correctness")];
+        assert_eq!(dispatched_lens_plan(&one, true, 1), one);
+        assert!(dispatched_lens_plan(&[], true, 2).is_empty());
     }
 
     #[test]
