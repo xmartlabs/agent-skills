@@ -207,7 +207,7 @@ pub fn metrics_scope(
         lens_mode: if args.lens_plain {
             json!("plain")
         } else {
-            Value::Null
+            json!("methodology")
         },
         per_group_churn: json!(plan.per_group_churn),
         use_codex_head: panel.use_codex,

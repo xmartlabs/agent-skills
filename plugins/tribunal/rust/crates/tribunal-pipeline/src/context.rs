@@ -55,8 +55,9 @@ pub struct RunArgs {
     pub lenses: Option<Value>,
     /// `--light-no-logic`: exclude built-in non-behavioral files from lenses.
     pub light_no_logic: bool,
-    /// `--lens-mode plain`: one lens with a short, plain review prompt over
-    /// the whole PR instead of the methodology lenses. An A/B arm.
+    /// `--lens-mode`: true (`plain`, the default) runs one lens per pass with
+    /// a short, plain review prompt; false (`methodology`) runs the focus
+    /// lenses with the review methodology.
     pub lens_plain: bool,
     /// `--partition churn|cohesion` for the A/B override.
     pub partition_mode: Option<String>,

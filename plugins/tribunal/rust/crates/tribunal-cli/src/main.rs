@@ -210,6 +210,7 @@ struct Cli {
 fn parse(argv: &[String]) -> Result<Cli, String> {
     let mut args = RunArgs {
         review_model: DEFAULT_MODEL.to_owned(),
+        lens_plain: true,
         ..RunArgs::default()
     };
     let mut policy = DispatchPolicy::default();
@@ -1681,11 +1682,15 @@ mod tests {
     }
 
     #[test]
-    fn lens_mode_plain_is_opt_in_and_keeps_the_split() {
+    fn lens_mode_plain_is_the_default_and_keeps_the_split() {
         let arg = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
-        let off = parse(&arg(&["--pr", "7"])).unwrap().args;
+        let default = parse(&arg(&["--pr", "7"])).unwrap().args;
+        assert!(default.lens_plain);
+        assert_eq!(default.lenses, None);
+        let off = parse(&arg(&["--pr", "7", "--lens-mode", "methodology"]))
+            .unwrap()
+            .args;
         assert!(!off.lens_plain);
-        assert_eq!(off.lenses, None);
         let on = parse(&arg(&["--pr", "7", "--lens-mode", "plain"]))
             .unwrap()
             .args;
