@@ -73,7 +73,7 @@ use crate::synthesize::{
     PRIOR_VERIFY_CEILING,
 };
 use crate::units::{
-    dispatch_groups, pick_units, read_head_file, PickedUnits, Unit, DEFAULT_MAX_UNITS,
+    dispatch_plan, pick_units, read_head_file, PickedUnits, Unit, DEFAULT_MAX_UNITS,
 };
 use crate::verdict_basis::{verdict_basis, with_verdict_basis};
 use crate::verify::{
@@ -251,6 +251,15 @@ pub struct ReviewOutcome {
 pub struct UnitsOutcome {
     pub picked: PickedUnits,
     pub anchors_at_pin_date: bool,
+    /// `--unit-samples` as the run used it.
+    pub samples: u32,
+}
+
+/// How many samples each test, hook and setup-lines unit gets:
+/// `--unit-samples`, or two.
+#[must_use]
+pub fn effective_unit_samples(args: &RunArgs) -> u32 {
+    args.unit_samples.unwrap_or(2).clamp(1, 3)
 }
 
 /// The `lens` label of a unit's findings.
@@ -276,11 +285,11 @@ fn pick_run_units(rt: &Runtime, args: &RunArgs, rc: &ReviewContext) -> Result<Pi
 }
 
 /// What a units run logs about its units and its checkouts.
-fn units_logs(picked: &PickedUnits, max: usize, checkouts: usize) -> Vec<String> {
+fn units_logs(picked: &PickedUnits, max: usize, checkouts: usize, samples: u32) -> Vec<String> {
     let mut out = vec![format!(
-        "Lens mode units: {} unit(s) picked from the diff, {} dispatched (one checklist dispatch per test, hook and setup lines, the helper files in one and the config files in one), in place of the lenses; the scenario questions, when asked for, keep the methodology setup.",
+        "Lens mode units: {} unit(s) picked from the diff, {} dispatched ({samples} samples of each test, hook and setup lines, the helper files in one and the config files in one), in place of the lenses; the pre-panel dedup merges what the samples share, and the scenario questions, when asked for, keep the methodology setup.",
         picked.units.len() + picked.not_reached.len(),
-        dispatch_groups(&picked.units).len()
+        dispatch_plan(&picked.units, samples).len()
     )];
     if !picked.not_reached.is_empty() {
         let names: Vec<String> = picked
@@ -308,6 +317,7 @@ fn units_logs(picked: &PickedUnits, max: usize, checkouts: usize) -> Vec<String>
 
 /// One task per unit, in the picker's order, each with the plain findings
 /// schema.
+#[allow(clippy::too_many_arguments)]
 fn unit_tasks(
     units: &[Unit],
     pr_number: &Value,
@@ -316,8 +326,9 @@ fn unit_tasks(
     diff_block: &str,
     anchor_note: &str,
     rules: &[(String, Vec<String>)],
+    samples: u32,
 ) -> Vec<ReviewerTask> {
-    dispatch_groups(units)
+    dispatch_plan(units, samples)
         .iter()
         .enumerate()
         .map(|(i, g)| {
@@ -377,17 +388,18 @@ fn unit_dispatch(
         diff_block,
         &units.anchor_note,
         &units.rules,
+        units.samples,
     );
     tasks.extend(bot);
     UnitDispatch {
         tasks,
-        labels: vec![UNIT_LENS.to_owned(); dispatch_groups(picked).len()],
-        slots: unit_slots(picked),
+        labels: vec![UNIT_LENS.to_owned(); dispatch_plan(picked, units.samples).len()],
+        slots: unit_slots(picked, units.samples),
     }
 }
 
-fn unit_slots(units: &[Unit]) -> Vec<LensSlot> {
-    dispatch_groups(units)
+fn unit_slots(units: &[Unit], samples: u32) -> Vec<LensSlot> {
+    dispatch_plan(units, samples)
         .iter()
         .map(|g| LensSlot {
             focus: json!(UNIT_LENS),
@@ -401,8 +413,8 @@ fn unit_slots(units: &[Unit]) -> Vec<LensSlot> {
 }
 
 /// Marks each finding of a unit's answer with the unit it came from.
-fn mark_unit_findings(answers: &mut [Option<Value>], units: &[Unit]) {
-    for (answer, group) in answers.iter_mut().zip(dispatch_groups(units)) {
+fn mark_unit_findings(answers: &mut [Option<Value>], units: &[Unit], samples: u32) {
+    for (answer, group) in answers.iter_mut().zip(dispatch_plan(units, samples)) {
         let Some(Value::Array(findings)) = answer.as_mut().and_then(|a| a.get_mut("findings"))
         else {
             continue;
@@ -435,12 +447,12 @@ fn mark_unit_findings(answers: &mut [Option<Value>], units: &[Unit]) {
 
 /// The units past `--max-units`, recorded as budget gaps the way a lens
 /// records a surface it ran out of room for.
-fn unit_gaps(picked: &PickedUnits) -> Vec<Gap> {
+fn unit_gaps(picked: &PickedUnits, samples: u32) -> Vec<Gap> {
     picked
         .not_reached
         .iter()
         .map(|u| Gap {
-            lens: dispatch_groups(&picked.units).len(),
+            lens: dispatch_plan(&picked.units, samples).len(),
             surface: format!("unit not reached: {}", u.name),
             file: Some(u.file.clone()),
             kind: GapKind::Budget,
@@ -839,6 +851,7 @@ pub async fn run_review<A: Agent>(
             &picked,
             args.max_units.unwrap_or(DEFAULT_MAX_UNITS),
             prepared.anchor_checkouts,
+            effective_unit_samples(args),
         ));
         let (kept, choice, log) = units_fallback(picked, lens_mode);
         lens_mode = choice;
@@ -865,6 +878,7 @@ pub async fn run_review<A: Agent>(
                         prepared.anchor_checkouts,
                     ),
                     rules,
+                    samples: effective_unit_samples(args),
                 }
             });
     let mut exposure = DiffExposure::default();
@@ -997,7 +1011,11 @@ pub async fn run_review<A: Agent>(
         rc.plan.lens_plan.iter().map(|s| s.files.clone()).collect();
     let mut answers: Vec<Option<Value>> = dispatches.iter().map(answer_of).collect();
     if let Some(picked) = &picked_units {
-        mark_unit_findings(&mut answers[..lens_count], &picked.units);
+        mark_unit_findings(
+            &mut answers[..lens_count],
+            &picked.units,
+            effective_unit_samples(args),
+        );
     }
     let bot_vetting = if has_bot_comments {
         answers.get(lens_count).cloned().flatten()
@@ -1016,7 +1034,7 @@ pub async fn run_review<A: Agent>(
     )?;
     logs.extend(candidates.logs.iter().cloned());
     if let Some(picked) = &picked_units {
-        for gap in unit_gaps(picked) {
+        for gap in unit_gaps(picked, effective_unit_samples(args)) {
             candidates.lens_not_reached.push(gap.surface.clone());
             candidates.lens_gaps.push(gap);
         }
@@ -1068,6 +1086,7 @@ pub async fn run_review<A: Agent>(
         units: picked_units.map(|picked| UnitsOutcome {
             picked,
             anchors_at_pin_date: prepared_at_pin_date,
+            samples: effective_unit_samples(args),
         }),
     })))
 }
@@ -1154,6 +1173,8 @@ struct UnitsInput<'a> {
     /// The scoped convention rules and their globs, for each unit to be
     /// pointed to the ones its files match.
     rules: Vec<(String, Vec<String>)>,
+    /// `--unit-samples` as this run uses it.
+    samples: u32,
 }
 
 /// One pass of the lenses and the question stage over `rc`.
@@ -3315,6 +3336,7 @@ mod units_tests {
             "DIFF BLOCK",
             &note,
             &[],
+            1,
         );
         let setup = units_setup(&lens_setup());
         let fake = FakeAgent::new().otherwise(FakeAnswer::Structured(json!({"findings": []})));
@@ -3359,6 +3381,7 @@ mod units_tests {
             "D",
             &unit_anchor_note("", 0),
             &[],
+            1,
         );
         assert!(
             tasks
@@ -3370,14 +3393,14 @@ mod units_tests {
             units: units(),
             ..PickedUnits::default()
         };
-        let without = units_logs(&picked, 25, 0);
+        let without = units_logs(&picked, 25, 0, 1);
         assert!(
             without
                 .iter()
                 .any(|l| l.contains("the units ran without the application")),
             "{without:?}"
         );
-        let with = units_logs(&picked, 25, 2);
+        let with = units_logs(&picked, 25, 2, 1);
         assert!(
             !with.iter().any(|l| l.contains("without the application")),
             "{with:?}"
@@ -3396,7 +3419,7 @@ mod units_tests {
             not_reached: all[1..].to_vec(),
             uncovered_files: vec!["tests/built.spec.ts".into()],
         };
-        let logs = units_logs(&picked, 1, 1);
+        let logs = units_logs(&picked, 1, 1, 1);
         assert!(
             logs[0].contains("2 unit(s) picked from the diff, 1 dispatched"),
             "{logs:?}"
@@ -3410,7 +3433,7 @@ mod units_tests {
                 .any(|l| l.contains("changed files no unit covers: tests/built.spec.ts")),
             "{logs:?}"
         );
-        let gaps = unit_gaps(&picked);
+        let gaps = unit_gaps(&picked, 1);
         assert_eq!(gaps.len(), 1);
         assert_eq!(gaps[0].kind, GapKind::Budget);
         assert_eq!(gaps[0].file.as_deref(), Some("src/helpers/widgets.ts"));
@@ -3423,7 +3446,7 @@ mod units_tests {
     async fn unit_findings_reach_the_dedup_input_labelled_unit_and_without_questions_only_they_run()
     {
         let us = units();
-        let tasks = unit_tasks(&us, &json!(7), "acme/web-app", "", "D", "", &[]);
+        let tasks = unit_tasks(&us, &json!(7), "acme/web-app", "", "D", "", &[], 1);
         let fake = FakeAgent::new()
             .answer(
                 "unit:1",
@@ -3446,7 +3469,7 @@ mod units_tests {
             fake.calls()
         );
         let mut answers: Vec<_> = out.dispatches.iter().map(answer_of).collect();
-        mark_unit_findings(&mut answers, &us);
+        mark_unit_findings(&mut answers, &us, 1);
         let labels = vec![UNIT_LENS.to_owned(); us.len()];
         let files = vec![
             "src/widgets.spec.ts".to_owned(),
@@ -3473,6 +3496,7 @@ mod units_tests {
             context: "Title: t",
             anchor_note: String::new(),
             rules: Vec::new(),
+            samples: 1,
         };
         let bot = crate::review::bot_task("BOT".into());
         let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", Some(bot));
@@ -3523,7 +3547,7 @@ mod units_tests {
 
     #[tokio::test]
     async fn units_are_dispatched_after_a_warm_up_made_with_the_units_setup() {
-        let tasks = unit_tasks(&units(), &json!(7), "acme/web-app", "", "D", "", &[]);
+        let tasks = unit_tasks(&units(), &json!(7), "acme/web-app", "", "D", "", &[], 1);
         let setup = units_setup(&lens_setup());
         let agent = Ordered {
             events: std::sync::Mutex::new(Vec::new()),
@@ -3579,6 +3603,7 @@ mod units_tests {
             context: "Title: t",
             anchor_note: String::new(),
             rules: Vec::new(),
+            samples: 1,
         };
         let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", None);
         assert_eq!(
@@ -3605,7 +3630,7 @@ mod units_tests {
                 {"file": "elsewhere.ts", "title": "other"},
             ]})),
         ];
-        mark_unit_findings(&mut answers, &us);
+        mark_unit_findings(&mut answers, &us, 1);
         let unit_of = |a: usize, f: usize| {
             answers[a].as_ref().unwrap()["findings"][f]["unit"]["file"].clone()
         };
@@ -3616,7 +3641,7 @@ mod units_tests {
             json!(".env.sample"),
             "a file outside the group: the group's first unit"
         );
-        let logs = units_logs(&picked, 25, 1);
+        let logs = units_logs(&picked, 25, 1, 1);
         assert!(
             logs[0].contains("4 unit(s) picked from the diff, 3 dispatched"),
             "{logs:?}"
@@ -3650,6 +3675,7 @@ mod units_tests {
             context: "Title: t",
             anchor_note: unit_anchor_note(NOTE, 1),
             rules: vec![(".claude/rules/tests.md".into(), vec!["src/**".into()])],
+            samples: 1,
         };
         let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", None);
         assert!(d.tasks[0].prompt.contains(".claude/rules/tests.md"));
@@ -3730,6 +3756,7 @@ mod units_tests {
             context: "Title: t",
             anchor_note: String::new(),
             rules,
+            samples: 1,
         };
         let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", None);
         assert_eq!(d.tasks.len(), 3);
@@ -3788,6 +3815,7 @@ mod units_tests {
                 ".claude/rules/forms.md".into(),
                 vec!["src/helpers/forms.ts".into()],
             )],
+            samples: 1,
         };
         let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", None);
         assert_eq!(d.tasks.len(), 2, "the test, then both helpers together");
@@ -3808,19 +3836,88 @@ mod units_tests {
                 {"file": "src/helpers/widgets.ts", "line": 3, "title": "b: filter too wide"},
             ]})),
         ];
-        mark_unit_findings(&mut answers, &us);
+        mark_unit_findings(&mut answers, &us, 1);
         let file_of =
             |f: usize| answers[1].as_ref().unwrap()["findings"][f]["unit"]["file"].clone();
         assert_eq!(file_of(0), json!("src/helpers/forms.ts"));
         assert_eq!(file_of(1), json!("src/helpers/widgets.ts"));
+    }
+
+    #[test]
+    fn two_samples_repeat_each_test_unit_with_the_same_prompt_and_the_groups_once() {
+        let mut us = units();
+        us.push(Unit {
+            file: "src/helpers/forms.ts".into(),
+            name: "changed helpers in src/helpers/forms.ts".into(),
+            kind: UnitKind::Helper,
+            start_line: 1,
+            end_line: 9,
+            reason: "r".into(),
+            body_changed: true,
+            helpers_called: Vec::new(),
+            symbols: Vec::new(),
+        });
+        let picked = PickedUnits {
+            units: us.clone(),
+            ..PickedUnits::default()
+        };
+        let input = UnitsInput {
+            picked: &picked,
+            context: "Title: t",
+            anchor_note: String::new(),
+            rules: Vec::new(),
+            samples: 2,
+        };
+        let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", None);
+        assert_eq!(
+            d.tasks.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(),
+            ["unit:1", "unit:2", "unit:3"],
+            "the test, the helper group, the test's second sample"
+        );
+        assert_eq!(d.tasks[0].prompt, d.tasks[2].prompt);
+        assert_eq!(d.labels.len(), 3);
+        assert_eq!(d.slots.len(), 3);
+        let same = json!({"file": "src/widgets.spec.ts", "line": 10, "title": "b: passes early", "severity": "important", "description": "b."});
+        let mut answers = vec![
+            Some(json!({"findings": [same.clone()]})),
+            Some(json!({"findings": []})),
+            Some(json!({"findings": [same]})),
+        ];
+        mark_unit_findings(&mut answers, &us, 2);
+        assert_eq!(
+            answers[2].as_ref().unwrap()["findings"][0]["unit"]["file"],
+            json!("src/widgets.spec.ts")
+        );
+        let labels = vec![UNIT_LENS.to_owned(); 3];
+        let c = collect_candidates(
+            &answers,
+            &labels,
+            false,
+            None,
+            &["src/widgets.spec.ts".to_owned()],
+            None,
+            &json!({}),
+        )
+        .unwrap();
+        assert_eq!(
+            c.all_candidates.len(),
+            2,
+            "each sample's finding is its own candidate for the dedup"
+        );
+        let logs = units_logs(&picked, 25, 1, 2);
+        assert!(
+            logs[0].contains("3 unit(s) picked from the diff, 3 dispatched"),
+            "{logs:?}"
+        );
+        assert!(logs[0].contains("2 samples"), "{logs:?}");
     }
 }
 
 #[cfg(test)]
 mod units_gate_tests {
     use super::{
-        completeness_critic, units_coverage_banner, units_fallback, units_gate,
-        units_samples_check, LensModeChoice, UnitsOutcome, UNITS_CRITIC_SKIPPED,
+        completeness_critic, effective_unit_samples, units_coverage_banner, units_fallback,
+        units_gate, units_samples_check, LensModeChoice, UnitsOutcome, UNITS_CRITIC_SKIPPED,
     };
     use crate::context::LensMode;
     use crate::units::{PickedUnits, Unit, UnitKind};
@@ -3849,6 +3946,7 @@ mod units_gate_tests {
                 uncovered_files: uncovered.iter().map(|f| (*f).to_owned()).collect(),
             },
             anchors_at_pin_date: false,
+            samples: 1,
         }
     }
 
@@ -3913,6 +4011,17 @@ mod units_gate_tests {
         assert!(!on);
         assert!(log.unwrap().contains("completeness critic is skipped"));
         assert!(UNITS_CRITIC_SKIPPED.starts_with("(not run"));
+    }
+
+    #[test]
+    fn units_take_two_samples_unless_told_otherwise() {
+        let args = |n| crate::context::RunArgs {
+            unit_samples: n,
+            ..crate::context::RunArgs::default()
+        };
+        assert_eq!(effective_unit_samples(&args(None)), 2);
+        assert_eq!(effective_unit_samples(&args(Some(1))), 1);
+        assert_eq!(effective_unit_samples(&args(Some(3))), 3);
     }
 
     #[test]

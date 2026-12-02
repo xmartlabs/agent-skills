@@ -76,6 +76,9 @@ pub struct RunArgs {
     /// `--max-units`: the most units `--lens-mode units` dispatches. `None` is
     /// [`crate::units::DEFAULT_MAX_UNITS`].
     pub max_units: Option<usize>,
+    /// `--unit-samples`: how many independent dispatches each test, hook and
+    /// setup-lines unit gets. `None` is two.
+    pub unit_samples: Option<u32>,
     /// `--partition churn|cohesion` for the A/B override.
     pub partition_mode: Option<String>,
     pub context: Option<String>,

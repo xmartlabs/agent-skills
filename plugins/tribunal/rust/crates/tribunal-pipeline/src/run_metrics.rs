@@ -134,7 +134,8 @@ pub fn units_fields(units: Option<&crate::run::UnitsOutcome>) -> Value {
     units.map_or(Value::Null, |u| {
         json!({
             "unitCount": u.picked.units.len() + u.picked.not_reached.len(),
-            "unitsDispatched": crate::units::dispatch_groups(&u.picked.units).len(),
+            "unitsDispatched": crate::units::dispatch_plan(&u.picked.units, u.samples).len(),
+            "unitSamples": u.samples,
             "unitsNotReached": u.picked.not_reached.len(),
             "uncoveredFiles": u.picked.uncovered_files,
             "anchorsAtPinDate": u.anchors_at_pin_date,
@@ -1095,6 +1096,7 @@ mod tests {
                 uncovered_files: vec!["d.spec.ts".into()],
             },
             anchors_at_pin_date: true,
+            samples: 1,
         };
         let mut grouped = outcome.clone();
         grouped.picked.units = vec![
@@ -1109,12 +1111,17 @@ mod tests {
             },
         ];
         assert_eq!(units_fields(Some(&grouped))["unitsDispatched"], json!(2));
+        let mut sampled = grouped.clone();
+        sampled.samples = 2;
+        assert_eq!(units_fields(Some(&sampled))["unitsDispatched"], json!(3));
+        assert_eq!(units_fields(Some(&sampled))["unitSamples"], json!(2));
         assert_eq!(units_fields(Some(&grouped))["unitCount"], json!(4));
         assert_eq!(
             units_fields(Some(&outcome)),
             json!({
                 "unitCount": 3,
                 "unitsDispatched": 2,
+                "unitSamples": 1,
                 "unitsNotReached": 1,
                 "uncoveredFiles": ["d.spec.ts"],
                 "anchorsAtPinDate": true,

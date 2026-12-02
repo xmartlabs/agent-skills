@@ -767,6 +767,24 @@ pub fn dispatch_groups(units: &[Unit]) -> Vec<Vec<usize>> {
     groups
 }
 
+/// [`dispatch_groups`] with each test, hook and setup-lines unit dispatched
+/// `samples` times: a first round of every group, then a round per further
+/// sample of the single units only. The helper and config groups go once.
+#[must_use]
+pub fn dispatch_plan(units: &[Unit], samples: u32) -> Vec<Vec<usize>> {
+    let groups = dispatch_groups(units);
+    let again: Vec<Vec<usize>> = groups
+        .iter()
+        .filter(|g| !matches!(units[g[0]].kind, UnitKind::Helper | UnitKind::Config))
+        .cloned()
+        .collect();
+    let mut plan = groups;
+    for _ in 1..samples.max(1) {
+        plan.extend(again.iter().cloned());
+    }
+    plan
+}
+
 /// `file`, a path from the diff, read in the head checkout `head`. `None` for
 /// an absolute path, a `..` or `.` part, a symlink anywhere along the path,
 /// or a file that resolves outside the checkout: the pull request chose those
@@ -1496,6 +1514,12 @@ export async function seedWidget(request) {
             [vec![0, 3], vec![1], vec![2], vec![4]],
             "every helper in one dispatch, at the first helper's place"
         );
+        assert_eq!(
+            dispatch_plan(&helpers, 2),
+            [vec![0, 3], vec![1], vec![2], vec![4], vec![1], vec![4]],
+            "a second round of the test and the hook; the groups once"
+        );
+        assert_eq!(dispatch_plan(&helpers, 1), dispatch_groups(&helpers));
         assert_eq!(dispatch_groups(&units[..1]), [vec![0]]);
         assert!(dispatch_groups(&[]).is_empty());
     }

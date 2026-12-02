@@ -3,7 +3,7 @@
 //! both; it posts nothing.
 //!
 //!   tribunal review --pr <n> [--repo <owner/name>] [--head-sha <sha>]
-//!     [--thread-before <iso>] [--full] [--no-split] [--since <sha>] [--lenses <n>] [--light-no-logic] [--lens-mode auto|plain|methodology|units] [--max-units <n>] [--partition churn|cohesion] [--lens-samples <n>]
+//!     [--thread-before <iso>] [--full] [--no-split] [--since <sha>] [--lenses <n>] [--light-no-logic] [--lens-mode auto|plain|methodology|units] [--max-units <n>] [--unit-samples <n>] [--partition churn|cohesion] [--lens-samples <n>]
 //!     [--scenario-questions <n>|--no-scenario-questions] [--question-model <id>] [--refuters|--no-refuters]
 //!     [--block-min-worth <n>|--no-block-min-worth] [--block-pre-existing]
 //!     [--context <text>] [--bot-comments] [--runtime-confirm] [--model <id>] [--preflight]
@@ -53,7 +53,7 @@ fn usage() -> ExitCode {
     eprintln!("usage: tribunal override --ts <row ts> --title <finding title prefix> (--direction reinstated|rejected|withdrawn | --severity nit|important) --reason <how it was checked> [--by <login>] [--verified-at <sha>] [--dry-run]");
     eprintln!("usage: tribunal selfcheck [--apply] [--no-battery] [--model <id>] [--effort <level>] [--out <file>]");
     eprintln!("usage: tribunal post --from <run.json> [--verdict approve|request-changes|comment] [--delta|--edit-existing] [--over-own-review] [--over-standing-review] [--model <id>] [--effort <level>]");
-    eprintln!("usage: tribunal review --pr <n> [--repo <owner/name>] [--profile <path> [--rules <path>]] [--head-sha <sha>] [--thread-before <iso>] [--full] [--no-split] [--since <sha>] [--lenses <n>] [--light-no-logic] [--lens-mode auto|plain|methodology|units] [--max-units <n>] [--partition churn|cohesion] [--lens-samples <n>] [--scenario-questions <n>|--no-scenario-questions] [--question-model <id>] [--refuters|--no-refuters] [--block-min-worth <n>|--no-block-min-worth] [--block-pre-existing] [--context <text>] [--bot-comments] [--runtime-confirm] [--model <id>] [--preflight] [--max-panels <n>] [--prior-verify <n>] [--max-agents <n>] [--concurrency <n>] [--effort <level>] [--codex|--no-codex] [--gemini|--no-gemini] [--batch-panels|--no-batch-panels] [--max-output-tokens <n>] [--post|--no-post] [--out <file>]");
+    eprintln!("usage: tribunal review --pr <n> [--repo <owner/name>] [--profile <path> [--rules <path>]] [--head-sha <sha>] [--thread-before <iso>] [--full] [--no-split] [--since <sha>] [--lenses <n>] [--light-no-logic] [--lens-mode auto|plain|methodology|units] [--max-units <n>] [--unit-samples <n>] [--partition churn|cohesion] [--lens-samples <n>] [--scenario-questions <n>|--no-scenario-questions] [--question-model <id>] [--refuters|--no-refuters] [--block-min-worth <n>|--no-block-min-worth] [--block-pre-existing] [--context <text>] [--bot-comments] [--runtime-confirm] [--model <id>] [--preflight] [--max-panels <n>] [--prior-verify <n>] [--max-agents <n>] [--concurrency <n>] [--effort <level>] [--codex|--no-codex] [--gemini|--no-gemini] [--batch-panels|--no-batch-panels] [--max-output-tokens <n>] [--post|--no-post] [--out <file>]");
     eprintln!("usage: tribunal panel --pr <n> --repo <owner/name> --head-sha <sha> --findings <file.json> [--thread-before <iso>] [--codex|--no-codex] [--gemini|--no-gemini] [--batch-panels|--no-batch-panels] [--model <id>] [--effort <level>] [--out <file>]");
     ExitCode::from(2)
 }
@@ -251,6 +251,15 @@ fn parse(argv: &[String]) -> Result<Cli, String> {
                     ))
                 }
             },
+            "--unit-samples" => {
+                let n: u32 = value(&mut it, a)?
+                    .parse()
+                    .map_err(|_| "--unit-samples takes a whole number from 1 to 3")?;
+                if !(1..=3).contains(&n) {
+                    return Err("--unit-samples takes a whole number from 1 to 3".into());
+                }
+                args.unit_samples = Some(n);
+            }
             "--max-units" => {
                 let n: usize = value(&mut it, a)?
                     .parse()
@@ -1742,6 +1751,22 @@ mod tests {
                 .unwrap()
                 .args;
             assert_eq!(a.scenario_questions, Some(1), "{mode}");
+        }
+    }
+
+    #[test]
+    fn unit_samples_take_one_to_three() {
+        let arg = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        assert_eq!(parse(&arg(&["--pr", "7"])).unwrap().args.unit_samples, None);
+        let a = parse(&arg(&["--pr", "7", "--unit-samples", "3"]))
+            .unwrap()
+            .args;
+        assert_eq!(a.unit_samples, Some(3));
+        for bad in ["0", "4", "two"] {
+            assert!(
+                parse(&arg(&["--pr", "7", "--unit-samples", bad])).is_err(),
+                "{bad}"
+            );
         }
     }
 

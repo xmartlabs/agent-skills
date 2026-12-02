@@ -18,10 +18,11 @@ fn the_row_records_the_lens_mode_and_its_source() {
     assert!(row.get("lensMode").is_none() && row.get("lensModeSource").is_none());
 }
 
-const UNIT_FIELDS: [&str; 5] = [
+const UNIT_FIELDS: [&str; 6] = [
     "unitCount",
     "unitsDispatched",
     "unitsNotReached",
+    "unitSamples",
     "uncoveredFiles",
     "anchorsAtPinDate",
 ];
@@ -35,6 +36,7 @@ fn a_units_row_records_its_units_and_the_anchor_date() {
             "unitCount": 27,
             "unitsDispatched": 25,
             "unitsNotReached": 2,
+            "unitSamples": 2,
             "uncoveredFiles": ["tests/built.spec.ts"],
             "anchorsAtPinDate": true,
         }),
@@ -45,6 +47,7 @@ fn a_units_row_records_its_units_and_the_anchor_date() {
     assert_eq!(row["unitCount"], json!(27));
     assert_eq!(row["unitsDispatched"], json!(25));
     assert_eq!(row["unitsNotReached"], json!(2));
+    assert_eq!(row["unitSamples"], json!(2));
     assert_eq!(row["uncoveredFiles"], json!(["tests/built.spec.ts"]));
     assert_eq!(row["anchorsAtPinDate"], json!(true));
 }
