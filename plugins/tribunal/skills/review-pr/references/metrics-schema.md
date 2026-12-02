@@ -1314,6 +1314,7 @@ these fields changes what is reviewed or the verdict.
 | `scenarioQuestions.questions[].filesRead` | The PR files the dispatch that answered the question named in a tool call, by the same rule as `lensCost[].filesOpened`. Absent when the question was not asked or its dispatch left no transcript. |
 | `repoPrivate` | Whether the reviewed repository is private, from `gh api repos/<repo>`: `true`, `false`, or `null` when that could not be read. Anything but `true` counts as public: the engine then reads no other repository it cannot confirm is public (`docs/project-profile.md`). |
 | `foreignReposDropped` | The other repositories in the profile's `conventionSources` and `crossRepoAnchors` that a public run did not read, because they are private or their visibility is unknown. `[]` otherwise. |
+| `anchorsAtPinDate` | Field added 2026-12-02, Rust engine only. `true` when the run was pinned with `--head-sha` and every `crossRepoAnchors` checkout was taken at the last commit of its ref before the pinned commit's date; `false` on an unpinned run, without the conventions token or checkouts, or when an anchor fell back to its ref's tip. |
 
 ## Fields added 2026-11-29 (repo files read outside the PR) (Rust rows only)
 

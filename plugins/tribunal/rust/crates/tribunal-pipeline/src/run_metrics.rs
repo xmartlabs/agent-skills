@@ -848,6 +848,7 @@ pub fn persist_phase(
     metrics["noRefuters"] = json!(args.no_refuters);
     metrics["repoPrivate"] = json!(review.prepared.repo_private);
     metrics["foreignReposDropped"] = json!(review.prepared.foreign_repos_dropped);
+    metrics["anchorsAtPinDate"] = json!(review.prepared.anchors_at_pin_date);
     for (k, v) in effort_metrics(policy, args, std::env::var("TRIBUNAL_ACTION_REF").ok()) {
         metrics[k] = v;
     }
