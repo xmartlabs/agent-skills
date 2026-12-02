@@ -387,7 +387,7 @@ pub const UNIT_CHECKLIST: &str = "Answer this checklist for the unit from the co
 a. What behaviour the test's title (or the helper's doc) says it proves.\n\
 b. Which wait and which assertion prove it, and whether they would still pass if that behaviour were broken: something that exists before the behaviour, an assertion that cannot fail, a filter that accepts other records, a poll satisfied by an earlier attempt's state.\n\
 c. What it writes to a shared environment, what guards which environment it runs in, and what a failing or retried run leaves behind.\n\
-d. Which values reach traces, logs, annotations or reports that CI uploads.\n\
+d. Which values reach traces, logs, annotations or reports that CI uploads. Follow every login, fill or request helper the unit or its hooks call down to what it types or sends (passwords, tokens, keys): when the Playwright config keeps traces in CI, a secret typed inside the traced test context is recorded in the trace.\n\
 e. What a retry or re-run reuses from an earlier attempt, and whether that can make it pass or fail wrongly.\n\n\
 Report only defects: places where an answer shows the unit can pass while the behaviour is broken, can fail for the wrong reason, harms a shared environment or leaks a secret. Do not report what is fine.\n\
 For every defect, first give verifiedBy: the code its claim depends on, as {file, line, quote} entries, each quote copied word for word from the head commit and at least 10 characters long. An important or critical defect with no verifiedBy entry cannot block the merge; a nit may leave the list empty. Then give isBehaviorChanging: true if, when real, it changes what the test proves or what it leaves in a shared environment, false for style, docs or logging only.\n\
@@ -749,6 +749,7 @@ mod tests {
             "a poll satisfied by an earlier attempt's state",
             "c. What it writes to a shared environment, what guards which environment it runs in, and what a failing or retried run leaves behind.",
             "d. Which values reach traces, logs, annotations or reports that CI uploads.",
+            "Follow every login, fill or request helper the unit or its hooks call down to what it types or sends",
             "e. What a retry or re-run reuses from an earlier attempt, and whether that can make it pass or fail wrongly.",
             "Report only defects",
             "the check letter",

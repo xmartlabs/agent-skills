@@ -52,6 +52,16 @@ Return only clusters of size 2 or more. An index not mentioned in any cluster is
     )
 }
 
+/// Two findings from samples of the same unit answered one prompt over the
+/// same code, so the proximity veto, which keeps apart the same class of bug
+/// found by different lenses in different functions, does not apply to them.
+fn same_unit(a: &Value, b: &Value) -> bool {
+    match (js::get(a, "unit"), js::get(b, "unit")) {
+        (Some(ua @ Value::Object(_)), Some(ub)) => ua == ub,
+        _ => false,
+    }
+}
+
 fn severity_rank(f: &Value) -> f64 {
     match js::get(f, "severity").and_then(Value::as_str) {
         Some("critical") => 3.0,
@@ -239,7 +249,9 @@ pub fn apply_dedup(
             let kept: Vec<usize> = group
                 .iter()
                 .enumerate()
-                .filter(|&(pos, &i)| pos == 0 || mergeable_within(anchor, &all[i]))
+                .filter(|&(pos, &i)| {
+                    pos == 0 || same_unit(anchor, &all[i]) || mergeable_within(anchor, &all[i])
+                })
                 .map(|(_, &i)| i)
                 .collect();
             proximity += group.len() - kept.len();

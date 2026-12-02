@@ -24,6 +24,7 @@ use tribunal_core::lens::coverage_gaps::{
 };
 use tribunal_core::lens::diff_usable::diff_is_usable;
 use tribunal_core::lens::js_ext::{to_js_string, utf16_prefix_lossy};
+use tribunal_core::lens::out_of_diff::file_in_diff;
 use tribunal_core::profile::group_by;
 use tribunal_core::profile::high_risk_surface::with_risk_path_surface;
 use tribunal_core::profile::lens_foci::foci_label_for;
@@ -376,8 +377,17 @@ fn unit_slots(units: &[Unit], samples: u32) -> Vec<LensSlot> {
         .collect()
 }
 
-/// Marks each finding of a unit's answer with the unit it came from.
-fn mark_unit_findings(answers: &mut [Option<Value>], units: &[Unit], samples: u32) {
+/// Marks each finding of a unit's answer with the unit it came from. A finding
+/// a unit anchored in a file the PR does not change moves to the unit's first
+/// line: the generic out-of-diff gate would otherwise move it to whatever
+/// changed file it can link, at line 0, where dedup no longer pairs it with
+/// the same defect reported at the unit.
+fn mark_unit_findings(
+    answers: &mut [Option<Value>],
+    units: &[Unit],
+    samples: u32,
+    pr_files: &[String],
+) {
     for (answer, group) in answers.iter_mut().zip(dispatch_plan(units, samples)) {
         let Some(Value::Array(findings)) = answer.as_mut().and_then(|a| a.get_mut("findings"))
         else {
@@ -405,6 +415,20 @@ fn mark_unit_findings(answers: &mut [Option<Value>], units: &[Unit], samples: u3
                 .or_else(|| same_file.first().copied())
                 .unwrap_or(&units[group[0]]);
             f["unit"] = json!({"file": unit.file, "name": unit.name});
+            let file = js::get(f, "file")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if !file_in_diff(file.as_deref(), pr_files)
+                && file_in_diff(Some(unit.file.as_str()), pr_files)
+            {
+                let from = json!({
+                    "file": file,
+                    "line": js::get(f, "line").cloned().unwrap_or(Value::Null),
+                });
+                f["file"] = json!(unit.file);
+                f["line"] = json!(unit.start_line);
+                f["reanchored"] = json!({"from": from, "via": "unit"});
+            }
         }
     }
 }
@@ -984,6 +1008,7 @@ pub async fn run_review<A: Agent>(
             &mut answers[..lens_count],
             &picked.units,
             effective_unit_samples(args),
+            &rc.plan.files,
         );
     }
     let bot_vetting = if has_bot_comments {
@@ -3550,7 +3575,7 @@ mod units_tests {
             fake.calls()
         );
         let mut answers: Vec<_> = out.dispatches.iter().map(answer_of).collect();
-        mark_unit_findings(&mut answers, &us, 1);
+        mark_unit_findings(&mut answers, &us, 1, &[]);
         let labels = vec![UNIT_LENS.to_owned(); us.len()];
         let files = vec![
             "src/widgets.spec.ts".to_owned(),
@@ -3711,7 +3736,7 @@ mod units_tests {
                 {"file": "elsewhere.ts", "title": "other"},
             ]})),
         ];
-        mark_unit_findings(&mut answers, &us, 1);
+        mark_unit_findings(&mut answers, &us, 1, &[]);
         let unit_of = |a: usize, f: usize| {
             answers[a].as_ref().unwrap()["findings"][f]["unit"]["file"].clone()
         };
@@ -3857,11 +3882,45 @@ mod units_tests {
                 {"file": "src/helpers/widgets.ts", "line": 3, "title": "b: filter too wide"},
             ]})),
         ];
-        mark_unit_findings(&mut answers, &us, 1);
+        mark_unit_findings(&mut answers, &us, 1, &[]);
         let file_of =
             |f: usize| answers[1].as_ref().unwrap()["findings"][f]["unit"]["file"].clone();
         assert_eq!(file_of(0), json!("src/helpers/forms.ts"));
         assert_eq!(file_of(1), json!("src/helpers/widgets.ts"));
+    }
+
+    #[test]
+    fn a_unit_finding_anchored_outside_the_diff_moves_to_the_unit() {
+        let us = vec![Unit {
+            file: "src/widgets.spec.ts".into(),
+            name: "beforeEach".into(),
+            kind: UnitKind::Hook,
+            start_line: 38,
+            end_line: 40,
+            reason: "r".into(),
+            body_changed: true,
+            helpers_called: Vec::new(),
+            symbols: Vec::new(),
+        }];
+        let files = vec!["src/widgets.spec.ts".to_owned(), "src/urls.ts".to_owned()];
+        let mut answers = vec![Some(json!({"findings": [
+            {"file": "src/pages/sign-in.ts", "line": 47, "title": "d: password in trace", "severity": "important", "description": "d."},
+            {"file": "src/widgets.spec.ts", "line": 39, "title": "d: password in trace", "severity": "important", "description": "d."}
+        ]}))];
+        mark_unit_findings(&mut answers, &us, 1, &files);
+        let fs = &answers[0].as_ref().unwrap()["findings"];
+        assert_eq!(fs[0]["file"], json!("src/widgets.spec.ts"));
+        assert_eq!(fs[0]["line"], json!(38));
+        assert_eq!(
+            fs[0]["reanchored"],
+            json!({"from": {"file": "src/pages/sign-in.ts", "line": 47}, "via": "unit"})
+        );
+        assert_eq!(fs[1]["line"], json!(39));
+        assert!(fs[1].get("reanchored").is_none());
+        let c = tribunal_core::lens::out_of_diff::reanchor_out_of_diff(&fs[0], &files, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(c["file"], json!("src/widgets.spec.ts"), "the gate keeps it");
     }
 
     #[test]
@@ -3904,7 +3963,7 @@ mod units_tests {
             Some(json!({"findings": []})),
             Some(json!({"findings": [same]})),
         ];
-        mark_unit_findings(&mut answers, &us, 2);
+        mark_unit_findings(&mut answers, &us, 2, &[]);
         assert_eq!(
             answers[2].as_ref().unwrap()["findings"][0]["unit"]["file"],
             json!("src/widgets.spec.ts")

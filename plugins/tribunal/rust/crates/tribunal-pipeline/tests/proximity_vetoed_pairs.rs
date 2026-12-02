@@ -60,6 +60,36 @@ fn a_close_pair_is_merged_and_records_nothing() {
 }
 
 #[test]
+fn two_samples_of_one_unit_are_merged_however_far_apart() {
+    let unit =
+        json!({"file": "src/services/login.ts", "name": "setup lines of src/services/login.ts"});
+    let mut a = candidate(
+        48,
+        "PR body describes 14 tests the spec does not contain",
+        "unit",
+    );
+    let mut b = candidate(
+        214,
+        "Head spec has 10 tests and none of the described coverage",
+        "unit",
+    );
+    a["unit"] = unit.clone();
+    b["unit"] = unit;
+    let mut logs = Vec::new();
+    let d = apply_dedup(
+        &[a.clone(), b.clone()],
+        Some(&json!({"clusters": [[0, 1]]})),
+        &mut logs,
+    )
+    .unwrap();
+    assert_eq!(d.proximity_vetoed, 0);
+    assert_eq!(d.panel_candidates.len(), 1);
+    b["unit"]["name"] = json!("Widgets > saves a widget");
+    let d = apply_dedup(&[a, b], Some(&json!({"clusters": [[0, 1]]})), &mut logs).unwrap();
+    assert_eq!(d.proximity_vetoed, 1, "different units keep the veto");
+}
+
+#[test]
 fn the_row_carries_the_pairs() {
     let pairs = json!([{"file": "a.ts", "kept": {"line": 1}, "vetoed": {"line": 90}}]);
     let row = metrics_row(&MetricsScope {
