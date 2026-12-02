@@ -139,6 +139,20 @@ fn unchanged_quote(
                 }
             }
         };
+    let changed = added.get(file);
+    let near = js::get(finding, "line")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    // The plain lens asks for no quote, and a dedup merge writes its missing
+    // evidence as `undefined`: such a finding is judged by its own line.
+    if lines.iter().all(|l| matches!(l.trim(), "" | "undefined")) {
+        let text = std::fs::read_to_string(head_root.join(file)).ok()?;
+        let real = near > 0 && text.lines().nth(near as usize - 1).is_some();
+        if !real || changed.is_some_and(|c| c.contains(&near)) {
+            return None;
+        }
+        return Some((file.to_owned(), text, vec![near]));
+    }
     if lines
         .iter()
         .all(|l| l.trim().is_empty() || l.contains("No relevant quotes found"))
@@ -155,10 +169,6 @@ fn unchanged_quote(
     }
     let text = std::fs::read_to_string(head_root.join(file)).ok()?;
     let head: Vec<String> = text.lines().map(norm).collect();
-    let changed = added.get(file);
-    let near = js::get(finding, "line")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
     let mut at = Vec::new();
     for q in &quoted {
         let hits: Vec<u64> = head
@@ -406,6 +416,19 @@ mod tests {
             &root,
             &a
         ));
+    }
+
+    #[test]
+    fn a_finding_with_no_quote_is_judged_by_its_own_line() {
+        let a = added_lines(DIFF);
+        let root = head("no_quote");
+        let plain = |line: u64| json!({"file": "src/a.ts", "line": line, "title": "t"});
+        assert!(is_pre_existing_code(&plain(3), &root, &a));
+        assert!(!is_pre_existing_code(&plain(2), &root, &a));
+        assert!(!is_pre_existing_code(&plain(0), &root, &a));
+        assert!(!is_pre_existing_code(&plain(99), &root, &a));
+        let merged = json!({"file": "src/a.ts", "line": 3, "evidence": "[lens] undefined", "mergedFrom": []});
+        assert!(is_pre_existing_code(&merged, &root, &a));
     }
 
     #[test]
