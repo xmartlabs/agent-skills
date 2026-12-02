@@ -234,6 +234,30 @@ pub fn plain_lens_system(conventions: Option<&str>) -> String {
     }
 }
 
+/// The units' system text: the plain lens's read-only rule and, when the
+/// profile has `foci`, their sentences as a short list of what matters in
+/// this repository. The same bytes for the warm-up and every unit.
+#[must_use]
+pub fn units_system(profile: &Value) -> String {
+    let foci: Vec<String> = profile
+        .get("foci")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .map(|f| format!("- {f}"))
+        .collect();
+    if foci.is_empty() {
+        return PLAIN_LENS_SYSTEM.to_owned();
+    }
+    format!(
+        "{PLAIN_LENS_SYSTEM}\n\nWhat matters in this repository:\n{}",
+        foci.join("\n")
+    )
+}
+
 /// The blocks of a conventions file (as load-conventions renders it) that a
 /// unit reads: rules scoped by a `paths:` frontmatter to a file this PR
 /// changes. Rules that always apply, every `CLAUDE.md` and the other
@@ -355,7 +379,7 @@ d. Which values reach traces, logs, annotations or reports that CI uploads.\n\
 e. What a retry or re-run reuses from an earlier attempt, and whether that can make it pass or fail wrongly.\n\n\
 Report only defects: places where an answer shows the unit can pass while the behaviour is broken, can fail for the wrong reason, harms a shared environment or leaks a secret. Do not report what is fine.\n\
 For every defect, first give verifiedBy: the code its claim depends on, as {file, line, quote} entries, each quote copied word for word from the head commit and at least 10 characters long. An important or critical defect with no verifiedBy entry cannot block the merge; a nit may leave the list empty. Then give isBehaviorChanging: true if, when real, it changes what the test proves or what it leaves in a shared environment, false for style, docs or logging only.\n\
-Give each defect its file, its line at the head commit, a short title, a severity (critical, important or nit) and a description that starts with the check letter it came from (a to e) and says the input or state, what happens, and why. Return an empty list when nothing is wrong.";
+Anchor each defect where the code that causes it lives: when the cause is in a shared helper, fixture or page object, give that file and line, not the test's call site. Give each defect its file, its line at the head commit, a short title, a severity (critical, important or nit) and a description that starts with the check letter it came from (a to e) and says the input or state, what happens, and why. Return an empty list when nothing is wrong.";
 
 /// The sentence a unit's prompt adds after the cross-repo checkouts.
 pub const UNIT_APPLICATION_NOTE: &str = "The checkouts above are the application the tests in this repository run against: read them to check what the application actually does.";
@@ -693,6 +717,28 @@ mod tests {
         ] {
             assert!(UNIT_CHECKLIST.contains(check), "{check}");
         }
+    }
+
+    #[test]
+    fn the_reporting_rules_anchor_a_defect_where_its_cause_lives() {
+        let rules = &UNIT_CHECKLIST[UNIT_CHECKLIST.find("Report only defects").unwrap()..];
+        assert!(
+            rules.contains("Anchor each defect where the code that causes it lives: when the cause is in a shared helper, fixture or page object, give that file and line, not the test's call site."),
+            "{rules}"
+        );
+    }
+
+    #[test]
+    fn the_units_system_text_is_the_read_only_rule_and_the_profiles_foci() {
+        let profile = json!({"foci": {
+            "correctness": "tests that cannot fail for the bug they name",
+            "security": "passwords kept out of traces and logs",
+        }});
+        let s = units_system(&profile);
+        assert!(s.starts_with(PLAIN_LENS_SYSTEM));
+        assert!(s.contains("What matters in this repository:\n- tests that cannot fail for the bug they name\n- passwords kept out of traces and logs"), "{s}");
+        assert_eq!(units_system(&json!({})), PLAIN_LENS_SYSTEM);
+        assert_eq!(units_system(&json!({"foci": {"x": ""}})), PLAIN_LENS_SYSTEM);
     }
 
     #[test]

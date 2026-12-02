@@ -1251,14 +1251,14 @@ fn plain_setup(
 /// disk-walk refusals the agent adds for it.
 pub const UNIT_TOOLS: [&str; 4] = ["Read", "Grep", "Glob", "Bash"];
 
-/// The units' setup: the lens model and cwd, [`UNIT_TOOLS`], and the plain
-/// lens's read-only rule alone appended to Claude Code's default system
+/// The units' setup: the lens model and cwd, [`UNIT_TOOLS`], and
+/// [`crate::prompts::units_system`] appended to Claude Code's default system
 /// prompt, the same bytes for the warm-up and every unit.
-fn units_setup(setup: &ReviewerSetup) -> ReviewerSetup {
+fn units_setup(setup: &ReviewerSetup, profile: &Value) -> ReviewerSetup {
     let mut units = setup.clone();
     units.append_system_prompt = true;
     units.agent.tools = UNIT_TOOLS.iter().map(|t| (*t).to_owned()).collect();
-    units.agent.body = PLAIN_LENS_SYSTEM.to_owned();
+    units.agent.body = crate::prompts::units_system(profile);
     units
 }
 
@@ -1293,8 +1293,7 @@ fn unit_rules_log(units: &[Unit], rules: &[(String, Vec<String>)]) -> String {
         })
         .collect();
     format!(
-        "Lens mode units: the system text is the read-only rule alone ({} bytes); units are pointed to the scoped rules of their files by path{}",
-        PLAIN_LENS_SYSTEM.len(),
+        "Lens mode units: the system text is the read-only rule and the profile's foci; units are pointed to the scoped rules of their files by path{}",
         if pointed.is_empty() {
             ": none applies.".to_owned()
         } else {
@@ -1541,7 +1540,7 @@ async fn lens_pass<A: Agent>(
         {
             rc.plan.lens_count = dispatched as f64;
         }
-        units_setup(&setup)
+        units_setup(&setup, &prepared.profile)
     } else if let Some(plain_context) = input.plain_context {
         // The methodology prompts above already counted this lens's diff
         // receipt, so the plain block is built against a scratch counter.
@@ -3338,7 +3337,7 @@ mod units_tests {
             &[],
             1,
         );
-        let setup = units_setup(&lens_setup());
+        let setup = units_setup(&lens_setup(), &json!({}));
         let fake = FakeAgent::new().otherwise(FakeAnswer::Structured(json!({"findings": []})));
         let _ = dispatch_lenses(&fake, &setup, &tasks, false).await;
         let calls = fake.calls();
@@ -3460,7 +3459,7 @@ mod units_tests {
                     {"file": "src/helpers/widgets.ts", "line": 2, "title": "c: no cleanup", "severity": "nit", "description": "c. ..."}
                 ]})),
             );
-        let setup = units_setup(&lens_setup());
+        let setup = units_setup(&lens_setup(), &json!({}));
         let out = lenses_with_questions(&fake, &setup, &tasks, false, None).await;
         assert!(out.questions.is_none());
         assert!(
@@ -3548,7 +3547,7 @@ mod units_tests {
     #[tokio::test]
     async fn units_are_dispatched_after_a_warm_up_made_with_the_units_setup() {
         let tasks = unit_tasks(&units(), &json!(7), "acme/web-app", "", "D", "", &[], 1);
-        let setup = units_setup(&lens_setup());
+        let setup = units_setup(&lens_setup(), &json!({}));
         let agent = Ordered {
             events: std::sync::Mutex::new(Vec::new()),
             calls: std::sync::Mutex::new(Vec::new()),
@@ -3679,7 +3678,7 @@ mod units_tests {
         };
         let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", None);
         assert!(d.tasks[0].prompt.contains(".claude/rules/tests.md"));
-        let setup = units_setup(&lens_setup());
+        let setup = units_setup(&lens_setup(), &json!({}));
         let agent = Ordered {
             events: std::sync::Mutex::new(Vec::new()),
             calls: std::sync::Mutex::new(Vec::new()),
@@ -3710,7 +3709,15 @@ mod units_tests {
 
     #[test]
     fn the_units_setup_reads_with_grep_and_glob_under_the_read_only_rule_alone() {
-        let setup = units_setup(&lens_setup());
+        let with_foci = units_setup(
+            &lens_setup(),
+            &json!({"foci": {"security": "passwords kept out of traces"}}),
+        );
+        assert!(with_foci
+            .agent
+            .body
+            .contains("- passwords kept out of traces"));
+        let setup = units_setup(&lens_setup(), &json!({}));
         assert_eq!(setup.agent.tools, ["Read", "Grep", "Glob", "Bash"]);
         assert!(setup.append_system_prompt);
         assert_eq!(setup.agent.body, PLAIN_LENS_SYSTEM);

@@ -70,3 +70,21 @@ fn rows_of_the_other_modes_and_panel_only_rows_carry_no_unit_field() {
         assert!(panel_only.get(f).is_none(), "panel-only row has {f}");
     }
 }
+
+#[test]
+fn a_unit_finding_keeps_its_unit_in_the_row_and_other_findings_have_none() {
+    let unit = json!({"file": "tests/widgets.spec.ts", "name": "Widgets > creates a widget"});
+    let from_unit = json!({"survived": true, "panelRan": false, "finding": {
+        "title": "b: passes early", "file": "pages/WidgetsPage.ts", "line": 9,
+        "severity": "important", "lens": "unit", "unit": unit}});
+    let lens = json!({"survived": true, "panelRan": false, "finding": {
+        "title": "c", "file": "src/a.ts", "line": 3, "severity": "nit", "lens": "correctness"}});
+    let row = metrics_row(&MetricsScope {
+        results: vec![from_unit, lens],
+        ..MetricsScope::default()
+    })
+    .unwrap();
+    let f = row["findings"].as_array().unwrap();
+    assert_eq!(f[0]["unit"], unit);
+    assert!(f[1].get("unit").is_none());
+}

@@ -439,6 +439,9 @@ fn finding_row(v: &Value, s: &MetricsScope) -> Result<Value, String> {
     put("lens", or(fg("lens"), json!("unknown")));
     put("reanchored", or_null(fg("reanchored")));
     put("evidence", or(fg("evidence"), Value::Null));
+    if let Some(unit) = fg("unit") {
+        put("unit", unit.clone());
+    }
     // Not from the workflow: present only on a merged finding.
     if let Some(sources) = fg(crate::verify::EVIDENCE_BY_SOURCE) {
         put(crate::verify::EVIDENCE_BY_SOURCE, sources.clone());
