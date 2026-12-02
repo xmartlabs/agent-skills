@@ -84,6 +84,11 @@ pub fn merge_candidates(members: &[&Value]) -> Value {
             out.shift_remove("severity");
         }
     }
+    if !out.contains_key("unit") {
+        if let Some(u) = members.iter().find_map(|m| js::get(m, "unit")) {
+            out.insert("unit".into(), u.clone());
+        }
+    }
     let any = |k: &str| members.iter().any(|m| js::truthy(js::get(m, k)));
     out.insert(
         "isBehaviorChanging".into(),
@@ -836,5 +841,24 @@ pub fn partition_results(
         surviving,
         pre_decided,
         tech_refuted,
+    }
+}
+
+#[cfg(test)]
+mod merge_unit_tests {
+    use super::*;
+
+    #[test]
+    fn a_merged_cluster_keeps_the_unit_of_any_member() {
+        let unit = json!({"file": "src/a.spec.ts", "name": "Widgets > lists widgets"});
+        let question =
+            json!({"title": "q", "file": "src/a.spec.ts", "line": 3, "lens": "question"});
+        let from_unit =
+            json!({"title": "u", "file": "src/a.spec.ts", "line": 3, "lens": "unit", "unit": unit});
+        assert_eq!(merge_candidates(&[&question, &from_unit])["unit"], unit);
+        assert_eq!(merge_candidates(&[&from_unit, &question])["unit"], unit);
+        assert!(merge_candidates(&[&question, &question.clone()])
+            .get("unit")
+            .is_none());
     }
 }

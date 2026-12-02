@@ -485,7 +485,7 @@ async fn pin_date(
     }
     let endpoint = format!("repos/{repo}/commits/{}", head_sha.trim());
     match gh_text(rt, &["api", &endpoint, "--jq", ".commit.committer.date"]).await {
-        Ok(d) if !d.trim().is_empty() => Some(d.trim().to_owned()),
+        Ok(d) if anchor_checkouts::is_pin_date(d.trim()) => Some(d.trim().to_owned()),
         Ok(_) | Err(_) => {
             logs.push(format!(
                 "conventions warning: the pinned commit's date could not be read, so the anchor checkouts are at their refs' tips ({endpoint})"

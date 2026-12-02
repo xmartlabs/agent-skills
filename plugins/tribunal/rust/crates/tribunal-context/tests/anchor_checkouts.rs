@@ -350,3 +350,116 @@ async fn an_unpinned_run_keeps_the_tip() {
     assert!(!got.at_pin_date);
     assert_eq!(got.checkouts[0].sha, shas[2]);
 }
+
+/// A `git` that logs each call's arguments to `GIT_LOG`, and fails every
+/// `--deepen` fetch when `GIT_FAIL_DEEPEN` is set.
+fn logging_git(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("git-logging");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\necho \"$*\" >> \"$GIT_LOG\"\nif [ -n \"$GIT_FAIL_DEEPEN\" ]; then case \"$*\" in *--deepen*) exit 1;; esac; fi\nexec git \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn deepen_calls(log: &Path) -> usize {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains("--deepen"))
+        .count()
+}
+
+#[tokio::test]
+async fn the_deepening_stops_once_the_clone_holds_the_whole_history() {
+    let (mut t, _, dir) = job_tools("anchor-deepen-stop", vec![], "sentinel-docs-token");
+    let (bare, shas) = dated_bare_repo(&dir, HISTORY);
+    t.env.push(("GH_BARE".into(), bare.into()));
+    t.git = logging_git(&dir).to_string_lossy().into_owned();
+    let log = dir.join("git.log");
+    t.env.push(("GIT_LOG".into(), log.clone().into()));
+    let profile = json!({"crossRepoAnchors": [{"repo": "acme/api", "ref": "main"}]});
+    let got = clone_anchors(
+        &t,
+        &profile,
+        "acme/web-app",
+        &dir.join("anchors"),
+        Some("2025-06-01T00:00:00Z"),
+    )
+    .await;
+    assert_eq!(got.checkouts[0].sha, shas[2]);
+    assert_eq!(deepen_calls(&log), 1, "one deepen fetches all 3 commits");
+}
+
+#[tokio::test]
+async fn the_deepening_stops_when_a_fetch_fails() {
+    let (mut t, _, dir) = job_tools("anchor-deepen-fail", vec![], "sentinel-docs-token");
+    let (bare, shas) = dated_bare_repo(&dir, HISTORY);
+    t.env.push(("GH_BARE".into(), bare.into()));
+    t.git = logging_git(&dir).to_string_lossy().into_owned();
+    let log = dir.join("git.log");
+    t.env.push(("GIT_LOG".into(), log.clone().into()));
+    t.env.push(("GIT_FAIL_DEEPEN".into(), "1".into()));
+    let profile = json!({"crossRepoAnchors": [{"repo": "acme/api", "ref": "main"}]});
+    let got = clone_anchors(
+        &t,
+        &profile,
+        "acme/web-app",
+        &dir.join("anchors"),
+        Some("2026-04-01T00:00:00Z"),
+    )
+    .await;
+    assert_eq!(got.checkouts[0].sha, shas[2], "the tip, with a warning");
+    assert!(!got.at_pin_date);
+    assert_eq!(deepen_calls(&log), 1);
+}
+
+#[tokio::test]
+async fn an_anchor_left_out_means_the_checkouts_are_not_all_at_the_pin_date() {
+    let (mut t, _, dir) = job_tools("anchor-one-fails", vec![], "sentinel-docs-token");
+    let (bare, _) = dated_bare_repo(&dir, HISTORY);
+    t.env.push(("GH_BARE".into(), bare.into()));
+    let profile = json!({"crossRepoAnchors": [
+        {"repo": "acme/api", "ref": "main"},
+        {"repo": "acme/ok", "ref": "--upload-pack=x"},
+    ]});
+    let got = clone_anchors(
+        &t,
+        &profile,
+        "acme/web-app",
+        &dir.join("anchors"),
+        Some("2026-04-01T00:00:00Z"),
+    )
+    .await;
+    assert_eq!(got.checkouts.len(), 1);
+    assert!(!got.at_pin_date, "{:?}", got.warnings);
+}
+
+#[tokio::test]
+async fn a_pin_date_that_is_not_a_date_never_reaches_git() {
+    let (mut t, _, dir) = job_tools("anchor-null-date", vec![], "sentinel-docs-token");
+    let (bare, shas) = dated_bare_repo(&dir, HISTORY);
+    t.env.push(("GH_BARE".into(), bare.into()));
+    t.git = logging_git(&dir).to_string_lossy().into_owned();
+    let log = dir.join("git.log");
+    t.env.push(("GIT_LOG".into(), log.clone().into()));
+    let profile = json!({"crossRepoAnchors": [{"repo": "acme/api", "ref": "main"}]});
+    for bad in ["null", "", "--upload-pack=x", "2026-04-01"] {
+        let got = clone_anchors(
+            &t,
+            &profile,
+            "acme/web-app",
+            &dir.join(format!("anchors-{}", bad.len())),
+            Some(bad),
+        )
+        .await;
+        assert!(!got.at_pin_date, "{bad}");
+        assert_eq!(got.checkouts[0].sha, shas[2], "{bad}");
+    }
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(!calls.contains("--before"), "{calls}");
+    assert!(!calls.contains("--deepen"), "{calls}");
+}

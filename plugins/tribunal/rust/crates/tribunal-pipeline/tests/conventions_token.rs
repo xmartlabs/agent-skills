@@ -286,3 +286,20 @@ async fn an_unpinned_run_or_an_unreadable_date_keeps_the_tips() {
         prepared.logs
     );
 }
+
+#[tokio::test]
+async fn a_pin_date_gh_answers_with_null_is_no_date() {
+    let (rt, mut args, tmp) = runtime("null-date", SENTINEL, &[("acme/widgets", "true")]);
+    args.head_sha = "abc123".into();
+    record_commit_date(&tmp, "abc123", "null");
+    let prepared = prepare(&rt, &args).await.unwrap();
+    assert!(!prepared.anchors_at_pin_date);
+    assert!(
+        prepared
+            .logs
+            .iter()
+            .any(|l| l.contains("pinned commit's date could not be read")),
+        "{:?}",
+        prepared.logs
+    );
+}

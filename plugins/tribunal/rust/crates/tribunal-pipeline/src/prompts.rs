@@ -314,7 +314,9 @@ pub fn unit_prompt(
         format!("{anchor_note}\n\n")
     };
     let scope = match unit.kind {
-        crate::units::UnitKind::Helper | crate::units::UnitKind::Config => "Read the changed code and its callers at the head commit. Treat it as infrastructure every test that uses it depends on; for check a, take its name, its doc comment or the way callers rely on it as the claim it must live up to.",
+        crate::units::UnitKind::Helper
+        | crate::units::UnitKind::Config
+        | crate::units::UnitKind::SpecSetup => "Read the changed code and its callers at the head commit. Treat it as infrastructure every test that uses it depends on; for check a, take its name, its doc comment or the way callers rely on it as the claim it must live up to.",
         _ => "Read the unit's code and every helper, fixture, page object and config it reaches, at the head commit, and judge it as a test: does it prove what it claims, safely?",
     };
     format!(

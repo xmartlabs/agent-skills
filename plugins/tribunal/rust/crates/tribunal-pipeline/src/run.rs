@@ -20,7 +20,7 @@ use tribunal_core::evidence::line_correction::apply_line_correction;
 use tribunal_core::js;
 use tribunal_core::lang::{language_of, Capability};
 use tribunal_core::lens::coverage_gaps::{
-    coverage_banner, light_files_banner, unread_risk_files, Gap, GapKind,
+    code_span, coverage_banner, light_files_banner, unread_risk_files, Gap, GapKind,
 };
 use tribunal_core::lens::diff_usable::diff_is_usable;
 use tribunal_core::lens::js_ext::{to_js_string, utf16_prefix_lossy};
@@ -72,7 +72,7 @@ use crate::synthesize::{
     verify_prior_prompt, with_banners, PriorCheck, Relay, Report, SynthesisInput, Verdict,
     PRIOR_VERIFY_CEILING,
 };
-use crate::units::{pick_units, PickedUnits, Unit, DEFAULT_MAX_UNITS};
+use crate::units::{pick_units, read_head_file, PickedUnits, Unit, DEFAULT_MAX_UNITS};
 use crate::verdict_basis::{verdict_basis, with_verdict_basis};
 use crate::verify::{
     apply_dedup, apply_typecheck_result, dedup_prompt, grounded_gate, partition_results, Dedup,
@@ -268,7 +268,7 @@ fn pick_run_units(rt: &Runtime, args: &RunArgs, rc: &ReviewContext) -> Result<Pi
     let head = reviewer_cwd(rc, rt);
     Ok(pick_units(
         &diff,
-        |file| std::fs::read_to_string(head.join(file)).ok(),
+        |file| read_head_file(&head, file),
         args.max_units.unwrap_or(DEFAULT_MAX_UNITS),
     ))
 }
@@ -402,6 +402,87 @@ pub struct LensModeChoice {
     pub auto: bool,
     /// `--lens-mode units`: one checklist dispatch per unit of the diff.
     pub units: bool,
+    /// `--lens-mode units` found no unit, so the methodology lenses ran.
+    pub units_fallback: bool,
+}
+
+/// A units run whose picker found no unit would dispatch nothing and could
+/// approve unread code, so it runs the methodology lenses instead.
+fn units_fallback(
+    picked: PickedUnits,
+    choice: LensModeChoice,
+) -> (Option<PickedUnits>, LensModeChoice, Option<String>) {
+    if !picked.units.is_empty() {
+        return (Some(picked), choice, None);
+    }
+    let fallback = LensModeChoice {
+        units_fallback: true,
+        ..LensModeChoice::default()
+    };
+    let log = "Lens mode units: the picker found no unit in the diff, so this run falls back to the methodology lenses (recorded as lensMode methodology, lensModeSource units-fallback).".to_owned();
+    (None, fallback, Some(log))
+}
+
+/// A units run that left units out by `--max-units` read less than the whole
+/// PR, so it cannot approve it.
+fn units_gate(guess: &'static str, units: Option<&UnitsOutcome>) -> (&'static str, Option<String>) {
+    let left = units.map_or(0, |u| u.picked.not_reached.len());
+    if guess != "APPROVE" || left == 0 {
+        return (guess, None);
+    }
+    (
+        "COMMENT",
+        Some(format!(
+            "{left} unit(s) past --max-units were not reviewed; the verdict cannot be APPROVE"
+        )),
+    )
+}
+
+/// The report's coverage lines for a units run: the units left out by
+/// `--max-units` and the changed files no unit covers.
+fn units_coverage_banner(units: Option<&UnitsOutcome>) -> String {
+    let Some(u) = units else {
+        return String::new();
+    };
+    let left = &u.picked.not_reached;
+    let files = &u.picked.uncovered_files;
+    if left.is_empty() && files.is_empty() {
+        return String::new();
+    }
+    let mut out = "\n\n---\n\n**Not reviewed by any unit.**".to_owned();
+    if !left.is_empty() {
+        out.push_str(&format!(
+            " {} unit(s) were past `--max-units`, so this review cannot approve the PR:\n\n",
+            left.len()
+        ));
+        let lines: Vec<String> = left
+            .iter()
+            .map(|x| format!("- {} ({})", code_span(&x.file), x.name.replace('\n', " ")))
+            .collect();
+        out.push_str(&lines.join("\n"));
+    }
+    if !files.is_empty() {
+        out.push_str("\n\nChanged files no unit covers (not blocking):\n\n");
+        let lines: Vec<String> = files
+            .iter()
+            .map(|f| format!("- {}", code_span(f)))
+            .collect();
+        out.push_str(&lines.join("\n"));
+    }
+    out
+}
+
+/// `--lens-samples` repeats lenses, and units mode has none to repeat.
+///
+/// # Errors
+/// `--lens-mode units` with more than one sample.
+pub fn units_samples_check(mode: LensMode, samples: Option<u32>) -> Result<(), String> {
+    match samples {
+        Some(n) if mode == LensMode::Units && n > 1 => Err(format!(
+            "--lens-samples {n} cannot be combined with --lens-mode units, which dispatches each unit once. Nothing was dispatched."
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// `--lens-mode units` reviews end-to-end test units, so it runs only on a
@@ -451,7 +532,7 @@ pub fn choose_lens_mode(requested: LensMode, lines: f64) -> (LensModeChoice, Opt
                 LensModeChoice {
                     plain,
                     auto: true,
-                    units: false,
+                    ..LensModeChoice::default()
                 },
                 Some(log),
             )
@@ -652,6 +733,7 @@ pub async fn run_review<A: Agent>(
     let prepared = prepare(rt, args).await?;
     logs.extend(prepared.logs.iter().cloned());
     units_reviewer_check(args.lens_mode, &prepared.profile)?;
+    units_samples_check(args.lens_mode, args.lens_samples)?;
     let mut rc = match context_phase(agent, rt, args, &prepared, logs).await? {
         ContextOutcome::Skipped { reason } => return Ok(RunOutcome::Skipped { reason }),
         ContextOutcome::Preflight { summary } => return Ok(RunOutcome::Preflight { summary }),
@@ -670,7 +752,7 @@ pub async fn run_review<A: Agent>(
         .question_model
         .clone()
         .unwrap_or_else(|| DEFAULT_QUESTION_MODEL.to_owned());
-    let (lens_mode, auto_log) = choose_lens_mode(
+    let (mut lens_mode, auto_log) = choose_lens_mode(
         args.lens_mode,
         auto_mode_lines(
             rc.plan.incremental_scope.is_some(),
@@ -689,7 +771,10 @@ pub async fn run_review<A: Agent>(
             args.max_units.unwrap_or(DEFAULT_MAX_UNITS),
             prepared.anchor_checkouts,
         ));
-        Some(picked)
+        let (kept, choice, log) = units_fallback(picked, lens_mode);
+        lens_mode = choice;
+        logs.extend(log);
+        kept
     } else {
         None
     };
@@ -2171,6 +2256,9 @@ pub async fn synthesize_phase<A: Agent>(
         ));
     }
     verdict.guess = gated_by_coverage(verdict.guess, &unread_risk);
+    let (guess, units_log) = units_gate(verdict.guess, review.units.as_ref());
+    verdict.guess = guess;
+    logs.extend(units_log);
     let prior_reviews = Value::Array(
         rc.decisions
             .prior_reviews
@@ -2238,8 +2326,9 @@ pub async fn synthesize_phase<A: Agent>(
     let report = with_coverage(
         report,
         &format!(
-            "{}{}",
+            "{}{}{}",
             coverage_banner(&review.candidates.lens_gaps, &unread_risk),
+            units_coverage_banner(review.units.as_ref()),
             light_files_banner(&plan.light_files)
         ),
     );
@@ -2603,7 +2692,8 @@ mod tests {
             LensModeChoice {
                 plain: true,
                 auto: true,
-                units: false
+                units: false,
+                units_fallback: false
             }
         );
         assert_eq!(
@@ -2616,7 +2706,8 @@ mod tests {
             LensModeChoice {
                 plain: false,
                 auto: true,
-                units: false
+                units: false,
+                units_fallback: false
             }
         );
         assert!(log.unwrap().contains("401 changed lines"));
@@ -2627,7 +2718,8 @@ mod tests {
                     LensModeChoice {
                         plain: true,
                         auto: false,
-                        units: false
+                        units: false,
+                        units_fallback: false
                     },
                     None
                 )
@@ -2638,7 +2730,8 @@ mod tests {
                     LensModeChoice {
                         plain: false,
                         auto: false,
-                        units: false
+                        units: false,
+                        units_fallback: false
                     },
                     None
                 )
@@ -2655,7 +2748,8 @@ mod tests {
                     LensModeChoice {
                         plain: false,
                         auto: false,
-                        units: true
+                        units: true,
+                        units_fallback: false
                     },
                     None
                 )
@@ -3250,5 +3344,105 @@ mod units_tests {
                 Some(vec![us[1].file.clone()])
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod units_gate_tests {
+    use super::{
+        units_coverage_banner, units_fallback, units_gate, units_samples_check, LensModeChoice,
+        UnitsOutcome,
+    };
+    use crate::context::LensMode;
+    use crate::units::{PickedUnits, Unit, UnitKind};
+
+    fn unit(file: &str) -> Unit {
+        Unit {
+            file: file.into(),
+            name: format!("t in {file}"),
+            kind: UnitKind::Test,
+            start_line: 1,
+            end_line: 2,
+            reason: "r".into(),
+            body_changed: true,
+            helpers_called: Vec::new(),
+            symbols: Vec::new(),
+        }
+    }
+
+    fn outcome(dispatched: usize, left: usize, uncovered: &[&str]) -> UnitsOutcome {
+        UnitsOutcome {
+            picked: PickedUnits {
+                units: (0..dispatched)
+                    .map(|i| unit(&format!("a{i}.spec.ts")))
+                    .collect(),
+                not_reached: (0..left).map(|i| unit(&format!("b{i}.spec.ts"))).collect(),
+                uncovered_files: uncovered.iter().map(|f| (*f).to_owned()).collect(),
+            },
+            anchors_at_pin_date: false,
+        }
+    }
+
+    #[test]
+    fn a_picker_with_no_unit_falls_back_to_the_methodology_lenses() {
+        let units = LensModeChoice {
+            units: true,
+            ..LensModeChoice::default()
+        };
+        let (kept, choice, log) = units_fallback(PickedUnits::default(), units);
+        assert!(kept.is_none());
+        assert_eq!(
+            choice,
+            LensModeChoice {
+                units_fallback: true,
+                ..LensModeChoice::default()
+            }
+        );
+        assert!(log.unwrap().contains("no unit"), "the run says why");
+        let picked = outcome(1, 0, &[]).picked;
+        let (kept, choice, log) = units_fallback(picked.clone(), units);
+        assert_eq!(kept, Some(picked));
+        assert_eq!(choice, units);
+        assert!(log.is_none());
+    }
+
+    #[test]
+    fn units_left_out_by_the_cap_keep_the_run_from_approving() {
+        let (g, log) = units_gate("APPROVE", Some(&outcome(2, 1, &[])));
+        assert_eq!(g, "COMMENT");
+        assert!(log.unwrap().contains("1 unit(s)"));
+        assert_eq!(
+            units_gate("REQUEST_CHANGES", Some(&outcome(2, 1, &[]))).0,
+            "REQUEST_CHANGES"
+        );
+        assert_eq!(
+            units_gate("APPROVE", Some(&outcome(2, 0, &["x.spec.ts"]))),
+            ("APPROVE", None)
+        );
+        assert_eq!(units_gate("APPROVE", None), ("APPROVE", None));
+    }
+
+    #[test]
+    fn the_coverage_section_lists_units_not_reached_and_files_no_unit_covers() {
+        assert_eq!(units_coverage_banner(None), "");
+        assert_eq!(units_coverage_banner(Some(&outcome(2, 0, &[]))), "");
+        let b = units_coverage_banner(Some(&outcome(1, 1, &["tests/built.spec.ts"])));
+        assert!(b.contains("**Not reviewed by any unit.**"), "{b}");
+        assert!(b.contains("`tests/built.spec.ts`"), "{b}");
+        assert!(b.contains("cannot approve"), "{b}");
+        assert!(b.contains("`b0.spec.ts`"), "{b}");
+        let only_files = units_coverage_banner(Some(&outcome(1, 0, &["tests/built.spec.ts"])));
+        assert!(only_files.contains("`tests/built.spec.ts`"));
+        assert!(!only_files.contains("cannot approve"), "{only_files}");
+    }
+
+    #[test]
+    fn lens_samples_are_refused_with_units() {
+        assert!(units_samples_check(LensMode::Units, Some(2))
+            .unwrap_err()
+            .contains("--lens-samples"));
+        assert_eq!(units_samples_check(LensMode::Units, Some(1)), Ok(()));
+        assert_eq!(units_samples_check(LensMode::Units, None), Ok(()));
+        assert_eq!(units_samples_check(LensMode::Methodology, Some(3)), Ok(()));
     }
 }

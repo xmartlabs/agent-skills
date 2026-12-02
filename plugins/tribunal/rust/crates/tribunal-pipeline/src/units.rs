@@ -23,6 +23,8 @@ pub enum UnitKind {
     Test,
     Setup,
     Hook,
+    /// The changed lines of a test file outside every picked test or hook.
+    SpecSetup,
     Helper,
     Config,
 }
@@ -34,6 +36,7 @@ impl UnitKind {
             Self::Test => "test",
             Self::Setup => "setup",
             Self::Hook => "hook",
+            Self::SpecSetup => "spec-setup",
             Self::Helper => "helper",
             Self::Config => "config",
         }
@@ -70,8 +73,8 @@ pub struct PickedUnits {
     pub units: Vec<Unit>,
     /// The units past `max`, in the same order.
     pub not_reached: Vec<Unit>,
-    /// Changed files no unit covers: a test file with no picked test (a test
-    /// built in a loop with a computed title, or by a helper), or a file that
+    /// Changed files no unit covers: a test file whose changed lines are all
+    /// imports, blank or comments and hold no picked test, or a file that
     /// could not be read at the head. Markdown, lockfiles and deleted files
     /// are not units and are not listed.
     pub uncovered_files: Vec<String>,
@@ -146,23 +149,88 @@ fn hunk_re() -> &'static Regex {
     re(&R, r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 }
 
+/// A path as git prints it: inside double quotes with C escapes (`\t`,
+/// `\"`, `\\`, `\303\251` for the bytes of a UTF-8 character) when it holds
+/// a special character, bare otherwise.
+fn unquote_c(s: &str) -> String {
+    let Some(inner) = s.strip_prefix('"').and_then(|q| q.strip_suffix('"')) else {
+        return s.to_owned();
+    };
+    let b = inner.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'\\' || i + 1 == b.len() {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        let c = b[i + 1];
+        let octal = b
+            .get(i + 1..i + 4)
+            .filter(|d| d.iter().all(|x| (b'0'..=b'7').contains(x)));
+        if let Some(d) = octal {
+            out.push(
+                d.iter()
+                    .fold(0u8, |acc, x| acc.wrapping_mul(8) + (x - b'0')),
+            );
+            i += 4;
+            continue;
+        }
+        out.push(match c {
+            b'a' => 7,
+            b'b' => 8,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => b'\r',
+            other => other,
+        });
+        i += 2;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn diff_path(header: &str, prefix: &str) -> Option<String> {
     let p = header.trim_end_matches(['\t', '\r']);
     if p == "/dev/null" {
         return None;
     }
-    let p = p
-        .strip_prefix('"')
-        .and_then(|q| q.strip_suffix('"'))
-        .unwrap_or(p);
-    Some(p.strip_prefix(prefix).unwrap_or(p).to_owned())
+    let p = unquote_c(p);
+    Some(p.strip_prefix(prefix).unwrap_or(&p).to_owned())
+}
+
+/// The lines a diff changed in one file, at the head.
+#[derive(Debug, Default)]
+struct Changes {
+    added: BTreeSet<usize>,
+    /// For each run of removed lines, the head line it sat before: the removal
+    /// lies between that line and the one above it.
+    removed_before: BTreeSet<usize>,
+}
+
+impl Changes {
+    /// An added line in `s..=e`, or a removal strictly inside it, so removing
+    /// a whole test does not touch the test right after it.
+    fn touches(&self, s: usize, e: usize) -> bool {
+        self.added.range(s..=e).next().is_some()
+            || self.removed_before.iter().any(|&l| s < l && l <= e)
+    }
+
+    fn span(&self) -> (usize, usize) {
+        let all = || self.added.iter().chain(&self.removed_before).copied();
+        (
+            all().min().unwrap_or(1).max(1),
+            all().max().unwrap_or(1).max(1),
+        )
+    }
 }
 
 /// Each file the diff leaves at the head, with its changed lines at the head.
-/// A removed line marks the head line it sat before, so a deletion inside a
-/// test's body counts as a change to that test. A deleted file is not listed.
-fn changed_lines(diff: &str) -> BTreeMap<String, BTreeSet<usize>> {
-    let mut out: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+/// A deleted file is not listed.
+fn changed_lines(diff: &str) -> BTreeMap<String, Changes> {
+    let mut out: BTreeMap<String, Changes> = BTreeMap::new();
     let mut cur: Option<String> = None;
     let (mut ln, mut old_left, mut new_left) = (0usize, 0usize, 0usize);
     for line in diff.lines() {
@@ -186,19 +254,19 @@ fn changed_lines(diff: &str) -> BTreeMap<String, BTreeSet<usize>> {
             }
             continue;
         }
-        let mut mark = |ln: usize| {
-            if let Some(file) = &cur {
-                out.entry(file.clone()).or_default().insert(ln);
-            }
-        };
+        let entry = cur.as_ref().map(|f| out.entry(f.clone()).or_default());
         match line.as_bytes().first() {
             Some(b'+') => {
-                mark(ln);
+                if let Some(c) = entry {
+                    c.added.insert(ln);
+                }
                 ln += 1;
                 new_left = new_left.saturating_sub(1);
             }
             Some(b'-') => {
-                mark(ln);
+                if let Some(c) = entry {
+                    c.removed_before.insert(ln);
+                }
                 old_left = old_left.saturating_sub(1);
             }
             Some(b'\\') => {}
@@ -218,6 +286,64 @@ fn blank(c: u8) -> u8 {
     } else {
         b' '
     }
+}
+
+/// The end (exclusive) of the quoted string opening at `i`. A quote left
+/// open ends at the line's end, as JavaScript allows no newline in it.
+fn quote_end(b: &[u8], i: usize) -> usize {
+    let q = b[i];
+    let mut j = i + 1;
+    while j < b.len() && b[j] != q && b[j] != b'\n' {
+        j += if b[j] == b'\\' { 2 } else { 1 };
+    }
+    if j < b.len() && b[j] == q {
+        j + 1
+    } else {
+        j.min(b.len())
+    }
+}
+
+/// The end (exclusive) of the template literal opening at `i`, through any
+/// `${...}` with templates nested in it.
+fn template_end(b: &[u8], i: usize) -> usize {
+    let mut j = i + 1;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 2,
+            b'`' => return j + 1,
+            b'$' if b.get(j + 1) == Some(&b'{') => j = expression_end(b, j + 2),
+            _ => j += 1,
+        }
+    }
+    b.len()
+}
+
+/// The end (exclusive) of a template's `${` expression whose body starts at
+/// `j`.
+fn expression_end(b: &[u8], mut j: usize) -> usize {
+    let mut depth = 1usize;
+    while j < b.len() {
+        match b[j] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return j + 1;
+                }
+            }
+            b'`' => {
+                j = template_end(b, j);
+                continue;
+            }
+            b'"' | b'\'' => {
+                j = quote_end(b, j);
+                continue;
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    b.len()
 }
 
 /// `src` with every string, template literal, comment and regex literal
@@ -272,14 +398,16 @@ fn strip_code(src: &str) -> String {
             out.extend(b[i..j].iter().map(|&ch| blank(ch)));
             i = j;
         } else if matches!(c, b'"' | b'\'' | b'`') {
-            let mut j = i + 1;
-            while j < n && b[j] != c {
-                j += if b[j] == b'\\' { 2 } else { 1 };
-            }
-            let end = (j + 1).min(n);
+            let end = if c == b'`' {
+                template_end(b, i)
+            } else {
+                quote_end(b, i)
+            };
+            let closed = end > i + 1 && b[end - 1] == c;
             out.push(c);
-            if end > i + 1 {
-                out.extend(b[i + 1..end - 1].iter().map(|&ch| blank(ch)));
+            let inner_end = if closed { end - 1 } else { end };
+            out.extend(b[i + 1..inner_end].iter().map(|&ch| blank(ch)));
+            if closed {
                 out.push(c);
             }
             i = end;
@@ -378,15 +506,15 @@ fn outside_parens(code: &str, start: usize, want: u8) -> Option<usize> {
 
 /// The changed declarations of a helper file: for each changed line, the
 /// innermost declaration around it.
-fn helper_symbols(src: &str, changed: &BTreeSet<usize>) -> BTreeSet<String> {
+fn helper_symbols(src: &str, changed: &Changes) -> BTreeSet<String> {
     let code = strip_code(src);
-    let mut decls: Vec<(usize, usize, String)> = Vec::new();
+    // (first line, last line, name, a `const`/`let`)
+    let mut decls: Vec<(usize, usize, String, bool)> = Vec::new();
     for caps in decl_re().captures_iter(&code) {
         let m = caps.get(0).expect("whole match");
-        let Some(name) = (1..=5).filter_map(|g| caps.get(g)).next() else {
+        let Some((group, name)) = (1..=5).find_map(|g| caps.get(g).map(|n| (g, n.as_str()))) else {
             continue;
         };
-        let name = name.as_str();
         if KEYWORDS.contains(&name) {
             continue;
         }
@@ -395,24 +523,54 @@ fn helper_symbols(src: &str, changed: &BTreeSet<usize>) -> BTreeSet<String> {
         let brace = outside_parens(&code, start, b'{');
         let semi = outside_parens(&code, start, b';');
         let e = match brace {
-            Some(br) if semi.is_none_or(|se| br < se) => {
-                line_of(&code, extent(&code, br, b'{', b'}').unwrap_or(code.len()))
-            }
+            Some(br) if semi.is_none_or(|se| br < se) => line_of(&code, body_end(&code, br)),
+            // A bare name followed by parentheses and no body is a call.
+            _ if group == 4 => continue,
             _ => line_of(&code, semi.unwrap_or(m.end())),
         };
-        decls.push((s, e, name.to_owned()));
+        decls.push((s, e, name.to_owned(), group == 2));
     }
+    // A `const` inside another declaration is a local, not a helper.
+    let encloses = |o: &(usize, usize, String, bool), d: &(usize, usize, String, bool)| {
+        o.0 <= d.0 && d.1 <= o.1 && (o.0, o.1) != (d.0, d.1)
+    };
+    let decls: Vec<&(usize, usize, String, bool)> = decls
+        .iter()
+        .filter(|d| !(d.3 && decls.iter().any(|o| encloses(o, d))))
+        .collect();
     let mut syms = BTreeSet::new();
-    for &l in changed {
-        if let Some(d) = decls
+    let added = changed.added.iter().map(|&l| (l, l));
+    let removed = changed
+        .removed_before
+        .iter()
+        .map(|&l| (l.saturating_sub(1), l));
+    for (above, below) in added.chain(removed) {
+        let inner = decls
             .iter()
-            .filter(|d| d.0 <= l && l <= d.1)
-            .min_by_key(|d| d.1 - d.0)
-        {
+            .filter(|d| d.0 <= above && below <= d.1)
+            .min_by_key(|d| d.1 - d.0);
+        if let Some(d) = inner {
             syms.insert(d.2.clone());
         }
     }
     syms
+}
+
+/// The closing brace of the body that opens at `brace`. A brace that opens an
+/// object type (`Promise<{ id: string }> {`, `(): { id: string } {`) is
+/// followed on its line by the real body's brace, which is taken instead.
+fn body_end(code: &str, mut brace: usize) -> usize {
+    loop {
+        let close = extent(code, brace, b'{', b'}').unwrap_or(code.len());
+        let after = (close + 1).min(code.len());
+        let rest_end = code[after..].find('\n').map_or(code.len(), |p| after + p);
+        let rest = code[after..rest_end].trim_end();
+        if rest.ends_with('{') && !rest.contains(';') {
+            brace = after + rest.len() - 1;
+            continue;
+        }
+        return close;
+    }
 }
 
 fn word(sym: &str, call: bool) -> Regex {
@@ -426,14 +584,36 @@ struct Helper {
     fixtures: bool,
 }
 
-fn test_units(
-    file: &str,
-    src: &str,
-    changed: &BTreeSet<usize>,
-    helpers: &BTreeMap<String, Helper>,
-) -> Vec<Unit> {
+/// A changed helper symbol a test can be matched on, its patterns compiled
+/// once for the whole run.
+struct Matcher {
+    name: String,
+    named: Regex,
+    called: Regex,
+    fixture: bool,
+}
+
+/// Names shorter than this match too many unrelated identifiers to pick a
+/// test by.
+const MIN_SYMBOL_LEN: usize = 4;
+
+fn matchers(helpers: &BTreeMap<String, Helper>) -> Vec<Matcher> {
+    helpers
+        .values()
+        .flat_map(|h| h.symbols.iter().map(move |sym| (h.fixtures, sym)))
+        .filter(|(_, sym)| sym.len() >= MIN_SYMBOL_LEN && !GENERIC.contains(&sym.as_str()))
+        .map(|(fixture, sym)| Matcher {
+            name: sym.clone(),
+            named: word(sym, false),
+            called: word(sym, true),
+            fixture,
+        })
+        .collect()
+}
+
+fn test_units(file: &str, src: &str, changed: &Changes, matchers: &[Matcher]) -> Vec<Unit> {
     let code = strip_code(src);
-    let src_lines: Vec<&str> = src.split('\n').collect();
+    let code_lines: Vec<&str> = code.split('\n').collect();
     let descs: Vec<(usize, usize, String)> = describe_re()
         .captures_iter(&code)
         .map(|caps| {
@@ -479,22 +659,17 @@ fn test_units(
             .map(|d| d.2.clone())
             .collect();
         name.push(title);
-        let body = src_lines
-            .get(s - 1..e.min(src_lines.len()))
+        let body = code_lines
+            .get(s - 1..e.min(code_lines.len()))
             .map(|l| l.join("\n"))
             .unwrap_or_default();
-        let own = changed.iter().any(|&l| s <= l && l <= e);
+        let own = changed.touches(s, e);
         let mut calls = BTreeSet::new();
         let mut invoked = false;
-        for helper in helpers.values() {
-            for sym in &helper.symbols {
-                if GENERIC.contains(&sym.as_str()) {
-                    continue;
-                }
-                if word(sym, false).is_match(&body) {
-                    calls.insert(sym.clone());
-                    invoked |= helper.fixtures || word(sym, true).is_match(&body);
-                }
+        for m in matchers {
+            if m.named.is_match(&body) {
+                calls.insert(m.name.clone());
+                invoked |= m.fixture || m.called.is_match(&body);
             }
         }
         if !own && !invoked {
@@ -527,11 +702,71 @@ fn test_units(
     units
 }
 
-fn span(changed: &BTreeSet<usize>) -> (usize, usize) {
-    (
-        changed.first().copied().unwrap_or(1).max(1),
-        changed.last().copied().unwrap_or(1).max(1),
-    )
+/// The lines of `code` an `import` statement spans.
+fn import_lines(code: &str) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    let mut open = false;
+    for (i, line) in code.lines().enumerate() {
+        let t = line.trim_start();
+        if !open && (t == "import" || t.starts_with("import ") || t.starts_with("import{")) {
+            open = true;
+        }
+        if open {
+            out.insert(i + 1);
+            if t.contains(" from") || t.contains(';') || t.contains('\'') || t.contains('"') {
+                open = false;
+            }
+        }
+    }
+    out
+}
+
+/// The added lines of a test file that no picked unit of it covers, leaving
+/// out blank, comment-only and import lines: `test.use`, `describe`
+/// configuration, shared constants and setup at the top of the file.
+fn leftover_lines(src: &str, changed: &Changes, picked: &[Unit]) -> Vec<usize> {
+    let code = strip_code(src);
+    let lines: Vec<&str> = code.lines().collect();
+    let imports = import_lines(&code);
+    changed
+        .added
+        .iter()
+        .copied()
+        .filter(|&l| {
+            !picked.iter().any(|u| u.start_line <= l && l <= u.end_line)
+                && !imports.contains(&l)
+                && lines.get(l - 1).is_some_and(|t| !t.trim().is_empty())
+        })
+        .collect()
+}
+
+/// `file`, a path from the diff, read in the head checkout `head`. `None` for
+/// an absolute path, a `..` or `.` part, a symlink anywhere along the path,
+/// or a file that resolves outside the checkout: the pull request chose those
+/// paths, and nothing outside its own files is read.
+#[must_use]
+pub fn read_head_file(head: &std::path::Path, file: &str) -> Option<String> {
+    use std::path::Component;
+    let rel = std::path::Path::new(file);
+    if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return None;
+    }
+    let mut at = head.to_path_buf();
+    for part in rel.components() {
+        at.push(part);
+        if std::fs::symlink_metadata(&at)
+            .ok()?
+            .file_type()
+            .is_symlink()
+        {
+            return None;
+        }
+    }
+    let real = at.canonicalize().ok()?;
+    if !real.starts_with(head.canonicalize().ok()?) {
+        return None;
+    }
+    std::fs::read_to_string(real).ok()
 }
 
 /// The units of `diff`, reading each changed file at the head with
@@ -580,13 +815,32 @@ pub fn pick_units(
         })
         .collect();
 
+    let matchers = matchers(&helpers);
     let mut units = Vec::new();
     for (file, src) in &tests {
-        let picked = test_units(file, src, &changed[*file], &helpers);
-        if picked.is_empty() {
+        let picked = test_units(file, src, &changed[*file], &matchers);
+        let left = leftover_lines(src, &changed[*file], &picked);
+        if picked.is_empty() && left.is_empty() {
             uncovered.insert((*file).clone());
         }
         units.extend(picked);
+        if let (Some(&first), Some(&last)) = (left.first(), left.last()) {
+            let listed: Vec<String> = left.iter().map(ToString::to_string).collect();
+            units.push(Unit {
+                file: (*file).clone(),
+                name: format!("setup lines of {file}"),
+                kind: UnitKind::SpecSetup,
+                start_line: first,
+                end_line: last,
+                reason: format!(
+                    "changed lines of this spec file outside every picked test or hook: {}",
+                    listed.join(", ")
+                ),
+                body_changed: true,
+                helpers_called: Vec::new(),
+                symbols: Vec::new(),
+            });
+        }
     }
     let covered: BTreeSet<&String> = units.iter().flat_map(|u| &u.helpers_called).collect();
     let mut rest = Vec::new();
@@ -600,7 +854,7 @@ pub fn pick_units(
         if left.is_empty() && !helper.symbols.is_empty() {
             continue;
         }
-        let (start_line, end_line) = span(&changed[file]);
+        let (start_line, end_line) = changed[file].span();
         let reason = if left.is_empty() {
             "a changed file with no declaration the picker could name".to_owned()
         } else {
@@ -622,7 +876,7 @@ pub fn pick_units(
         });
     }
     for file in configs {
-        let (start_line, end_line) = span(&changed[file]);
+        let (start_line, end_line) = changed[file].span();
         rest.push(Unit {
             file: file.clone(),
             name: format!("changed config {file}"),
@@ -954,6 +1208,14 @@ test('after', async () => {});
                     18,
                     18,
                     true
+                ),
+                (
+                    "src/widgets.spec.ts".into(),
+                    "spec-setup",
+                    "setup lines of src/widgets.spec.ts".into(),
+                    3,
+                    11,
+                    true
                 )
             ]
         );
@@ -1007,6 +1269,310 @@ test('after', async () => {});
     }
 
     #[test]
+    fn a_head_file_is_read_only_inside_the_checkout_and_never_through_a_symlink() {
+        let root = std::env::temp_dir().join(format!("tribunal-units-head-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let head = root.join("head");
+        std::fs::create_dir_all(head.join("tests")).unwrap();
+        std::fs::write(root.join("outside.txt"), "secret").unwrap();
+        std::fs::write(head.join("tests/a.spec.ts"), "test('a', () => {});\n").unwrap();
+        std::os::unix::fs::symlink(root.join("outside.txt"), head.join("tests/link.spec.ts"))
+            .unwrap();
+        std::os::unix::fs::symlink(&root, head.join("up")).unwrap();
+        std::os::unix::fs::symlink(
+            head.join("tests/a.spec.ts"),
+            head.join("tests/inner.spec.ts"),
+        )
+        .unwrap();
+        assert_eq!(
+            read_head_file(&head, "tests/a.spec.ts").as_deref(),
+            Some("test('a', () => {});\n")
+        );
+        for bad in [
+            "tests/link.spec.ts",
+            "tests/inner.spec.ts",
+            "up/outside.txt",
+            "../outside.txt",
+            "tests/../../outside.txt",
+            "/etc/hosts",
+            "tests/missing.spec.ts",
+        ] {
+            assert_eq!(read_head_file(&head, bad), None, "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_body_brace_is_found_past_an_object_type_in_a_generic_or_return_type() {
+        let src = "\
+export async function loadWidget(id: string): Promise<{ name: string }> {
+  const res = await fetch(`/api/widgets/${id}`);
+  return res.json();
+}
+
+export function shape(): { name: string } {
+  return { name: 'w' };
+}
+";
+        let diff = section("src/helpers/load.ts", 3, &["-  return {};", "+  return res.json();"])
+            + &section("src/helpers/load.ts", 7, &["-  return {};", "+  return { name: 'w' };"])
+                .replace("diff --git a/src/helpers/load.ts b/src/helpers/load.ts\n--- a/src/helpers/load.ts\n+++ b/src/helpers/load.ts\n", "");
+        let p = pick_units(&diff, files(&[("src/helpers/load.ts", src)]), 25);
+        assert_eq!(p.units[0].symbols, ["loadWidget", "shape"]);
+    }
+
+    #[test]
+    fn a_nested_template_literal_and_a_stray_quote_do_not_break_test_ranges() {
+        let src = "\
+import { test } from '@playwright/test';
+
+function isDraft(x) {
+  return /don't/.test(x);
+}
+
+test('first', async ({ page }) => {
+  const label = `${wrap(`(`)} draft`;
+  await page.goto('/');
+});
+
+test('second', async () => {});
+";
+        let p = pick_units(
+            &added("src/a.spec.ts", src),
+            files(&[("src/a.spec.ts", src)]),
+            25,
+        );
+        let tests: Vec<(String, usize, usize)> = p
+            .units
+            .iter()
+            .filter(|u| u.kind == UnitKind::Test)
+            .map(|u| (u.name.clone(), u.start_line, u.end_line))
+            .collect();
+        assert_eq!(
+            tests,
+            [("first".to_owned(), 7, 10), ("second".to_owned(), 12, 12)]
+        );
+    }
+
+    #[test]
+    fn a_helper_named_only_in_a_comment_or_string_or_with_a_short_name_picks_no_test() {
+        let helpers = "\
+export async function openWidgets(page) {
+  await page.goto('/widgets');
+}
+
+export function go(page) {
+  return page.goto('/');
+}
+";
+        let spec = "\
+import { test } from '@playwright/test';
+
+test('mentions', async ({ page }) => {
+  // openWidgets(page) used to run here
+  await page.goto('openWidgets(page)');
+});
+
+test('short', async ({ page }) => {
+  await go(page);
+});
+";
+        let diff = section("src/helpers/widgets.ts", 2, &["-  await page.goto('/');", "+  await page.goto('/widgets');"])
+            + &section("src/helpers/widgets.ts", 6, &["-  return page;", "+  return page.goto('/');"])
+                .replace("diff --git a/src/helpers/widgets.ts b/src/helpers/widgets.ts\n--- a/src/helpers/widgets.ts\n+++ b/src/helpers/widgets.ts\n", "")
+            + &section("src/a.spec.ts", 1, &["-import { test } from '@playwright/test'", "+import { test } from '@playwright/test';"]);
+        let p = pick_units(
+            &diff,
+            files(&[("src/helpers/widgets.ts", helpers), ("src/a.spec.ts", spec)]),
+            25,
+        );
+        assert_eq!(
+            p.units.iter().map(|u| u.kind.as_str()).collect::<Vec<_>>(),
+            ["helper"],
+            "{:?}",
+            summary(&p)
+        );
+        assert_eq!(p.units[0].symbols, ["go", "openWidgets"]);
+    }
+
+    #[test]
+    fn a_changed_local_const_or_call_is_attributed_to_its_function() {
+        let src = "\
+export async function seedWidget(request) {
+  const body = { name: 'w' };
+  logStep('seed');
+  await request.post('/api/widgets', { data: body });
+}
+";
+        let diff = section(
+            "src/helpers/seed.ts",
+            2,
+            &[
+                "-  const body = {};",
+                "+  const body = { name: 'w' };",
+                "+  logStep('seed');",
+            ],
+        );
+        let p = pick_units(&diff, files(&[("src/helpers/seed.ts", src)]), 25);
+        assert_eq!(p.units[0].symbols, ["seedWidget"]);
+    }
+
+    #[test]
+    fn a_quoted_diff_path_is_unquoted_as_git_writes_it() {
+        let src = "test('café', async () => {});\n";
+        let diff = "diff --git \"a/tests/caf\\303\\251 \\\"x\\\".spec.ts\" \"b/tests/caf\\303\\251 \\\"x\\\".spec.ts\"\n--- \"a/tests/caf\\303\\251 \\\"x\\\".spec.ts\"\n+++ \"b/tests/caf\\303\\251 \\\"x\\\".spec.ts\"\n@@ -1,1 +1,1 @@\n-test('cafe', async () => {});\n+test('café', async () => {});\n";
+        let p = pick_units(diff, files(&[("tests/café \"x\".spec.ts", src)]), 25);
+        assert_eq!(
+            p.units.iter().map(|u| u.file.as_str()).collect::<Vec<_>>(),
+            ["tests/café \"x\".spec.ts"],
+            "{:?} uncovered {:?}",
+            summary(&p),
+            p.uncovered_files
+        );
+        assert_eq!(unquote_c("\"a\\tb\\\\c\""), "a\tb\\c");
+    }
+
+    const TWO_TESTS: &str = "\
+import { test } from '@playwright/test';
+
+test('first', async () => {
+  await Promise.resolve();
+});
+test('second', async () => {
+  await Promise.resolve();
+});
+";
+
+    #[test]
+    fn a_deleted_test_does_not_mark_the_test_right_after_it() {
+        let diff = section(
+            "src/a.spec.ts",
+            5,
+            &[
+                " });",
+                "-test('gone', async () => {",
+                "-  await Promise.resolve();",
+                "-});",
+                " test('second', async () => {",
+            ],
+        );
+        let p = pick_units(&diff, files(&[("src/a.spec.ts", TWO_TESTS)]), 25);
+        assert!(p.units.is_empty(), "{:?}", summary(&p));
+    }
+
+    #[test]
+    fn a_line_deleted_at_the_end_of_a_body_marks_that_test() {
+        let diff = section(
+            "src/a.spec.ts",
+            4,
+            &[
+                "   await Promise.resolve();",
+                "-  await expect(page).toHaveTitle('Widgets');",
+                " });",
+            ],
+        );
+        let p = pick_units(&diff, files(&[("src/a.spec.ts", TWO_TESTS)]), 25);
+        assert_eq!(
+            summary(&p),
+            [("src/a.spec.ts".into(), "test", "first".into(), 3, 5, true)]
+        );
+    }
+
+    #[test]
+    fn a_deleted_helper_does_not_mark_the_declaration_right_after_it() {
+        let src = "\
+export async function openWidgets(page) {
+  await page.goto('/widgets');
+}
+export function widgetName(n) {
+  return `widget-${n}`;
+}
+";
+        let diff = section(
+            "src/helpers/widgets.ts",
+            3,
+            &[
+                " }",
+                "-export function oldName(n) {",
+                "-  return n;",
+                "-}",
+                " export function widgetName(n) {",
+            ],
+        );
+        let p = pick_units(&diff, files(&[("src/helpers/widgets.ts", src)]), 25);
+        assert_eq!(p.units.len(), 1, "{:?}", summary(&p));
+        assert!(p.units[0].symbols.is_empty(), "{:?}", p.units[0].symbols);
+    }
+
+    const SETUP_SPEC: &str = "\
+import { test, expect } from '@playwright/test';
+
+const BASE = '/widgets';
+
+test.describe('Widgets', () => {
+  test.use({ storageState: 'admin.json' });
+
+  test('lists widgets', async ({ page }) => {
+    await page.goto(BASE);
+  });
+});
+";
+
+    #[test]
+    fn changed_lines_outside_every_picked_test_get_one_spec_setup_unit() {
+        let p = pick_units(
+            &added("src/a.spec.ts", SETUP_SPEC),
+            files(&[("src/a.spec.ts", SETUP_SPEC)]),
+            25,
+        );
+        assert_eq!(
+            summary(&p),
+            [
+                (
+                    "src/a.spec.ts".into(),
+                    "test",
+                    "Widgets > lists widgets".into(),
+                    8,
+                    10,
+                    true
+                ),
+                (
+                    "src/a.spec.ts".into(),
+                    "spec-setup",
+                    "setup lines of src/a.spec.ts".into(),
+                    3,
+                    11,
+                    true
+                ),
+            ]
+        );
+        assert!(
+            p.units[1].reason.contains("3, 5, 6, 11"),
+            "{}",
+            p.units[1].reason
+        );
+    }
+
+    #[test]
+    fn an_import_or_blank_line_left_over_makes_no_spec_setup_unit() {
+        let diff = section(
+            "src/a.spec.ts",
+            1,
+            &[
+                "-import { test } from '@playwright/test';",
+                "+import { test, expect } from '@playwright/test';",
+                " ",
+            ],
+        ) + &section("src/a.spec.ts", 9, &["-    await page.goto('/');", "+    await page.goto(BASE);"])
+            .replace("diff --git a/src/a.spec.ts b/src/a.spec.ts\n--- a/src/a.spec.ts\n+++ b/src/a.spec.ts\n", "");
+        let p = pick_units(&diff, files(&[("src/a.spec.ts", SETUP_SPEC)]), 25);
+        assert_eq!(
+            p.units.iter().map(|u| u.kind.as_str()).collect::<Vec<_>>(),
+            ["test"]
+        );
+    }
+
+    #[test]
     fn a_renamed_spec_keeps_its_tests_as_units_under_the_new_path() {
         let diff = "diff --git a/src/old.spec.ts b/src/widgets.spec.ts\nsimilarity index 92%\nrename from src/old.spec.ts\nrename to src/widgets.spec.ts\n--- a/src/old.spec.ts\n+++ b/src/widgets.spec.ts\n@@ -6,1 +6,1 @@\n-    await page.goto('/old');\n+    await page.goto('/widgets');\n";
         let p = pick_units(diff, files(&[("src/widgets.spec.ts", SPEC)]), 25);
@@ -1024,7 +1590,7 @@ test('after', async () => {});
     }
 
     #[test]
-    fn tests_with_computed_titles_or_built_by_a_helper_leave_their_file_uncovered() {
+    fn tests_with_computed_titles_or_built_by_a_helper_get_a_spec_setup_unit() {
         let looped = "\
 import { test } from '@playwright/test';
 
@@ -1048,11 +1614,59 @@ widgetSuite('archive', { retries: 2 });
             ]),
             25,
         );
-        assert!(p.units.is_empty(), "{:?}", summary(&p));
+        let got: Vec<(&str, &str, usize, usize)> = p
+            .units
+            .iter()
+            .map(|u| (u.file.as_str(), u.kind.as_str(), u.start_line, u.end_line))
+            .collect();
         assert_eq!(
-            p.uncovered_files,
-            ["tests/built.spec.ts", "tests/looped.spec.ts"]
+            got,
+            [
+                ("tests/built.spec.ts", "spec-setup", 3, 3),
+                ("tests/looped.spec.ts", "spec-setup", 3, 7),
+            ]
         );
+        assert!(p.uncovered_files.is_empty(), "{:?}", p.uncovered_files);
+    }
+
+    #[test]
+    fn a_test_file_whose_only_change_is_its_setup_gets_a_spec_setup_unit() {
+        let diff = section(
+            "src/a.spec.ts",
+            6,
+            &[
+                "-  test.use({ storageState: 'user.json' });",
+                "+  test.use({ storageState: 'admin.json' });",
+            ],
+        );
+        let p = pick_units(&diff, files(&[("src/a.spec.ts", SETUP_SPEC)]), 25);
+        assert_eq!(
+            summary(&p),
+            [(
+                "src/a.spec.ts".into(),
+                "spec-setup",
+                "setup lines of src/a.spec.ts".into(),
+                6,
+                6,
+                true
+            )]
+        );
+        assert!(p.uncovered_files.is_empty());
+    }
+
+    #[test]
+    fn a_test_file_changed_only_in_its_imports_stays_uncovered() {
+        let diff = section(
+            "src/a.spec.ts",
+            1,
+            &[
+                "-import { test } from '@playwright/test';",
+                "+import { test, expect } from '@playwright/test';",
+            ],
+        );
+        let p = pick_units(&diff, files(&[("src/a.spec.ts", SETUP_SPEC)]), 25);
+        assert!(p.units.is_empty(), "{:?}", summary(&p));
+        assert_eq!(p.uncovered_files, ["src/a.spec.ts"]);
     }
 
     #[test]

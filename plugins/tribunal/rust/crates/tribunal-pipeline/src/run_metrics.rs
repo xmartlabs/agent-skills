@@ -116,6 +116,18 @@ pub fn lens_mode_name(m: crate::run::LensModeChoice) -> &'static str {
     }
 }
 
+/// The row's `lensModeSource`.
+#[must_use]
+pub fn lens_mode_source_name(m: crate::run::LensModeChoice) -> &'static str {
+    if m.units_fallback {
+        "units-fallback"
+    } else if m.auto {
+        "auto"
+    } else {
+        "flag"
+    }
+}
+
 /// The row's units fields, `null` outside `--lens-mode units`.
 #[must_use]
 pub fn units_fields(units: Option<&crate::run::UnitsOutcome>) -> Value {
@@ -235,7 +247,7 @@ pub fn metrics_scope(
             .map_or(Value::Null, |m| json!(lens_mode_name(m))),
         lens_mode_source: review
             .lens_mode
-            .map_or(Value::Null, |m| json!(if m.auto { "auto" } else { "flag" })),
+            .map_or(Value::Null, |m| json!(lens_mode_source_name(m))),
         units: units_fields(review.units.as_ref()),
         per_group_churn: json!(plan.per_group_churn),
         use_codex_head: panel.use_codex,
@@ -1035,11 +1047,29 @@ mod tests {
                 plain,
                 auto: false,
                 units,
+                units_fallback: false,
             })
         };
         assert_eq!(named(false, true), "units");
         assert_eq!(named(true, false), "plain");
         assert_eq!(named(false, false), "methodology");
+    }
+
+    #[test]
+    fn a_units_run_that_fell_back_is_recorded_as_methodology_from_units_fallback() {
+        use crate::run::LensModeChoice;
+        let fell_back = LensModeChoice {
+            units_fallback: true,
+            ..LensModeChoice::default()
+        };
+        assert_eq!(lens_mode_name(fell_back), "methodology");
+        assert_eq!(lens_mode_source_name(fell_back), "units-fallback");
+        let auto = LensModeChoice {
+            auto: true,
+            ..LensModeChoice::default()
+        };
+        assert_eq!(lens_mode_source_name(auto), "auto");
+        assert_eq!(lens_mode_source_name(LensModeChoice::default()), "flag");
     }
 
     #[test]
