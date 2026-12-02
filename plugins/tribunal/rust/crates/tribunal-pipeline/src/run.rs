@@ -278,7 +278,7 @@ fn pick_run_units(rt: &Runtime, args: &RunArgs, rc: &ReviewContext) -> Result<Pi
 /// What a units run logs about its units and its checkouts.
 fn units_logs(picked: &PickedUnits, max: usize, checkouts: usize) -> Vec<String> {
     let mut out = vec![format!(
-        "Lens mode units: {} unit(s) picked from the diff, {} dispatched (one checklist dispatch per unit, the config files in one), in place of the lenses; the scenario questions, when asked for, keep the methodology setup.",
+        "Lens mode units: {} unit(s) picked from the diff, {} dispatched (one checklist dispatch per test, hook and setup lines, the helper files in one and the config files in one), in place of the lenses; the scenario questions, when asked for, keep the methodology setup.",
         picked.units.len() + picked.not_reached.len(),
         dispatch_groups(&picked.units).len()
     )];
@@ -3759,6 +3759,60 @@ mod units_tests {
             "{line}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn helper_units_go_out_in_one_dispatch_and_keep_their_own_attribution() {
+        let helper = |file: &str, start: usize, end: usize| Unit {
+            file: file.into(),
+            name: format!("changed helpers in {file}"),
+            kind: UnitKind::Helper,
+            start_line: start,
+            end_line: end,
+            reason: "changed symbols no picked test references: open".into(),
+            body_changed: true,
+            helpers_called: Vec::new(),
+            symbols: Vec::new(),
+        };
+        let mut us = units();
+        us.push(helper("src/helpers/forms.ts", 10, 20));
+        let picked = PickedUnits {
+            units: us.clone(),
+            ..PickedUnits::default()
+        };
+        let input = UnitsInput {
+            picked: &picked,
+            context: "Title: t",
+            anchor_note: String::new(),
+            rules: vec![(
+                ".claude/rules/forms.md".into(),
+                vec!["src/helpers/forms.ts".into()],
+            )],
+        };
+        let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", None);
+        assert_eq!(d.tasks.len(), 2, "the test, then both helpers together");
+        assert!(d.tasks[1].prompt.contains("`src/helpers/widgets.ts`"));
+        assert!(d.tasks[1].prompt.contains("`src/helpers/forms.ts`"));
+        assert!(d.tasks[1].prompt.contains("- .claude/rules/forms.md"));
+        assert_eq!(
+            d.slots[1].files,
+            Some(vec![
+                "src/helpers/widgets.ts".to_owned(),
+                "src/helpers/forms.ts".to_owned()
+            ])
+        );
+        let mut answers = vec![
+            Some(json!({"findings": []})),
+            Some(json!({"findings": [
+                {"file": "src/helpers/forms.ts", "line": 12, "title": "c: no cleanup"},
+                {"file": "src/helpers/widgets.ts", "line": 3, "title": "b: filter too wide"},
+            ]})),
+        ];
+        mark_unit_findings(&mut answers, &us);
+        let file_of =
+            |f: usize| answers[1].as_ref().unwrap()["findings"][f]["unit"]["file"].clone();
+        assert_eq!(file_of(0), json!("src/helpers/forms.ts"));
+        assert_eq!(file_of(1), json!("src/helpers/widgets.ts"));
     }
 }
 

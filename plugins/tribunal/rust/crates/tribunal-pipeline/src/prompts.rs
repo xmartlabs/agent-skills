@@ -423,8 +423,9 @@ fn unit_prompt_head(
     )
 }
 
-/// `--lens-mode units`: the one request for all of a run's changed config
-/// files, each listed with its lines and why it was picked.
+/// `--lens-mode units`: the one request for all of a run's changed helper
+/// files, or all its config files, each listed with its lines and why it was
+/// picked.
 #[must_use]
 pub fn unit_group_prompt(
     pr: &Value,
@@ -444,8 +445,16 @@ pub fn unit_group_prompt(
             )
         })
         .collect();
+    let what = if units
+        .first()
+        .is_some_and(|u| u.kind == crate::units::UnitKind::Helper)
+    {
+        "helper"
+    } else {
+        "config"
+    };
     format!(
-        "{}<unit>\nThe changed config files of this pull request, reviewed together:\n{}\n</unit>\n\n{}{INFRA_SCOPE} Answer the checklist for each file, and give each defect the file it is in.\n\n{UNIT_CHECKLIST}",
+        "{}<unit>\nThe changed {what} files of this pull request, reviewed together:\n{}\n</unit>\n\n{}{INFRA_SCOPE} Answer the checklist for each file, and give each defect the file it is in.\n\n{UNIT_CHECKLIST}",
         unit_prompt_head(pr, repo, context_block, diff_block, anchor_note),
         listed.join("\n"),
         rule_refs(rules),
@@ -812,6 +821,36 @@ Other repo text.
             &[],
         );
         assert!(!none.contains("Read the ones that bear"), "{none}");
+    }
+
+    #[test]
+    fn a_helper_group_prompt_names_helper_files_and_lists_their_rules() {
+        let mut a = unit(crate::units::UnitKind::Helper);
+        a.file = "src/helpers/a.ts".into();
+        a.reason = "changed symbols no picked test references: openA".into();
+        let mut b = a.clone();
+        b.file = "src/helpers/b.ts".into();
+        b.reason = "changed symbols no picked test references: openB".into();
+        let p = unit_group_prompt(
+            &json!(7),
+            "acme/web-app",
+            "",
+            "DIFF",
+            &[&a, &b],
+            "",
+            &[".claude/rules/helpers.md".to_owned()],
+        );
+        for want in [
+            "The changed helper files of this pull request, reviewed together:",
+            "- `src/helpers/a.ts`, lines 9-12: changed symbols no picked test references: openA",
+            "- `src/helpers/b.ts`, lines 9-12: changed symbols no picked test references: openB",
+            "infrastructure every test that uses it depends on",
+            "Answer the checklist for each file, and give each defect the file it is in.",
+            "- .claude/rules/helpers.md",
+        ] {
+            assert!(p.contains(want), "{want}\n---\n{p}");
+        }
+        assert!(!p.contains("config files"), "{p}");
     }
 
     #[test]

@@ -741,20 +741,27 @@ fn leftover_lines(src: &str, changed: &Changes, picked: &[Unit]) -> Vec<usize> {
 }
 
 /// The dispatches a run's units go out in, as indexes into `units`: one per
-/// unit, except that every config unit shares one dispatch, placed where the
-/// first config unit is.
+/// test, hook or setup-lines unit, one for every helper unit together and one
+/// for every config unit together, each group where its first unit is.
 #[must_use]
 pub fn dispatch_groups(units: &[Unit]) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut config: Option<usize> = None;
+    let (mut helper, mut config): (Option<usize>, Option<usize>) = (None, None);
     for (i, u) in units.iter().enumerate() {
-        match (u.kind, config) {
-            (UnitKind::Config, Some(g)) => groups[g].push(i),
-            (UnitKind::Config, None) => {
-                config = Some(groups.len());
+        let shared = match u.kind {
+            UnitKind::Helper => &mut helper,
+            UnitKind::Config => &mut config,
+            _ => {
+                groups.push(vec![i]);
+                continue;
+            }
+        };
+        match *shared {
+            Some(g) => groups[g].push(i),
+            None => {
+                *shared = Some(groups.len());
                 groups.push(vec![i]);
             }
-            _ => groups.push(vec![i]),
         }
     }
     groups
@@ -1475,7 +1482,19 @@ export async function seedWidget(request) {
         assert_eq!(
             dispatch_groups(&units),
             [vec![0], vec![1, 3], vec![2], vec![4]],
-            "one dispatch per test, hook, setup lines and helper; the configs in one"
+            "one dispatch per test, hook and setup lines; the configs in one"
+        );
+        let helpers = [
+            u("src/helpers/a.ts", UnitKind::Helper),
+            u("src/a.spec.ts", UnitKind::Test),
+            u(".env.sample", UnitKind::Config),
+            u("src/helpers/b.ts", UnitKind::Helper),
+            u("src/b.spec.ts", UnitKind::Hook),
+        ];
+        assert_eq!(
+            dispatch_groups(&helpers),
+            [vec![0, 3], vec![1], vec![2], vec![4]],
+            "every helper in one dispatch, at the first helper's place"
         );
         assert_eq!(dispatch_groups(&units[..1]), [vec![0]]);
         assert!(dispatch_groups(&[]).is_empty());
