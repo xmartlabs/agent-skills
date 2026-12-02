@@ -234,6 +234,79 @@ pub fn plain_lens_system(conventions: Option<&str>) -> String {
     }
 }
 
+/// The blocks of a conventions file (as load-conventions renders it) that a
+/// unit reads: rules scoped by a `paths:` frontmatter to a file this PR
+/// changes. Rules that always apply, every `CLAUDE.md` and the other
+/// repositories' sources are left out. Each block keeps its markers.
+#[must_use]
+pub fn scoped_rules(conventions: &str) -> Vec<(String, String)> {
+    const OPEN: &str = "===== FILE: ";
+    let mut out = Vec::new();
+    let mut rest = conventions;
+    while let Some(start) = rest.find(OPEN) {
+        let block = &rest[start..];
+        let header_end = block.find('\n').unwrap_or(block.len());
+        let header = &block[OPEN.len()..header_end];
+        let Some((path, why)) = header.split_once(" (") else {
+            rest = &block[header_end..];
+            continue;
+        };
+        let close = format!("===== END FILE: {path} =====");
+        let Some(end) = block.find(&close) else {
+            break;
+        };
+        let scoped = why.starts_with("applies because this PR changes");
+        let claude_md = path.rsplit('/').next() == Some("CLAUDE.md");
+        if scoped && !claude_md {
+            out.push((path.to_owned(), block[..end + close.len()].to_owned()));
+        }
+        rest = &block[end + close.len()..];
+    }
+    out
+}
+
+/// [`scoped_rules`] with each rule's `paths:` globs, read from the
+/// frontmatter the block carries. A rule whose globs cannot be read is left
+/// out.
+#[must_use]
+pub fn rule_scopes(conventions: &str) -> Vec<(String, Vec<String>)> {
+    scoped_rules(conventions)
+        .into_iter()
+        .filter_map(|(path, block)| {
+            let body = block.split_once('\n').map_or("", |(_, b)| b);
+            let globs = tribunal_context::load_conventions::scope_of(body).ok()??;
+            Some((path, globs))
+        })
+        .collect()
+}
+
+/// The rules among `scopes` whose globs match any of `files`, in order.
+#[must_use]
+pub fn rules_for(scopes: &[(String, Vec<String>)], files: &[&str]) -> Vec<String> {
+    scopes
+        .iter()
+        .filter(|(_, globs)| {
+            globs.iter().any(|g| {
+                tribunal_context::load_conventions::Glob::compile(g)
+                    .is_ok_and(|re| files.iter().any(|f| re.test(f)))
+            })
+        })
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+/// The lines that point a unit to its rules, empty without any.
+fn rule_refs(rules: &[String]) -> String {
+    if rules.is_empty() {
+        return String::new();
+    }
+    let listed: Vec<String> = rules.iter().map(|r| format!("- {r}")).collect();
+    format!(
+        "Repository rules scoped to this unit's files, in the working directory:\n{}\nRead the ones that bear on this unit before answering the checklist.\n\n",
+        listed.join("\n")
+    )
+}
+
 /// Largest PR, in changed lines (`rc.plan.churn`, before any split), that
 /// `--lens-mode auto` gives the plain lens. Chosen by the operator on 2026-12-01.
 pub const PLAIN_LENS_MAX_LINES: f64 = 400.0;
@@ -309,6 +382,7 @@ pub fn unit_prompt(
     diff_block: &str,
     unit: &crate::units::Unit,
     anchor_note: &str,
+    rules: &[String],
 ) -> String {
     let scope = match unit.kind {
         crate::units::UnitKind::Helper
@@ -317,7 +391,7 @@ pub fn unit_prompt(
         _ => "Read the unit's code and every helper, fixture, page object and config it reaches, at the head commit, and judge it as a test: does it prove what it claims, safely?",
     };
     format!(
-        "{}<unit>\n{} `{}` in {}, lines {}-{}.\nPicked because {}.\n</unit>\n\n{scope}\n\n{UNIT_CHECKLIST}",
+        "{}<unit>\n{} `{}` in {}, lines {}-{}.\nPicked because {}.\n</unit>\n\n{}{scope}\n\n{UNIT_CHECKLIST}",
         unit_prompt_head(pr, repo, context_block, diff_block, anchor_note),
         unit.kind.as_str(),
         unit.name,
@@ -325,6 +399,7 @@ pub fn unit_prompt(
         unit.start_line,
         unit.end_line,
         unit.reason,
+        rule_refs(rules),
     )
 }
 
@@ -348,39 +423,6 @@ fn unit_prompt_head(
     )
 }
 
-/// `--lens-mode units`: the one request for the picked tests, hooks and setup
-/// lines of one test file, each listed with its kind, lines and why it was
-/// picked.
-#[must_use]
-pub fn unit_file_prompt(
-    pr: &Value,
-    repo: &str,
-    context_block: &str,
-    diff_block: &str,
-    units: &[&crate::units::Unit],
-    anchor_note: &str,
-) -> String {
-    let listed: Vec<String> = units
-        .iter()
-        .map(|u| {
-            format!(
-                "- {} `{}`, lines {}-{}: {}",
-                u.kind.as_str(),
-                u.name,
-                u.start_line,
-                u.end_line,
-                u.reason
-            )
-        })
-        .collect();
-    let file = units.first().map_or("", |u| u.file.as_str());
-    format!(
-        "{}<unit>\nThe picked units of {file}, reviewed together:\n{}\n</unit>\n\nRead each unit's code and every helper, fixture, page object and config it reaches, at the head commit, and judge it as a test: does it prove what it claims, safely? For setup lines, take how the tests rely on them as the claim they must live up to. Answer the full checklist for each unit in turn, and name the test it belongs to in the defect's title or description.\n\n{UNIT_CHECKLIST}",
-        unit_prompt_head(pr, repo, context_block, diff_block, anchor_note),
-        listed.join("\n"),
-    )
-}
-
 /// `--lens-mode units`: the one request for all of a run's changed config
 /// files, each listed with its lines and why it was picked.
 #[must_use]
@@ -391,6 +433,7 @@ pub fn unit_group_prompt(
     diff_block: &str,
     units: &[&crate::units::Unit],
     anchor_note: &str,
+    rules: &[String],
 ) -> String {
     let listed: Vec<String> = units
         .iter()
@@ -402,9 +445,10 @@ pub fn unit_group_prompt(
         })
         .collect();
     format!(
-        "{}<unit>\nThe changed config files of this pull request, reviewed together:\n{}\n</unit>\n\n{INFRA_SCOPE} Answer the checklist for each file, and give each defect the file it is in.\n\n{UNIT_CHECKLIST}",
+        "{}<unit>\nThe changed config files of this pull request, reviewed together:\n{}\n</unit>\n\n{}{INFRA_SCOPE} Answer the checklist for each file, and give each defect the file it is in.\n\n{UNIT_CHECKLIST}",
         unit_prompt_head(pr, repo, context_block, diff_block, anchor_note),
         listed.join("\n"),
+        rule_refs(rules),
     )
 }
 
@@ -590,6 +634,7 @@ mod tests {
             "DIFF HERE",
             &unit(UnitKind::Test),
             "",
+            &[],
         );
         for want in [
             "pull request #7 of acme/web-app",
@@ -611,6 +656,7 @@ mod tests {
             "D",
             &unit(UnitKind::Helper),
             "",
+            &[],
         );
         assert!(
             helper.contains("helper `Widgets > creates a widget`"),
@@ -658,46 +704,114 @@ mod tests {
         assert!(rules.contains("at least 10 characters"), "{rules}");
     }
 
+    const CONVENTIONS: &str = "# Repository conventions: acme/web-app at main
+
+These are the repository's own convention files.
+
+Scoped rules left out, because this PR changes no path they apply to: .claude/rules/api.md.
+
+===== FILE: CLAUDE.md (always applies) =====
+Whole-repo guide.
+===== END FILE: CLAUDE.md =====
+
+===== FILE: .claude/rules/general.md (always applies) =====
+Unscoped rule.
+===== END FILE: .claude/rules/general.md =====
+
+===== FILE: .claude/rules/tests.md (applies because this PR changes tests/widgets.spec.ts) =====
+---
+paths:
+  - tests/**
+---
+Wait on the response, not a timeout.
+===== END FILE: .claude/rules/tests.md =====
+
+===== FILE: tests/CLAUDE.md (applies because this PR changes tests/widgets.spec.ts) =====
+Nested guide.
+===== END FILE: tests/CLAUDE.md =====
+
+===== FILE: .claude/rules/fixtures.md (applies because this PR changes fixtures/base.ts) =====
+---
+paths: [\"fixtures/**\", \"playwright.config.ts\"]
+---
+Clean up what a fixture writes.
+===== END FILE: .claude/rules/fixtures.md =====
+
+# Sources from acme/api
+Other repo text.
+";
+
     #[test]
-    fn a_spec_file_prompt_lists_each_unit_and_asks_for_the_checklist_per_unit() {
-        let mut a = unit(crate::units::UnitKind::Test);
-        a.name = "Widgets > creates a widget".into();
-        let mut b = unit(crate::units::UnitKind::Hook);
-        b.name = "Widgets > beforeEach".into();
-        b.start_line = 3;
-        b.end_line = 5;
-        let mut c = unit(crate::units::UnitKind::SpecSetup);
-        c.name = "setup lines of src/widgets.spec.ts".into();
-        c.start_line = 1;
-        c.end_line = 2;
-        c.reason = "changed lines outside every picked test".into();
+    fn the_units_keep_only_the_scoped_rules_that_match_the_changed_files() {
+        let rules = scoped_rules(CONVENTIONS);
+        let paths: Vec<&str> = rules.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(
+            paths,
+            [".claude/rules/tests.md", ".claude/rules/fixtures.md"]
+        );
+        assert!(rules[0].1.contains("Wait on the response, not a timeout."));
+        assert!(rules[0].1.starts_with("===== FILE: .claude/rules/tests.md"));
+        assert!(rules[0]
+            .1
+            .ends_with("===== END FILE: .claude/rules/tests.md ====="));
+        let scopes = rule_scopes(CONVENTIONS);
+        assert_eq!(
+            scopes,
+            [
+                (
+                    ".claude/rules/tests.md".to_owned(),
+                    vec!["tests/**".to_owned()]
+                ),
+                (
+                    ".claude/rules/fixtures.md".to_owned(),
+                    vec!["fixtures/**".to_owned(), "playwright.config.ts".to_owned()]
+                ),
+            ]
+        );
+        assert_eq!(
+            rules_for(&scopes, &["tests/widgets.spec.ts"]),
+            [".claude/rules/tests.md"]
+        );
+        assert_eq!(
+            rules_for(&scopes, &[".env.sample", "playwright.config.ts"]),
+            [".claude/rules/fixtures.md"]
+        );
+        assert!(rules_for(&scopes, &["src/helpers/widgets.ts"]).is_empty());
+        assert!(scoped_rules("no conventions here").is_empty());
+    }
+
+    #[test]
+    fn a_unit_prompt_points_to_its_rules_by_path_and_inlines_none() {
         let context = plain_lens_context("t", "d");
-        let p = unit_file_prompt(
+        let rules = vec![
+            ".claude/rules/tests.md".to_owned(),
+            ".claude/rules/fixtures.md".to_owned(),
+        ];
+        let p = unit_prompt(
             &json!(7),
             "acme/web-app",
             &context,
             "DIFF",
-            &[&a, &b, &c],
-            "NOTE",
+            &unit(crate::units::UnitKind::Test),
+            "",
+            &rules,
         );
-        for want in [
-            "src/widgets.spec.ts",
-            "- test `Widgets > creates a widget`, lines 9-12: its own lines changed",
-            "- hook `Widgets > beforeEach`, lines 3-5: its own lines changed",
-            "- spec-setup `setup lines of src/widgets.spec.ts`, lines 1-2: changed lines outside every picked test",
-            "Answer the full checklist for each unit in turn",
-            "name the test it belongs to in the defect's title or description",
-            UNIT_CHECKLIST,
-        ] {
-            assert!(p.contains(want), "{want}\n---\n{p}");
-        }
-        let single = unit_prompt(&json!(7), "acme/web-app", &context, "DIFF", &a, "NOTE");
-        let cut = single.find("<unit>").unwrap();
-        assert_eq!(
-            p[..cut],
-            single[..cut],
-            "the shared part matches a single unit's"
+        assert!(
+            p.contains("- .claude/rules/tests.md\n- .claude/rules/fixtures.md"),
+            "{p}"
         );
+        assert!(p.contains("Read the ones that bear on this unit before answering the checklist."));
+        assert!(p.find("</unit>").unwrap() < p.find(".claude/rules/tests.md").unwrap());
+        let none = unit_prompt(
+            &json!(7),
+            "acme/web-app",
+            &context,
+            "DIFF",
+            &unit(crate::units::UnitKind::Test),
+            "",
+            &[],
+        );
+        assert!(!none.contains("Read the ones that bear"), "{none}");
     }
 
     #[test]
@@ -717,6 +831,7 @@ mod tests {
             "DIFF",
             &[&a, &b],
             "NOTE",
+            &[],
         );
         for want in [
             "- `.env.sample`, lines 9-12: a changed configuration file",
@@ -729,7 +844,7 @@ mod tests {
         ] {
             assert!(p.contains(want), "{want}\n---\n{p}");
         }
-        let single = unit_prompt(&json!(7), "acme/web-app", &context, "DIFF", &a, "NOTE");
+        let single = unit_prompt(&json!(7), "acme/web-app", &context, "DIFF", &a, "NOTE", &[]);
         let cut = single.find("<unit>").unwrap();
         assert_eq!(
             p[..cut],
@@ -756,6 +871,7 @@ mod tests {
             "D",
             &unit(crate::units::UnitKind::Test),
             &noted,
+            &[],
         );
         assert!(p.contains(&noted), "{p}");
     }

@@ -51,8 +51,8 @@ use crate::panel::{
 use crate::plan::LensSlot;
 use crate::prompts::{
     auto_lens_mode, lens_dispatch_prompt, lens_system_prompt, plain_lens_context,
-    plain_lens_prompt, plain_lens_system, unit_anchor_note, unit_file_prompt, unit_group_prompt,
-    unit_prompt, DiffDelivery, DiffExposure, LensPromptInput, LensReference, PLAIN_LENS_MAX_LINES,
+    plain_lens_prompt, plain_lens_system, unit_anchor_note, unit_group_prompt, unit_prompt,
+    DiffDelivery, DiffExposure, LensPromptInput, LensReference, PLAIN_LENS_MAX_LINES,
     PLAIN_LENS_SYSTEM, SHARED_REFERENCE_NOTICE,
 };
 use crate::questions::{
@@ -73,7 +73,7 @@ use crate::synthesize::{
     PRIOR_VERIFY_CEILING,
 };
 use crate::units::{
-    dispatch_groups, pick_units, read_head_file, PickedUnits, Unit, UnitKind, DEFAULT_MAX_UNITS,
+    dispatch_groups, pick_units, read_head_file, PickedUnits, Unit, DEFAULT_MAX_UNITS,
 };
 use crate::verdict_basis::{verdict_basis, with_verdict_basis};
 use crate::verify::{
@@ -278,7 +278,7 @@ fn pick_run_units(rt: &Runtime, args: &RunArgs, rc: &ReviewContext) -> Result<Pi
 /// What a units run logs about its units and its checkouts.
 fn units_logs(picked: &PickedUnits, max: usize, checkouts: usize) -> Vec<String> {
     let mut out = vec![format!(
-        "Lens mode units: {} unit(s) picked from the diff, {} dispatched (one checklist dispatch per test file and per helper file, the config files in one), in place of the lenses; the scenario questions, when asked for, keep the methodology setup.",
+        "Lens mode units: {} unit(s) picked from the diff, {} dispatched (one checklist dispatch per unit, the config files in one), in place of the lenses; the scenario questions, when asked for, keep the methodology setup.",
         picked.units.len() + picked.not_reached.len(),
         dispatch_groups(&picked.units).len()
     )];
@@ -315,18 +315,34 @@ fn unit_tasks(
     context: &str,
     diff_block: &str,
     anchor_note: &str,
+    rules: &[(String, Vec<String>)],
 ) -> Vec<ReviewerTask> {
     dispatch_groups(units)
         .iter()
         .enumerate()
         .map(|(i, g)| {
             let members: Vec<&Unit> = g.iter().map(|&k| &units[k]).collect();
+            let files: Vec<&str> = members.iter().map(|u| u.file.as_str()).collect();
+            let refs = crate::prompts::rules_for(rules, &files);
             let prompt = match members.as_slice() {
-                [one] => unit_prompt(pr_number, repo, context, diff_block, one, anchor_note),
-                many if many[0].kind == UnitKind::Config => {
-                    unit_group_prompt(pr_number, repo, context, diff_block, many, anchor_note)
-                }
-                many => unit_file_prompt(pr_number, repo, context, diff_block, many, anchor_note),
+                [one] => unit_prompt(
+                    pr_number,
+                    repo,
+                    context,
+                    diff_block,
+                    one,
+                    anchor_note,
+                    &refs,
+                ),
+                many => unit_group_prompt(
+                    pr_number,
+                    repo,
+                    context,
+                    diff_block,
+                    many,
+                    anchor_note,
+                    &refs,
+                ),
             };
             ReviewerTask {
                 label: format!("unit:{}", i + 1),
@@ -360,6 +376,7 @@ fn unit_dispatch(
         units.context,
         diff_block,
         &units.anchor_note,
+        &units.rules,
     );
     tasks.extend(bot);
     UnitDispatch {
@@ -837,10 +854,18 @@ pub async fn run_review<A: Agent>(
         picked_units
             .as_ref()
             .zip(unit_context.as_deref())
-            .map(|(picked, context)| UnitsInput {
-                picked,
-                context,
-                anchor_note: unit_anchor_note(&prepared.cross_repo_note, prepared.anchor_checkouts),
+            .map(|(picked, context)| {
+                let rules = unit_rule_scopes(prepared.conventions.file_path(), logs);
+                logs.push(unit_rules_log(&picked.units, &rules));
+                UnitsInput {
+                    picked,
+                    context,
+                    anchor_note: unit_anchor_note(
+                        &prepared.cross_repo_note,
+                        prepared.anchor_checkouts,
+                    ),
+                    rules,
+                }
             });
     let mut exposure = DiffExposure::default();
     // The units cover the whole PR, so a units run is never split.
@@ -1126,6 +1151,9 @@ struct UnitsInput<'a> {
     /// The PR's title and description, as the plain lens reads them.
     context: &'a str,
     anchor_note: String,
+    /// The scoped convention rules and their globs, for each unit to be
+    /// pointed to the ones its files match.
+    rules: Vec<(String, Vec<String>)>,
 }
 
 /// One pass of the lenses and the question stage over `rc`.
@@ -1196,6 +1224,62 @@ fn plain_setup(
     };
     plain.agent.body = plain_lens_system(conventions.as_deref());
     plain
+}
+
+/// The tools a unit reads with. Bash keeps the read-only rule and the
+/// disk-walk refusals the agent adds for it.
+pub const UNIT_TOOLS: [&str; 4] = ["Read", "Grep", "Glob", "Bash"];
+
+/// The units' setup: the lens model and cwd, [`UNIT_TOOLS`], and the plain
+/// lens's read-only rule alone appended to Claude Code's default system
+/// prompt, the same bytes for the warm-up and every unit.
+fn units_setup(setup: &ReviewerSetup) -> ReviewerSetup {
+    let mut units = setup.clone();
+    units.append_system_prompt = true;
+    units.agent.tools = UNIT_TOOLS.iter().map(|t| (*t).to_owned()).collect();
+    units.agent.body = PLAIN_LENS_SYSTEM.to_owned();
+    units
+}
+
+/// The convention rules a unit can be pointed to: those scoped by `paths:`
+/// to a file this PR changes, with their globs. Read from the run's
+/// conventions file; `CLAUDE.md` and unscoped rules are left out.
+fn unit_rule_scopes(
+    conventions_path: Option<&str>,
+    logs: &mut Vec<String>,
+) -> Vec<(String, Vec<String>)> {
+    match conventions_path.map(|p| (p, std::fs::read_to_string(p))) {
+        None => Vec::new(),
+        Some((_, Ok(text))) => crate::prompts::rule_scopes(&text),
+        Some((p, Err(e))) => {
+            logs.push(format!(
+                "Lens mode units: the conventions file {p} could not be read ({e}); the units are pointed to no rule."
+            ));
+            Vec::new()
+        }
+    }
+}
+
+/// One log line naming the rules each unit's file points to.
+fn unit_rules_log(units: &[Unit], rules: &[(String, Vec<String>)]) -> String {
+    let mut seen = std::collections::BTreeSet::new();
+    let pointed: Vec<String> = units
+        .iter()
+        .filter(|u| seen.insert(u.file.as_str()))
+        .filter_map(|u| {
+            let refs = crate::prompts::rules_for(rules, &[u.file.as_str()]);
+            (!refs.is_empty()).then(|| format!("{}: {}", u.file, refs.join(", ")))
+        })
+        .collect();
+    format!(
+        "Lens mode units: the system text is the read-only rule alone ({} bytes); units are pointed to the scoped rules of their files by path{}",
+        PLAIN_LENS_SYSTEM.len(),
+        if pointed.is_empty() {
+            ": none applies.".to_owned()
+        } else {
+            format!(" ({}).", pointed.join("; "))
+        }
+    )
 }
 
 /// The plain lens's findings schema, with `runtimeClaim` when the methodology
@@ -1436,7 +1520,7 @@ async fn lens_pass<A: Agent>(
         {
             rc.plan.lens_count = dispatched as f64;
         }
-        plain_setup(&setup, prepared.conventions.file_path(), "units", logs)
+        units_setup(&setup)
     } else if let Some(plain_context) = input.plain_context {
         // The methodology prompts above already counted this lens's diff
         // receipt, so the plain block is built against a scratch counter.
@@ -3157,8 +3241,8 @@ mod units_tests {
     use tribunal_agent::{FakeAgent, FakeAnswer};
 
     use super::{
-        mark_unit_findings, plain_setup, unit_dispatch, unit_gaps, unit_tasks, units_logs,
-        UnitsInput, UNIT_LENS,
+        mark_unit_findings, unit_dispatch, unit_gaps, unit_rule_scopes, unit_rules_log, unit_tasks,
+        units_logs, units_setup, UnitsInput, UNIT_LENS,
     };
     use crate::agent_def::AgentDef;
     use crate::prompts::{
@@ -3230,9 +3314,9 @@ mod units_tests {
             &context,
             "DIFF BLOCK",
             &note,
+            &[],
         );
-        let mut logs = Vec::new();
-        let setup = plain_setup(&lens_setup(), None, "units", &mut logs);
+        let setup = units_setup(&lens_setup());
         let fake = FakeAgent::new().otherwise(FakeAnswer::Structured(json!({"findings": []})));
         let _ = dispatch_lenses(&fake, &setup, &tasks, false).await;
         let calls = fake.calls();
@@ -3255,7 +3339,7 @@ mod units_tests {
                 "appended, so the CLI adds its disk-walk rule"
             );
             assert_eq!(call.schema.as_ref(), Some(&schemas::unit_findings()));
-            assert_eq!(call.tools, ["Read", "Bash"]);
+            assert_eq!(call.tools, ["Read", "Grep", "Glob", "Bash"]);
             assert_eq!(call.cwd, PathBuf::from("/tmp/wt"));
         }
         assert_eq!(
@@ -3274,6 +3358,7 @@ mod units_tests {
             "",
             "D",
             &unit_anchor_note("", 0),
+            &[],
         );
         assert!(
             tasks
@@ -3338,7 +3423,7 @@ mod units_tests {
     async fn unit_findings_reach_the_dedup_input_labelled_unit_and_without_questions_only_they_run()
     {
         let us = units();
-        let tasks = unit_tasks(&us, &json!(7), "acme/web-app", "", "D", "");
+        let tasks = unit_tasks(&us, &json!(7), "acme/web-app", "", "D", "", &[]);
         let fake = FakeAgent::new()
             .answer(
                 "unit:1",
@@ -3352,7 +3437,7 @@ mod units_tests {
                     {"file": "src/helpers/widgets.ts", "line": 2, "title": "c: no cleanup", "severity": "nit", "description": "c. ..."}
                 ]})),
             );
-        let setup = plain_setup(&lens_setup(), None, "units", &mut Vec::new());
+        let setup = units_setup(&lens_setup());
         let out = lenses_with_questions(&fake, &setup, &tasks, false, None).await;
         assert!(out.questions.is_none());
         assert!(
@@ -3387,6 +3472,7 @@ mod units_tests {
             picked: &picked,
             context: "Title: t",
             anchor_note: String::new(),
+            rules: Vec::new(),
         };
         let bot = crate::review::bot_task("BOT".into());
         let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", Some(bot));
@@ -3437,8 +3523,8 @@ mod units_tests {
 
     #[tokio::test]
     async fn units_are_dispatched_after_a_warm_up_made_with_the_units_setup() {
-        let tasks = unit_tasks(&units(), &json!(7), "acme/web-app", "", "D", "");
-        let setup = plain_setup(&lens_setup(), None, "units", &mut Vec::new());
+        let tasks = unit_tasks(&units(), &json!(7), "acme/web-app", "", "D", "", &[]);
+        let setup = units_setup(&lens_setup());
         let agent = Ordered {
             events: std::sync::Mutex::new(Vec::new()),
             calls: std::sync::Mutex::new(Vec::new()),
@@ -3492,6 +3578,7 @@ mod units_tests {
             picked: &picked,
             context: "Title: t",
             anchor_note: String::new(),
+            rules: Vec::new(),
         };
         let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", None);
         assert_eq!(
@@ -3540,8 +3627,6 @@ mod units_tests {
     async fn the_warm_up_command_line_is_every_units_own_and_runs_first() {
         let dir = std::env::temp_dir().join(format!("tribunal-units-warm-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let conventions = dir.join("widget-review-notes.txt");
-        std::fs::write(&conventions, "Use the repository's fixtures.\n").unwrap();
         let mut us = units();
         for file in [".env.sample", "playwright.config.ts"] {
             us.push(Unit {
@@ -3564,14 +3649,11 @@ mod units_tests {
             picked: &picked,
             context: "Title: t",
             anchor_note: unit_anchor_note(NOTE, 1),
+            rules: vec![(".claude/rules/tests.md".into(), vec!["src/**".into()])],
         };
         let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", None);
-        let setup = plain_setup(
-            &lens_setup(),
-            Some(conventions.to_str().unwrap()),
-            "units",
-            &mut Vec::new(),
-        );
+        assert!(d.tasks[0].prompt.contains(".claude/rules/tests.md"));
+        let setup = units_setup(&lens_setup());
         let agent = Ordered {
             events: std::sync::Mutex::new(Vec::new()),
             calls: std::sync::Mutex::new(Vec::new()),
@@ -3601,33 +3683,44 @@ mod units_tests {
     }
 
     #[test]
-    fn a_spec_files_units_go_out_in_one_dispatch_and_findings_keep_their_unit_by_line() {
-        let spec = |name: &str, kind, start: usize, end: usize| Unit {
-            file: "src/widgets.spec.ts".into(),
-            name: name.into(),
-            kind,
-            start_line: start,
-            end_line: end,
-            reason: "its own lines changed".into(),
-            body_changed: true,
-            helpers_called: Vec::new(),
-            symbols: Vec::new(),
-        };
-        let us = vec![
-            spec("Widgets > beforeEach", UnitKind::Hook, 3, 5),
-            spec("Widgets > creates a widget", UnitKind::Test, 9, 12),
-            unit(
-                "src/helpers/widgets.ts",
-                "changed helpers in src/helpers/widgets.ts",
-                UnitKind::Helper,
-            ),
-            spec(
-                "setup lines of src/widgets.spec.ts",
-                UnitKind::SpecSetup,
-                1,
-                30,
-            ),
-        ];
+    fn the_units_setup_reads_with_grep_and_glob_under_the_read_only_rule_alone() {
+        let setup = units_setup(&lens_setup());
+        assert_eq!(setup.agent.tools, ["Read", "Grep", "Glob", "Bash"]);
+        assert!(setup.append_system_prompt);
+        assert_eq!(setup.agent.body, PLAIN_LENS_SYSTEM);
+        assert_eq!(
+            lens_setup().agent.tools,
+            ["Read", "Bash"],
+            "the lenses keep theirs"
+        );
+    }
+
+    #[test]
+    fn each_unit_is_pointed_to_the_scoped_rules_of_its_own_files() {
+        let dir = std::env::temp_dir().join(format!("tribunal-unit-rules-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("widget-review-notes.txt");
+        std::fs::write(
+            &path,
+            "===== FILE: CLAUDE.md (always applies) =====\nWhole-repo guide.\n===== END FILE: CLAUDE.md =====\n\n===== FILE: .claude/rules/tests.md (applies because this PR changes src/widgets.spec.ts) =====\n---\npaths:\n  - \"src/**/*.spec.ts\"\n---\nWait on the response.\n===== END FILE: .claude/rules/tests.md =====\n\n===== FILE: .claude/rules/config.md (applies because this PR changes playwright.config.ts) =====\n---\npaths: [playwright.config.ts]\n---\nKeep retries at zero.\n===== END FILE: .claude/rules/config.md =====\n",
+        )
+        .unwrap();
+        let mut logs = Vec::new();
+        let rules = unit_rule_scopes(Some(path.to_str().unwrap()), &mut logs);
+        let mut us = units();
+        for file in [".env.sample", "playwright.config.ts"] {
+            us.push(Unit {
+                file: file.into(),
+                name: format!("changed config {file}"),
+                kind: UnitKind::Config,
+                start_line: 1,
+                end_line: 2,
+                reason: "a changed configuration file".into(),
+                body_changed: true,
+                helpers_called: Vec::new(),
+                symbols: Vec::new(),
+            });
+        }
         let picked = PickedUnits {
             units: us.clone(),
             ..PickedUnits::default()
@@ -3636,46 +3729,36 @@ mod units_tests {
             picked: &picked,
             context: "Title: t",
             anchor_note: String::new(),
+            rules,
         };
         let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", None);
-        assert_eq!(d.tasks.len(), 2);
-        assert_eq!(d.labels, ["unit", "unit"]);
-        for name in [
-            "Widgets > beforeEach",
-            "Widgets > creates a widget",
-            "setup lines of",
-        ] {
-            assert!(d.tasks[0].prompt.contains(name), "{name}");
-        }
-        assert_eq!(
-            d.slots[0].files,
-            Some(vec!["src/widgets.spec.ts".to_owned()]),
-            "one file, named once"
-        );
-        let mut answers = vec![
-            Some(json!({"findings": [
-                {"file": "src/widgets.spec.ts", "line": 10, "title": "b: passes early"},
-                {"file": "src/widgets.spec.ts", "line": 4, "title": "c: no cleanup"},
-                {"file": "src/widgets.spec.ts", "line": 20, "title": "d: token in trace"},
-                {"file": "src/widgets.spec.ts", "title": "no line"},
-            ]})),
-            Some(json!({"findings": []})),
-        ];
-        mark_unit_findings(&mut answers, &us);
-        let name = |f: usize| answers[0].as_ref().unwrap()["findings"][f]["unit"]["name"].clone();
-        assert_eq!(name(0), json!("Widgets > creates a widget"));
-        assert_eq!(name(1), json!("Widgets > beforeEach"));
-        assert_eq!(name(2), json!("setup lines of src/widgets.spec.ts"));
-        assert_eq!(
-            name(3),
-            json!("Widgets > beforeEach"),
-            "no line: the file's first unit"
-        );
-        let logs = units_logs(&picked, 25, 1);
+        assert_eq!(d.tasks.len(), 3);
+        assert!(d.tasks[0].prompt.contains("- .claude/rules/tests.md"));
+        assert!(!d.tasks[0].prompt.contains("config.md"));
         assert!(
-            logs[0].contains("4 unit(s) picked from the diff, 2 dispatched"),
-            "{logs:?}"
+            !d.tasks[1].prompt.contains(".claude/rules/"),
+            "the helper matches no rule"
         );
+        assert!(d.tasks[2].prompt.contains("- .claude/rules/config.md"));
+        for t in &d.tasks {
+            for text in [
+                "Wait on the response.",
+                "Keep retries at zero.",
+                "Whole-repo guide.",
+            ] {
+                assert!(!t.prompt.contains(text), "{text} inlined in {}", t.label);
+            }
+        }
+        let line = unit_rules_log(&us, &input.rules);
+        assert!(
+            line.contains("src/widgets.spec.ts: .claude/rules/tests.md"),
+            "{line}"
+        );
+        assert!(
+            line.contains("playwright.config.ts: .claude/rules/config.md"),
+            "{line}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

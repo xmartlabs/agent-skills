@@ -740,28 +740,21 @@ fn leftover_lines(src: &str, changed: &Changes, picked: &[Unit]) -> Vec<usize> {
         .collect()
 }
 
-/// The dispatches a run's units go out in, as indexes into `units`: the
-/// tests, hooks and setup lines of one test file share a dispatch, every
-/// config unit shares one, and each helper file has its own. A group sits
-/// where its first unit is.
+/// The dispatches a run's units go out in, as indexes into `units`: one per
+/// unit, except that every config unit shares one dispatch, placed where the
+/// first config unit is.
 #[must_use]
 pub fn dispatch_groups(units: &[Unit]) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut keyed: BTreeMap<(bool, &str), usize> = BTreeMap::new();
+    let mut config: Option<usize> = None;
     for (i, u) in units.iter().enumerate() {
-        let key = match u.kind {
-            UnitKind::Helper => None,
-            UnitKind::Config => Some((true, "")),
-            _ => Some((false, u.file.as_str())),
-        };
-        match key.and_then(|k| keyed.get(&k).copied()) {
-            Some(g) => groups[g].push(i),
-            None => {
-                if let Some(k) = key {
-                    keyed.insert(k, groups.len());
-                }
+        match (u.kind, config) {
+            (UnitKind::Config, Some(g)) => groups[g].push(i),
+            (UnitKind::Config, None) => {
+                config = Some(groups.len());
                 groups.push(vec![i]);
             }
+            _ => groups.push(vec![i]),
         }
     }
     groups
@@ -1481,21 +1474,8 @@ export async function seedWidget(request) {
         ];
         assert_eq!(
             dispatch_groups(&units),
-            [vec![0, 4], vec![1, 3], vec![2]],
-            "a spec file's tests and setup lines share one dispatch"
-        );
-        let two_specs = [
-            u("src/a.spec.ts", UnitKind::Test),
-            u("src/b.spec.ts", UnitKind::Hook),
-            u("src/a.spec.ts", UnitKind::Setup),
-            u("src/helpers/a.ts", UnitKind::Helper),
-            u("src/helpers/b.ts", UnitKind::Helper),
-            u("src/b.spec.ts", UnitKind::Test),
-        ];
-        assert_eq!(
-            dispatch_groups(&two_specs),
-            [vec![0, 2], vec![1, 5], vec![3], vec![4]],
-            "helpers stay one dispatch per file"
+            [vec![0], vec![1, 3], vec![2], vec![4]],
+            "one dispatch per test, hook, setup lines and helper; the configs in one"
         );
         assert_eq!(dispatch_groups(&units[..1]), [vec![0]]);
         assert!(dispatch_groups(&[]).is_empty());
