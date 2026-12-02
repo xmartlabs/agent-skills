@@ -1313,6 +1313,8 @@ test('after', async () => {});
         assert!(p.uncovered_files.is_empty(), "a deleted file is not listed");
     }
 
+    // Creating a symlink on Windows needs a privilege CI runners lack.
+    #[cfg(unix)]
     #[test]
     fn a_head_file_is_read_only_inside_the_checkout_and_never_through_a_symlink() {
         let root = std::env::temp_dir().join(format!("tribunal-units-head-{}", std::process::id()));
