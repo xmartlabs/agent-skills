@@ -234,8 +234,14 @@ fields it reads), and every field is optional except that `ref` goes with
   one. That includes a `submodule:<path>` pointer and a source that names the
   reviewed repo. With it, reviewers never hold the token: the menu of on-demand
   docs points at files the engine already wrote, and each anchor repo is
-  shallow-cloned for them to read, which adds its clone time to the run. A read
-  that fails is a warning naming the token, and the review goes on without it.
+  shallow-cloned for them to read, which adds its clone time to the run. On a
+  run pinned with `--head-sha`, each anchor is checked out at the last commit
+  of its ref before the pinned commit's date, so a review of an old commit
+  reads the application as it was then: the clone is deepened 200 commits at a
+  time, up to 10 times, and a ref with no such commit keeps its tip with a
+  warning. The row's `anchorsAtPinDate` says whether every anchor got there. A
+  read that fails is a warning naming the token, and the review goes on without
+  it.
 - On a public repository, or one whose visibility `gh api repos/<repo>` does
   not answer, the review is posted where anyone reads it. There the engine
   reads no other repository that it cannot confirm is public: it drops those

@@ -166,6 +166,11 @@ pub struct Prepared {
     /// not read because the reviewed one is public. Recorded as
     /// `foreignReposDropped`.
     pub foreign_repos_dropped: Vec<String>,
+    /// How many anchor checkouts the reviewers can read.
+    pub anchor_checkouts: usize,
+    /// A pinned run took every anchor checkout at its ref's last commit
+    /// before the pinned commit's date. Recorded as `anchorsAtPinDate`.
+    pub anchors_at_pin_date: bool,
     pub logs: Vec<String>,
 }
 
@@ -414,9 +419,15 @@ pub async fn prepare(rt: &Runtime, args: &RunArgs) -> Result<Prepared, String> {
     } else {
         json!({})
     };
-    let cloned =
-        anchor_checkouts::clone_anchors(&rt.tools, &profile, &repo, &private_dir.join("anchors"))
-            .await;
+    let pin_date = pin_date(rt, &profile, &repo, &args.head_sha, &mut logs).await;
+    let cloned = anchor_checkouts::clone_anchors(
+        &rt.tools,
+        &profile,
+        &repo,
+        &private_dir.join("anchors"),
+        pin_date.as_deref(),
+    )
+    .await;
     logs.extend(
         cloned
             .warnings
@@ -445,8 +456,37 @@ pub async fn prepare(rt: &Runtime, args: &RunArgs) -> Result<Prepared, String> {
         project_rules_source: text(rules.and_then(|r| js::get(r, "source"))),
         repo_private,
         foreign_repos_dropped,
+        anchor_checkouts: cloned.checkouts.len(),
+        anchors_at_pin_date: cloned.at_pin_date,
         logs,
     })
+}
+
+/// The committer date of the pinned head commit, which a pinned run checks
+/// the anchors out at. `None` on an unpinned run, without the conventions
+/// token or anchors, or when the date cannot be read (logged).
+async fn pin_date(
+    rt: &Runtime,
+    profile: &Value,
+    repo: &str,
+    head_sha: &str,
+    logs: &mut Vec<String>,
+) -> Option<String> {
+    let anchors =
+        matches!(js::get(profile, "crossRepoAnchors"), Some(Value::Array(a)) if !a.is_empty());
+    if head_sha.trim().is_empty() || rt.tools.conventions.is_none() || !anchors {
+        return None;
+    }
+    let endpoint = format!("repos/{repo}/commits/{}", head_sha.trim());
+    match gh_text(rt, &["api", &endpoint, "--jq", ".commit.committer.date"]).await {
+        Ok(d) if anchor_checkouts::is_pin_date(d.trim()) => Some(d.trim().to_owned()),
+        Ok(_) | Err(_) => {
+            logs.push(format!(
+                "conventions warning: the pinned commit's date could not be read, so the anchor checkouts are at their refs' tips ({endpoint})"
+            ));
+            None
+        }
+    }
 }
 
 /// Whether `repo` is private, from `gh api repos/<repo>`: `None` when that
