@@ -7,6 +7,8 @@ use tribunal_context::head_worktree::pinned_checkout_block;
 use tribunal_core::lens::lens_prompt::lens_prompt;
 use tribunal_core::profile::conventions_channel::ConventionsChannel;
 
+use crate::context::LensMode;
+
 /// The workflow's `SCOPE_CLAUDE_RECIPIENTS`. While it is false every lens and
 /// refuter reads the whole patch, so the sectioned branch of `scopedDiffBody`
 /// is not ported; `tests/diff_prompts.rs` fails if the workflow flips it.
@@ -232,13 +234,41 @@ pub fn plain_lens_system(conventions: Option<&str>) -> String {
     }
 }
 
-/// `--lens-mode plain`: the one lens's request. The same six-line review a
-/// single plain agent was given in the 2026-11-30 baseline, plus the fields
-/// the findings schema requires.
+/// Largest PR, in changed lines (`rc.plan.churn`, before any split), that
+/// `--lens-mode auto` gives the plain lens. Chosen by the operator on 2026-12-01.
+pub const PLAIN_LENS_MAX_LINES: f64 = 400.0;
+
+/// The mode `--lens-mode auto` picks for a PR of `lines` changed lines.
+#[must_use]
+pub fn auto_lens_mode(lines: f64) -> LensMode {
+    if lines <= PLAIN_LENS_MAX_LINES {
+        LensMode::Plain
+    } else {
+        LensMode::Methodology
+    }
+}
+
+/// How much of the PR description the plain lens is given.
+pub const PLAIN_LENS_DESCRIPTION_CHARS: usize = 4000;
+
+/// The plain lens's `<context>`: the PR's title and description, and no
+/// thread decisions.
+#[must_use]
+pub fn plain_lens_context(title: &str, description: &str) -> String {
+    let description: String = description
+        .chars()
+        .take(PLAIN_LENS_DESCRIPTION_CHARS)
+        .collect();
+    format!("Title: {title}\n\nDescription:\n{description}\n\n")
+}
+
+/// `--lens-mode plain`: the one lens's request. The six-line review a single
+/// plain agent was given in the 2026-11-30 baseline, with tests in its scope
+/// and `verifiedBy` asked for the findings the evidence gate reads.
 #[must_use]
 pub fn plain_lens_prompt(pr: &Value, repo: &str, context_block: &str, diff_block: &str) -> String {
     format!(
-        "Review pull request #{pr} of {repo}. The working directory is the repository at the pull request's head commit.\n\n<context>\n{context_block}\n</context>\n\n<diff>\n{diff_block}\n</diff>\n\nFind the defects this pull request introduces or exposes: behaviour a user or caller can reach that is wrong, crashes, data loss, security holes, broken contracts with callers or with the libraries it uses, missing handling of inputs or states. Read whatever code you need, in the diff and outside it. Do not report style or naming.\n\nReport every defect you find with: title; file; line at the head commit (0 if you do not know it); severity (critical, important or nit); description (the input or state, what happens, and why); evidence (the code that shows it, quoted from the file, or \"No relevant quotes found\"); isBehaviorChanging; touchesHighRiskSurface; confidence from 0 to 1.\n\nFor an important or critical defect, also give verifiedBy: the code its claim depends on, as {{file, line, quote}} entries (a type, signature or config value it assumes, not the changed line). Set mechanicalClaim to \"type-error\", \"undefined-symbol\" or \"signature-mismatch\" only when the claim is that the code does not compile or typecheck; leave it out otherwise."
+        "Review pull request #{pr} of {repo}. The working directory is the repository at the pull request's head commit.\n\n<context>\n{context_block}\n</context>\n\n<diff>\n{diff_block}\n</diff>\n\nFind the defects this pull request introduces or exposes: behaviour a user or caller can reach that is wrong, crashes, data loss, security holes, broken contracts with callers or with the libraries it uses, missing handling of inputs or states, tests that cannot fail for the regression they name. Read whatever code you need, in the diff and outside it. Do not report style or naming.\n\nReport every defect you find with its file, its line at the head commit, a short title, a severity (critical, important or nit) and a description that says the input or state, what happens, and why. For an important or critical defect, also give verifiedBy: the code its claim depends on, as {{file, line, quote}} entries, and isBehaviorChanging: true if, when real, it changes what a caller, user, stored row or job observes, false for style, docs, logging-only or test-only."
     )
 }
 
@@ -313,25 +343,73 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_plain_lens_asks_for_the_schema_fields_and_carries_no_methodology() {
+    fn the_plain_lens_asks_for_the_light_fields_tests_and_verified_by() {
         let p = plain_lens_prompt(&json!(7), "acme/widgets", "Title: x", "DIFF HERE");
-        for field in [
-            "title",
-            "file",
-            "severity",
-            "description",
-            "evidence",
-            "isBehaviorChanging",
+        assert!(p.contains(
+            "missing handling of inputs or states, tests that cannot fail for the regression they name."
+        ));
+        assert!(p.contains("Report every defect you find with its file, its line at the head commit, a short title, a severity (critical, important or nit) and a description that says the input or state, what happens, and why. For an important or critical defect, also give verifiedBy: the code its claim depends on, as {file, line, quote} entries, and isBehaviorChanging: true if, when real, it changes what a caller, user, stored row or job observes, false for style, docs, logging-only or test-only."));
+        for gone in [
             "touchesHighRiskSurface",
             "confidence",
-            "verifiedBy",
             "mechanicalClaim",
+            "evidence",
         ] {
-            assert!(p.contains(field), "{field}");
+            assert!(!p.contains(gone), "{gone}");
         }
-        assert!(p.contains("{file, line, quote}"));
-        assert!(p.contains("DIFF HERE") && p.contains("Title: x"));
+        assert!(p.contains("DIFF HERE") && p.contains("<context>\nTitle: x\n</context>"));
         assert!(!p.contains("METHODOLOGY") && !PLAIN_LENS_SYSTEM.contains("METHODOLOGY"));
+    }
+
+    #[test]
+    fn the_plain_lens_schema_is_the_light_fields_plus_optional_verified_by_and_behaviour_flag() {
+        let s = crate::schemas::plain_lens_findings();
+        let item = &s["properties"]["findings"]["items"];
+        assert_eq!(
+            item["required"],
+            json!(["file", "title", "severity", "description"])
+        );
+        let props: Vec<&String> = item["properties"].as_object().unwrap().keys().collect();
+        assert_eq!(
+            props,
+            [
+                "file",
+                "line",
+                "title",
+                "severity",
+                "description",
+                "verifiedBy",
+                "isBehaviorChanging"
+            ]
+        );
+        assert_eq!(
+            item["properties"]["verifiedBy"]["items"]["properties"],
+            json!({"file": {"type": "string"}, "line": {"type": "number"}, "quote": {"type": "string"}})
+        );
+        let runtime = crate::schemas::plain_lens_findings_with_runtime_claim();
+        assert!(
+            runtime["properties"]["findings"]["items"]["properties"]["runtimeClaim"].is_object()
+        );
+    }
+
+    #[test]
+    fn the_plain_context_is_the_title_and_the_description_cut_at_4000_chars() {
+        assert_eq!(
+            plain_lens_context("Fix the widget", "Closes the gap."),
+            "Title: Fix the widget\n\nDescription:\nCloses the gap.\n\n"
+        );
+        let long = format!("{}{}", "é".repeat(PLAIN_LENS_DESCRIPTION_CHARS), "TAIL");
+        let c = plain_lens_context("t", &long);
+        assert!(c.starts_with("Title: t\n\nDescription:\n"));
+        assert!(!c.contains("TAIL"));
+        assert_eq!(c.matches('é').count(), PLAIN_LENS_DESCRIPTION_CHARS);
+    }
+
+    #[test]
+    fn auto_gives_the_plain_lens_up_to_400_lines() {
+        assert_eq!(auto_lens_mode(0.0), LensMode::Plain);
+        assert_eq!(auto_lens_mode(400.0), LensMode::Plain);
+        assert_eq!(auto_lens_mode(401.0), LensMode::Methodology);
     }
 
     #[test]

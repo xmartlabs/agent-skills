@@ -44,7 +44,57 @@ pub fn scenario_questions() -> Value {
 /// `--runtime-confirm`.
 #[must_use]
 pub fn findings_with_runtime_claim() -> Value {
-    let mut s = findings();
+    with_runtime_claim(findings())
+}
+
+/// What the plain lens returns: file, title, severity and description, the
+/// line when it knows it, `verifiedBy` for the findings the evidence gate
+/// reads, and `isBehaviorChanging`, without which an important finding
+/// cannot ask for changes.
+#[must_use]
+pub fn plain_lens_findings() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "required": ["findings"],
+        "properties": {
+            "findings": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["file", "title", "severity", "description"],
+                    "properties": {
+                        "file": {"type": "string"},
+                        "line": {"type": "number"},
+                        "title": {"type": "string"},
+                        "severity": {"type": "string", "enum": ["critical", "important", "nit"]},
+                        "description": {"type": "string"},
+                        "verifiedBy": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "file": {"type": "string"},
+                                    "line": {"type": "number"},
+                                    "quote": {"type": "string"}
+                                }
+                            }
+                        },
+                        "isBehaviorChanging": {"type": "boolean"}
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// [`plain_lens_findings`] with `runtimeClaim`, for a plain lens that carries
+/// the `--runtime-confirm` paragraph.
+#[must_use]
+pub fn plain_lens_findings_with_runtime_claim() -> Value {
+    with_runtime_claim(plain_lens_findings())
+}
+
+fn with_runtime_claim(mut s: Value) -> Value {
     if let Some(props) = s
         .pointer_mut("/properties/findings/items/properties")
         .and_then(Value::as_object_mut)

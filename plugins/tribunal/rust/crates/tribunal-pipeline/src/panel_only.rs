@@ -243,6 +243,7 @@ pub async fn panel_on_context<A: Agent>(
             exposure: DiffExposure::default(),
             questions: None,
             lens_setup: None,
+            lens_mode: None,
         })
     };
     let prepared_findings: Result<Vec<Value>, String> = findings

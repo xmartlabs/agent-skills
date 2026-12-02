@@ -3,7 +3,7 @@
 //! both; it posts nothing.
 //!
 //!   tribunal review --pr <n> [--repo <owner/name>] [--head-sha <sha>]
-//!     [--thread-before <iso>] [--full] [--no-split] [--since <sha>] [--lenses <n>] [--light-no-logic] [--lens-mode plain|methodology] [--partition churn|cohesion] [--lens-samples <n>]
+//!     [--thread-before <iso>] [--full] [--no-split] [--since <sha>] [--lenses <n>] [--light-no-logic] [--lens-mode auto|plain|methodology] [--partition churn|cohesion] [--lens-samples <n>]
 //!     [--scenario-questions <n>|--no-scenario-questions] [--question-model <id>] [--refuters|--no-refuters]
 //!     [--block-min-worth <n>|--no-block-min-worth] [--block-pre-existing]
 //!     [--context <text>] [--bot-comments] [--runtime-confirm] [--model <id>] [--preflight]
@@ -25,7 +25,7 @@ use tribunal_agent::{Agent, ClaudeAgent, DispatchRequest, DispatchResult};
 use tribunal_context::exec::Tools;
 use tribunal_context::fetch_pr_context::default_tmpdir;
 use tribunal_context::operator::OperatorEnv;
-use tribunal_pipeline::context::{RunArgs, Runtime};
+use tribunal_pipeline::context::{LensMode, RunArgs, Runtime};
 use tribunal_pipeline::post::PostMode;
 use tribunal_pipeline::questions::{DEFAULT_BLOCK_MIN_WORTH, MAX_QUESTION_SAMPLES};
 
@@ -53,7 +53,7 @@ fn usage() -> ExitCode {
     eprintln!("usage: tribunal override --ts <row ts> --title <finding title prefix> (--direction reinstated|rejected|withdrawn | --severity nit|important) --reason <how it was checked> [--by <login>] [--verified-at <sha>] [--dry-run]");
     eprintln!("usage: tribunal selfcheck [--apply] [--no-battery] [--model <id>] [--effort <level>] [--out <file>]");
     eprintln!("usage: tribunal post --from <run.json> [--verdict approve|request-changes|comment] [--delta|--edit-existing] [--over-own-review] [--over-standing-review] [--model <id>] [--effort <level>]");
-    eprintln!("usage: tribunal review --pr <n> [--repo <owner/name>] [--profile <path> [--rules <path>]] [--head-sha <sha>] [--thread-before <iso>] [--full] [--no-split] [--since <sha>] [--lenses <n>] [--light-no-logic] [--lens-mode plain|methodology] [--partition churn|cohesion] [--lens-samples <n>] [--scenario-questions <n>|--no-scenario-questions] [--question-model <id>] [--refuters|--no-refuters] [--block-min-worth <n>|--no-block-min-worth] [--block-pre-existing] [--context <text>] [--bot-comments] [--runtime-confirm] [--model <id>] [--preflight] [--max-panels <n>] [--prior-verify <n>] [--max-agents <n>] [--concurrency <n>] [--effort <level>] [--codex|--no-codex] [--gemini|--no-gemini] [--batch-panels|--no-batch-panels] [--max-output-tokens <n>] [--post|--no-post] [--out <file>]");
+    eprintln!("usage: tribunal review --pr <n> [--repo <owner/name>] [--profile <path> [--rules <path>]] [--head-sha <sha>] [--thread-before <iso>] [--full] [--no-split] [--since <sha>] [--lenses <n>] [--light-no-logic] [--lens-mode auto|plain|methodology] [--partition churn|cohesion] [--lens-samples <n>] [--scenario-questions <n>|--no-scenario-questions] [--question-model <id>] [--refuters|--no-refuters] [--block-min-worth <n>|--no-block-min-worth] [--block-pre-existing] [--context <text>] [--bot-comments] [--runtime-confirm] [--model <id>] [--preflight] [--max-panels <n>] [--prior-verify <n>] [--max-agents <n>] [--concurrency <n>] [--effort <level>] [--codex|--no-codex] [--gemini|--no-gemini] [--batch-panels|--no-batch-panels] [--max-output-tokens <n>] [--post|--no-post] [--out <file>]");
     eprintln!("usage: tribunal panel --pr <n> --repo <owner/name> --head-sha <sha> --findings <file.json> [--thread-before <iso>] [--codex|--no-codex] [--gemini|--no-gemini] [--batch-panels|--no-batch-panels] [--model <id>] [--effort <level>] [--out <file>]");
     ExitCode::from(2)
 }
@@ -210,7 +210,6 @@ struct Cli {
 fn parse(argv: &[String]) -> Result<Cli, String> {
     let mut args = RunArgs {
         review_model: DEFAULT_MODEL.to_owned(),
-        lens_plain: true,
         ..RunArgs::default()
     };
     let mut policy = DispatchPolicy::default();
@@ -242,11 +241,12 @@ fn parse(argv: &[String]) -> Result<Cli, String> {
             }
             "--light-no-logic" => args.light_no_logic = true,
             "--lens-mode" => match value(&mut it, a)?.as_str() {
-                "plain" => args.lens_plain = true,
-                "methodology" => args.lens_plain = false,
+                "auto" => args.lens_mode = LensMode::Auto,
+                "plain" => args.lens_mode = LensMode::Plain,
+                "methodology" => args.lens_mode = LensMode::Methodology,
                 other => {
                     return Err(format!(
-                        "--lens-mode takes plain or methodology, got {other}"
+                        "--lens-mode takes auto, plain or methodology, got {other}"
                     ))
                 }
             },
@@ -1682,21 +1682,23 @@ mod tests {
     }
 
     #[test]
-    fn lens_mode_plain_is_the_default_and_keeps_the_split() {
+    fn lens_mode_auto_is_the_default_and_a_flag_forces_one_mode() {
         let arg = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
         let default = parse(&arg(&["--pr", "7"])).unwrap().args;
-        assert!(default.lens_plain);
+        assert_eq!(default.lens_mode, LensMode::Auto);
         assert_eq!(default.lenses, None);
-        let off = parse(&arg(&["--pr", "7", "--lens-mode", "methodology"]))
-            .unwrap()
-            .args;
-        assert!(!off.lens_plain);
-        let on = parse(&arg(&["--pr", "7", "--lens-mode", "plain"]))
-            .unwrap()
-            .args;
-        assert!(on.lens_plain);
-        // Not a lens-count override: that would turn the large-PR split off.
-        assert_eq!(on.lenses, None);
+        for (flag, mode) in [
+            ("auto", LensMode::Auto),
+            ("plain", LensMode::Plain),
+            ("methodology", LensMode::Methodology),
+        ] {
+            let a = parse(&arg(&["--pr", "7", "--lens-mode", flag]))
+                .unwrap()
+                .args;
+            assert_eq!(a.lens_mode, mode, "{flag}");
+            // Not a lens-count override: that would turn the large-PR split off.
+            assert_eq!(a.lenses, None);
+        }
         assert!(parse(&arg(&["--pr", "7", "--lens-mode", "loose"])).is_err());
     }
 

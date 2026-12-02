@@ -27,6 +27,7 @@ fn setup() -> ReviewerSetup {
         timeout: Duration::from_secs(90),
         concurrency: 3,
         effort: Some("high".into()),
+        append_system_prompt: false,
     }
 }
 

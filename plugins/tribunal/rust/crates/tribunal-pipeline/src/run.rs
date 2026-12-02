@@ -33,7 +33,8 @@ use tribunal_core::votes::evidence_resolver_degrade::evidence_resolver_failure;
 
 use crate::agent_def::{self, AgentDef};
 use crate::context::{
-    context_phase, prepare, reviewer_cwd, ContextOutcome, Prepared, ReviewContext, RunArgs, Runtime,
+    context_phase, prepare, reviewer_cwd, ContextOutcome, LensMode, Prepared, ReviewContext,
+    RunArgs, Runtime,
 };
 use crate::coverage_report;
 use crate::decisions::is_retest_target;
@@ -47,8 +48,9 @@ use crate::panel::{
 };
 use crate::plan::LensSlot;
 use crate::prompts::{
-    lens_dispatch_prompt, lens_system_prompt, plain_lens_prompt, plain_lens_system, DiffDelivery,
-    DiffExposure, LensPromptInput, LensReference, PLAIN_LENS_SYSTEM, SHARED_REFERENCE_NOTICE,
+    auto_lens_mode, lens_dispatch_prompt, lens_system_prompt, plain_lens_context,
+    plain_lens_prompt, plain_lens_system, DiffDelivery, DiffExposure, LensPromptInput,
+    LensReference, PLAIN_LENS_MAX_LINES, PLAIN_LENS_SYSTEM, SHARED_REFERENCE_NOTICE,
 };
 use crate::questions::{
     generator_prompt, lenses_with_questions, rank_and_place, rank_prompt, ranking_setup,
@@ -231,6 +233,101 @@ pub struct ReviewOutcome {
     /// The lenses' setup, for the ranking `--block-min-worth` runs when there
     /// is no question stage. `None` on a panel-only run.
     pub lens_setup: Option<ReviewerSetup>,
+    /// The lens mode that ran; `None` on a panel-only run, which runs none.
+    pub lens_mode: Option<LensModeChoice>,
+}
+
+/// The lens mode a review ran, and whether `--lens-mode auto` picked it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LensModeChoice {
+    pub plain: bool,
+    pub auto: bool,
+}
+
+/// `--lens-mode` for a PR of `lines` changed lines, with the log line `auto`
+/// writes when it picks.
+#[must_use]
+pub fn choose_lens_mode(requested: LensMode, lines: f64) -> (LensModeChoice, Option<String>) {
+    match requested {
+        LensMode::Plain => (
+            LensModeChoice {
+                plain: true,
+                auto: false,
+            },
+            None,
+        ),
+        LensMode::Methodology => (
+            LensModeChoice {
+                plain: false,
+                auto: false,
+            },
+            None,
+        ),
+        LensMode::Auto => {
+            let plain = auto_lens_mode(lines) == LensMode::Plain;
+            let log = if plain {
+                format!("Lens mode auto: {lines} changed lines, at most {PLAIN_LENS_MAX_LINES}, so the plain lens runs.")
+            } else {
+                format!("Lens mode auto: {lines} changed lines, more than {PLAIN_LENS_MAX_LINES}, so the methodology lenses run.")
+            };
+            (LensModeChoice { plain, auto: true }, Some(log))
+        }
+    }
+}
+
+/// The size `--lens-mode auto` reads: the plan's churn, or on an incremental
+/// review the whole PR's changed lines, so a large PR re-reviewed over a small
+/// increment keeps the methodology lenses and the thread decisions they read.
+fn auto_mode_lines(incremental: bool, churn: f64, pr_context: &Value) -> f64 {
+    if !incremental {
+        return churn;
+    }
+    let n = |k: &str| {
+        js::get(pr_context, k)
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+    };
+    n("additions") + n("deletions")
+}
+
+/// The plain lens's `<context>` for this PR: the title from the PR context
+/// and the description from the human text the fetch step wrote.
+fn plain_context_for(pr_context: &Value, logs: &mut Vec<String>) -> String {
+    let title = js::get(pr_context, "title")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let raw_path = js::get(pr_context, "rawPath")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let description = if raw_path.is_empty() {
+        String::new()
+    } else {
+        match std::fs::read_to_string(raw_path)
+            .map_err(|e| e.to_string())
+            .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))
+        {
+            Ok(raw) => pr_description(&raw),
+            Err(e) => {
+                logs.push(format!(
+                    "Lens mode plain: the PR's human text {raw_path} could not be read ({e}); the plain lens gets the title only."
+                ));
+                String::new()
+            }
+        }
+    };
+    plain_lens_context(title, &description)
+}
+
+/// The PR description in the fetch step's human text, empty when the PR has
+/// none or a bot wrote it.
+fn pr_description(raw: &Value) -> String {
+    js::get(raw, "description")
+        .and_then(Value::as_array)
+        .and_then(|d| d.first())
+        .and_then(|d| js::get(d, "body"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
 }
 
 #[derive(Debug)]
@@ -388,6 +485,18 @@ pub async fn run_review<A: Agent>(
         .question_model
         .clone()
         .unwrap_or_else(|| DEFAULT_QUESTION_MODEL.to_owned());
+    let (lens_mode, auto_log) = choose_lens_mode(
+        args.lens_mode,
+        auto_mode_lines(
+            rc.plan.incremental_scope.is_some(),
+            rc.plan.churn,
+            &rc.pr_context,
+        ),
+    );
+    logs.extend(auto_log);
+    let plain_context = lens_mode
+        .plain
+        .then(|| plain_context_for(&rc.pr_context, logs));
     let mut exposure = DiffExposure::default();
     let parts = split_parts(args, &rc, &prepared.repo, logs);
     let mut passes = Vec::new();
@@ -440,6 +549,7 @@ pub async fn run_review<A: Agent>(
                     label_map: &label_map,
                     with_bot: i == 0 && has_bot_comments,
                     answer_model: &answer_model,
+                    plain_context: plain_context.as_deref(),
                 },
                 &mut exposure,
                 logs,
@@ -472,6 +582,7 @@ pub async fn run_review<A: Agent>(
                 label_map: &label_map,
                 with_bot: has_bot_comments,
                 answer_model: &answer_model,
+                plain_context: plain_context.as_deref(),
             },
             &mut exposure,
             logs,
@@ -566,6 +677,7 @@ pub async fn run_review<A: Agent>(
         exposure,
         questions,
         lens_setup: Some(setup),
+        lens_mode: Some(lens_mode),
     })))
 }
 
@@ -636,6 +748,9 @@ struct LensPassInput<'a> {
     label_map: &'a serde_json::Map<String, Value>,
     with_bot: bool,
     answer_model: &'a str,
+    /// The plain lens's `<context>` when the plain lens runs, `None` for the
+    /// methodology lenses.
+    plain_context: Option<&'a str>,
 }
 
 /// One pass of the lenses and the question stage over `rc`.
@@ -661,6 +776,38 @@ fn keep_runtime_paragraph(replaced: &str, mut plain: String) -> String {
         plain.push_str(runtime_case::LENS_PARAGRAPH);
     }
     plain
+}
+
+/// Turns a pass's methodology lens tasks into plain lens tasks: the plain
+/// request over `plain_context`, which carries no thread decisions, and the
+/// plain findings schema.
+fn to_plain_lens(
+    tasks: &mut [ReviewerTask],
+    pr_number: &Value,
+    repo: &str,
+    plain_context: &str,
+    diff_block: &str,
+) {
+    for t in tasks {
+        t.prompt = keep_runtime_paragraph(
+            &t.prompt,
+            plain_lens_prompt(pr_number, repo, plain_context, diff_block),
+        );
+        t.schema = plain_lens_schema(&t.schema);
+    }
+}
+
+/// The plain lens's findings schema, with `runtimeClaim` when the methodology
+/// task it replaces asked for one under `--runtime-confirm`.
+fn plain_lens_schema(replaced: &Value) -> Value {
+    if replaced
+        .pointer("/properties/findings/items/properties/runtimeClaim")
+        .is_some()
+    {
+        schemas::plain_lens_findings_with_runtime_claim()
+    } else {
+        schemas::plain_lens_findings()
+    }
 }
 
 /// The lenses a pass dispatches: `--lens-mode plain` keeps one lens over the
@@ -729,6 +876,7 @@ fn lens_setup(
         timeout: policy.lens_timeout,
         concurrency: policy.concurrency,
         effort: policy.effort.clone(),
+        append_system_prompt: false,
     };
     Ok((setup, shared.is_some(), diff.is_some(), lens_delivery))
 }
@@ -767,12 +915,13 @@ async fn lens_pass<A: Agent>(
     // One plain lens per pass: over the whole PR, or over one part of a split
     // review, so a large PR still gets one reader per module.
     let samples = effective_lens_samples(args);
-    let planned = if args.lens_plain {
+    let plain = input.plain_context.is_some();
+    let planned = if plain {
         1.min(rc.plan.lens_plan.len())
     } else {
         rc.plan.lens_plan.len()
     };
-    rc.plan.lens_plan = dispatched_lens_plan(&rc.plan.lens_plan, args.lens_plain, samples);
+    rc.plan.lens_plan = dispatched_lens_plan(&rc.plan.lens_plan, plain, samples);
     #[allow(clippy::cast_precision_loss)]
     {
         rc.plan.lens_count = rc.plan.lens_plan.len() as f64;
@@ -861,22 +1010,19 @@ async fn lens_pass<A: Agent>(
     // The plain lens replaces the methodology lenses' request and system
     // prompt only; the questions above keep the methodology lenses' setup and
     // prompts, so the arm differs in the lenses alone.
-    let lens_dispatch_setup = if args.lens_plain {
+    let lens_dispatch_setup = if let Some(plain_context) = input.plain_context {
         // The methodology prompts above already counted this lens's diff
         // receipt, so the plain block is built against a scratch counter.
         let diff_block = lens_delivery.lens_diff_block(&mut exposure.clone())?;
-        for t in tasks.iter_mut().take(lens_count) {
-            t.prompt = keep_runtime_paragraph(
-                &t.prompt,
-                plain_lens_prompt(
-                    &pr_number,
-                    &prepared.repo,
-                    &rc.decisions.context_block,
-                    &diff_block,
-                ),
-            );
-        }
+        to_plain_lens(
+            &mut tasks[..lens_count],
+            &pr_number,
+            &prepared.repo,
+            plain_context,
+            &diff_block,
+        );
         let mut plain = setup.clone();
+        plain.append_system_prompt = true;
         let conventions = match prepared.conventions.file_path() {
             None => None,
             Some(p) => match std::fs::read_to_string(p) {
@@ -1658,6 +1804,7 @@ pub async fn synthesize_phase<A: Agent>(
             timeout: policy.lens_timeout,
             concurrency: policy.concurrency,
             effort: policy.effort.clone(),
+            append_system_prompt: false,
         };
         let results = dispatch_all(agent, &setup, &tasks).await;
         for ((p, t), res) in prior.to_verify.iter().zip(&tasks).zip(results) {
@@ -2171,6 +2318,135 @@ pub async fn run_full<A: Agent>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_picks_the_plain_lens_up_to_400_lines_and_a_flag_forces_one() {
+        let (at, log) = choose_lens_mode(LensMode::Auto, 400.0);
+        assert_eq!(
+            at,
+            LensModeChoice {
+                plain: true,
+                auto: true
+            }
+        );
+        assert_eq!(
+            log.as_deref(),
+            Some("Lens mode auto: 400 changed lines, at most 400, so the plain lens runs.")
+        );
+        let (above, log) = choose_lens_mode(LensMode::Auto, 401.0);
+        assert_eq!(
+            above,
+            LensModeChoice {
+                plain: false,
+                auto: true
+            }
+        );
+        assert!(log.unwrap().contains("401 changed lines"));
+        for lines in [10.0, 5000.0] {
+            assert_eq!(
+                choose_lens_mode(LensMode::Plain, lines),
+                (
+                    LensModeChoice {
+                        plain: true,
+                        auto: false
+                    },
+                    None
+                )
+            );
+            assert_eq!(
+                choose_lens_mode(LensMode::Methodology, lines),
+                (
+                    LensModeChoice {
+                        plain: false,
+                        auto: false
+                    },
+                    None
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn auto_reads_the_whole_pr_on_an_incremental_review() {
+        let pr = json!({"additions": 900, "deletions": 300});
+        assert_eq!(auto_mode_lines(false, 120.0, &pr), 120.0);
+        assert_eq!(auto_mode_lines(true, 120.0, &pr), 1200.0);
+        assert!(
+            !choose_lens_mode(LensMode::Auto, auto_mode_lines(true, 120.0, &pr))
+                .0
+                .plain
+        );
+    }
+
+    #[test]
+    fn the_plain_context_is_the_title_and_description_with_no_decisions() {
+        let dir =
+            std::env::temp_dir().join(format!("tribunal-plain-context-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = dir.join("raw.json");
+        let body = format!("Adds the widget cache.{}", "x".repeat(5000));
+        std::fs::write(
+            &raw,
+            json!({"description": [{"author": "dev", "body": body}], "threadComments": [{"body": "DECISION keep the old cache"}]}).to_string(),
+        )
+        .unwrap();
+        let pr = json!({
+            "title": "Cache widgets",
+            "rawPath": raw.to_string_lossy(),
+            "inThreadDecisions": [{"decision": "DECISION keep the old cache"}],
+        });
+        let mut logs = Vec::new();
+        let c = plain_context_for(&pr, &mut logs);
+        assert!(c.starts_with("Title: Cache widgets\n\nDescription:\nAdds the widget cache.xxx"));
+        assert!(!c.contains("DECISION"));
+        assert_eq!(
+            c.len(),
+            "Title: Cache widgets\n\nDescription:\n\n\n".len() + 4000
+        );
+        assert!(logs.is_empty());
+
+        let mut task = lens_task(
+            "lens:1".into(),
+            "Methodology request.\n<context>\nDECISION keep the old cache\n</context>".into(),
+        );
+        to_plain_lens(
+            std::slice::from_mut(&mut task),
+            &json!(7),
+            "acme/web-app",
+            &c,
+            "DIFF",
+        );
+        assert!(task
+            .prompt
+            .contains("<context>\nTitle: Cache widgets\n\nDescription:\nAdds the widget cache."));
+        assert!(!task.prompt.contains("DECISION"));
+        assert_eq!(task.schema, schemas::plain_lens_findings());
+
+        let gone = json!({"title": "t", "rawPath": dir.join("missing.json").to_string_lossy()});
+        assert_eq!(
+            plain_context_for(&gone, &mut logs),
+            "Title: t\n\nDescription:\n\n\n"
+        );
+        assert_eq!(logs.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_plain_lens_keeps_the_runtime_claim_its_methodology_task_asked_for() {
+        let mut task = lens_task("lens:1".into(), "x".into());
+        task.schema = schemas::findings_with_runtime_claim();
+        to_plain_lens(
+            std::slice::from_mut(&mut task),
+            &json!(7),
+            "acme/web-app",
+            "",
+            "D",
+        );
+        assert_eq!(
+            task.schema,
+            schemas::plain_lens_findings_with_runtime_claim()
+        );
+    }
 
     #[test]
     fn lenses_get_a_diff_without_the_light_files() {
