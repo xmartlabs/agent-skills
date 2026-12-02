@@ -244,6 +244,7 @@ pub async fn panel_on_context<A: Agent>(
             questions: None,
             lens_setup: None,
             lens_mode: None,
+            units: None,
         })
     };
     let prepared_findings: Result<Vec<Value>, String> = findings

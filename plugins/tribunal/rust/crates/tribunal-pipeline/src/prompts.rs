@@ -272,6 +272,62 @@ pub fn plain_lens_prompt(pr: &Value, repo: &str, context_block: &str, diff_block
     )
 }
 
+/// `--lens-mode units`: the checklist every unit is put through, answered from
+/// the code. Reported in the plain lens's findings schema.
+pub const UNIT_CHECKLIST: &str = "Answer this checklist for the unit from the code, quoting it:\n\
+a. What behaviour the test's title (or the helper's doc) says it proves.\n\
+b. Which wait and which assertion prove it, and whether they would still pass if that behaviour were broken: something that exists before the behaviour, an assertion that cannot fail, a filter that accepts other records, a poll satisfied by an earlier attempt's state.\n\
+c. What it writes to a shared environment, what guards which environment it runs in, and what a failing or retried run leaves behind.\n\
+d. Which values reach traces, logs, annotations or reports that CI uploads.\n\
+e. What a retry or re-run reuses from an earlier attempt, and whether that can make it pass or fail wrongly.\n\n\
+Report only defects: places where an answer shows the unit can pass while the behaviour is broken, can fail for the wrong reason, harms a shared environment or leaks a secret. Do not report what is fine. Give each defect its file, its line at the head commit, a short title, a severity (critical, important or nit) and a description that starts with the check letter it came from (a to e) and says the input or state, what happens, and why. For an important or critical defect, also give verifiedBy: the code its claim depends on, as {file, line, quote} entries, and isBehaviorChanging: true if, when real, it changes what the test proves or what it leaves in a shared environment, false for style, docs or logging only. Return an empty list when nothing is wrong.";
+
+/// The sentence a unit's prompt adds after the cross-repo checkouts.
+pub const UNIT_APPLICATION_NOTE: &str = "The checkouts above are the application the tests in this repository run against: read them to check what the application actually does.";
+
+/// The run's cross-repo note as a unit reads it: with [`UNIT_APPLICATION_NOTE`]
+/// when there are checkouts.
+#[must_use]
+pub fn unit_anchor_note(cross_repo_note: &str, checkouts: usize) -> String {
+    if checkouts == 0 || cross_repo_note.is_empty() {
+        cross_repo_note.to_owned()
+    } else {
+        format!("{cross_repo_note}\n{UNIT_APPLICATION_NOTE}")
+    }
+}
+
+/// `--lens-mode units`: one unit's request. What every unit of the run shares
+/// (the PR, the cross-repo note, the context and the diff) comes first, so
+/// the model cache can reuse it; the unit and the checklist close it.
+#[must_use]
+pub fn unit_prompt(
+    pr: &Value,
+    repo: &str,
+    context_block: &str,
+    diff_block: &str,
+    unit: &crate::units::Unit,
+    anchor_note: &str,
+) -> String {
+    let note = if anchor_note.is_empty() {
+        String::new()
+    } else {
+        format!("{anchor_note}\n\n")
+    };
+    let scope = match unit.kind {
+        crate::units::UnitKind::Helper | crate::units::UnitKind::Config => "Read the changed code and its callers at the head commit. Treat it as infrastructure every test that uses it depends on; for check a, take its name, its doc comment or the way callers rely on it as the claim it must live up to.",
+        _ => "Read the unit's code and every helper, fixture, page object and config it reaches, at the head commit, and judge it as a test: does it prove what it claims, safely?",
+    };
+    format!(
+        "Review one unit of pull request #{pr} of {repo}, an end-to-end test repository. The working directory is the repository at the pull request's head commit. Do not run the tests: they can write to real shared environments.\n\n{note}<context>\n{context_block}\n</context>\n\n<diff>\n{diff_block}\n</diff>\n\n<unit>\n{} `{}` in {}, lines {}-{}.\nPicked because {}.\n</unit>\n\n{scope}\n\n{UNIT_CHECKLIST}",
+        unit.kind.as_str(),
+        unit.name,
+        unit.file,
+        unit.start_line,
+        unit.end_line,
+        unit.reason,
+    )
+}
+
 /// The line a lens carries instead of the two file lines when the reference
 /// text is part of its system prompt.
 pub const SHARED_REFERENCE_NOTICE: &str = "REFERENCE: the review methodology, and the repo's conventions when it has any, are part of your system prompt. Do not read the methodology or conventions files.";
@@ -427,6 +483,103 @@ mod tests {
                 "{s}"
             );
         }
+    }
+
+    fn unit(kind: crate::units::UnitKind) -> crate::units::Unit {
+        crate::units::Unit {
+            file: "src/widgets.spec.ts".into(),
+            name: "Widgets > creates a widget".into(),
+            kind,
+            start_line: 9,
+            end_line: 12,
+            reason: "its own lines changed".into(),
+            body_changed: true,
+            helpers_called: Vec::new(),
+            symbols: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_unit_prompt_carries_the_unit_the_context_the_diff_and_the_checklist() {
+        use crate::units::UnitKind;
+        let context = plain_lens_context("Cache widgets", "Adds the widget cache.");
+        let p = unit_prompt(
+            &json!(7),
+            "acme/web-app",
+            &context,
+            "DIFF HERE",
+            &unit(UnitKind::Test),
+            "",
+        );
+        for want in [
+            "pull request #7 of acme/web-app",
+            "<context>\nTitle: Cache widgets\n\nDescription:\nAdds the widget cache.",
+            "<diff>\nDIFF HERE\n</diff>",
+            "test `Widgets > creates a widget` in src/widgets.spec.ts, lines 9-12",
+            "Picked because its own lines changed.",
+            "does it prove what it claims, safely?",
+            UNIT_CHECKLIST,
+            "Do not run the tests",
+        ] {
+            assert!(p.contains(want), "{want}\n---\n{p}");
+        }
+        assert!(!p.contains("CROSS-REPO"), "{p}");
+        let helper = unit_prompt(
+            &json!(7),
+            "acme/web-app",
+            &context,
+            "D",
+            &unit(UnitKind::Helper),
+            "",
+        );
+        assert!(
+            helper.contains("helper `Widgets > creates a widget`"),
+            "{helper}"
+        );
+        assert!(
+            helper.contains("infrastructure every test that uses it depends on"),
+            "{helper}"
+        );
+    }
+
+    #[test]
+    fn the_unit_checklist_is_the_five_checks_and_asks_for_defects_only() {
+        for check in [
+            "a. What behaviour the test's title (or the helper's doc) says it proves.",
+            "b. Which wait and which assertion prove it, and whether they would still pass if that behaviour were broken",
+            "a poll satisfied by an earlier attempt's state",
+            "c. What it writes to a shared environment, what guards which environment it runs in, and what a failing or retried run leaves behind.",
+            "d. Which values reach traces, logs, annotations or reports that CI uploads.",
+            "e. What a retry or re-run reuses from an earlier attempt, and whether that can make it pass or fail wrongly.",
+            "Report only defects",
+            "the check letter",
+            "verifiedBy",
+            "isBehaviorChanging",
+        ] {
+            assert!(UNIT_CHECKLIST.contains(check), "{check}");
+        }
+    }
+
+    #[test]
+    fn the_unit_anchor_note_says_the_checkouts_are_the_application_only_when_there_are_some() {
+        assert_eq!(unit_anchor_note("", 0), "");
+        let public = "PUBLIC REPOSITORY: acme/web-app is public";
+        assert_eq!(unit_anchor_note(public, 0), public);
+        let noted = unit_anchor_note(
+            "CROSS-REPO CHECKOUTS: ...\n- acme/api@main (abc) at /tmp/api",
+            1,
+        );
+        assert!(noted.starts_with("CROSS-REPO CHECKOUTS:"), "{noted}");
+        assert!(noted.ends_with(UNIT_APPLICATION_NOTE), "{noted}");
+        let p = unit_prompt(
+            &json!(7),
+            "acme/web-app",
+            "",
+            "D",
+            &unit(crate::units::UnitKind::Test),
+            &noted,
+        );
+        assert!(p.contains(&noted), "{p}");
     }
 
     #[test]

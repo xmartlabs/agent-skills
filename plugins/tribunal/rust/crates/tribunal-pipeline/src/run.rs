@@ -19,7 +19,9 @@ use tribunal_context::{resolve_evidence_line, resolve_verified_anchors};
 use tribunal_core::evidence::line_correction::apply_line_correction;
 use tribunal_core::js;
 use tribunal_core::lang::{language_of, Capability};
-use tribunal_core::lens::coverage_gaps::{coverage_banner, light_files_banner, unread_risk_files};
+use tribunal_core::lens::coverage_gaps::{
+    coverage_banner, light_files_banner, unread_risk_files, Gap, GapKind,
+};
 use tribunal_core::lens::diff_usable::diff_is_usable;
 use tribunal_core::lens::js_ext::{to_js_string, utf16_prefix_lossy};
 use tribunal_core::profile::group_by;
@@ -49,8 +51,9 @@ use crate::panel::{
 use crate::plan::LensSlot;
 use crate::prompts::{
     auto_lens_mode, lens_dispatch_prompt, lens_system_prompt, plain_lens_context,
-    plain_lens_prompt, plain_lens_system, DiffDelivery, DiffExposure, LensPromptInput,
-    LensReference, PLAIN_LENS_MAX_LINES, PLAIN_LENS_SYSTEM, SHARED_REFERENCE_NOTICE,
+    plain_lens_prompt, plain_lens_system, unit_anchor_note, unit_prompt, DiffDelivery,
+    DiffExposure, LensPromptInput, LensReference, PLAIN_LENS_MAX_LINES, PLAIN_LENS_SYSTEM,
+    SHARED_REFERENCE_NOTICE,
 };
 use crate::questions::{
     generator_prompt, lenses_with_questions, rank_and_place, rank_prompt, ranking_setup,
@@ -69,6 +72,7 @@ use crate::synthesize::{
     verify_prior_prompt, with_banners, PriorCheck, Relay, Report, SynthesisInput, Verdict,
     PRIOR_VERIFY_CEILING,
 };
+use crate::units::{pick_units, PickedUnits, Unit, DEFAULT_MAX_UNITS};
 use crate::verdict_basis::{verdict_basis, with_verdict_basis};
 use crate::verify::{
     apply_dedup, apply_typecheck_result, dedup_prompt, grounded_gate, partition_results, Dedup,
@@ -235,13 +239,185 @@ pub struct ReviewOutcome {
     pub lens_setup: Option<ReviewerSetup>,
     /// The lens mode that ran; `None` on a panel-only run, which runs none.
     pub lens_mode: Option<LensModeChoice>,
+    /// What `--lens-mode units` picked; `None` in the other modes.
+    pub units: Option<UnitsOutcome>,
+}
+
+/// What `--lens-mode units` picked from the diff and whether the application
+/// checkouts were taken at the pinned commit's date.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnitsOutcome {
+    pub picked: PickedUnits,
+    pub anchors_at_pin_date: bool,
+}
+
+/// The `lens` label of a unit's findings.
+pub const UNIT_LENS: &str = "unit";
+
+/// The units of the run's diff, read at the head checkout.
+///
+/// # Errors
+/// When the diff is not on disk or cannot be read: the picker has nothing to
+/// read, and nothing has been dispatched.
+fn pick_run_units(rt: &Runtime, args: &RunArgs, rc: &ReviewContext) -> Result<PickedUnits, String> {
+    let path = rc.delivery.diff_path.as_deref().ok_or(
+        "--lens-mode units reads the PR diff from disk, and this run has none. Nothing was dispatched.",
+    )?;
+    let diff = std::fs::read_to_string(path)
+        .map_err(|e| format!("--lens-mode units cannot read the diff {path}: {e}"))?;
+    let head = reviewer_cwd(rc, rt);
+    Ok(pick_units(
+        &diff,
+        |file| std::fs::read_to_string(head.join(file)).ok(),
+        args.max_units.unwrap_or(DEFAULT_MAX_UNITS),
+    ))
+}
+
+/// What a units run logs about its units and its checkouts.
+fn units_logs(picked: &PickedUnits, max: usize, checkouts: usize) -> Vec<String> {
+    let mut out = vec![format!(
+        "Lens mode units: {} unit(s) picked from the diff, {} dispatched, one checklist dispatch each in place of the lenses; the scenario questions keep the methodology setup.",
+        picked.units.len() + picked.not_reached.len(),
+        picked.units.len()
+    )];
+    if !picked.not_reached.is_empty() {
+        let names: Vec<String> = picked
+            .not_reached
+            .iter()
+            .map(|u| format!("{} ({})", u.file, u.name))
+            .collect();
+        out.push(format!(
+            "Lens mode units: {} unit(s) past --max-units {max} not reached: {}",
+            picked.not_reached.len(),
+            names.join(", ")
+        ));
+    }
+    if !picked.uncovered_files.is_empty() {
+        out.push(format!(
+            "Lens mode units: changed files no unit covers: {}",
+            picked.uncovered_files.join(", ")
+        ));
+    }
+    if checkouts == 0 {
+        out.push("Lens mode units: no application checkouts (they need the conventions token and the profile's crossRepoAnchors), so the units ran without the application the tests run against.".into());
+    }
+    out
+}
+
+/// One task per unit, in the picker's order, each with the plain findings
+/// schema.
+fn unit_tasks(
+    units: &[Unit],
+    pr_number: &Value,
+    repo: &str,
+    context: &str,
+    diff_block: &str,
+    anchor_note: &str,
+) -> Vec<ReviewerTask> {
+    units
+        .iter()
+        .enumerate()
+        .map(|(i, u)| ReviewerTask {
+            label: format!("unit:{}", i + 1),
+            prompt: unit_prompt(pr_number, repo, context, diff_block, u, anchor_note),
+            schema: schemas::plain_lens_findings(),
+        })
+        .collect()
+}
+
+/// What a units pass dispatches in place of the lenses: one task per unit
+/// (then the bot pass, when there is one), each unit's slot and its label.
+struct UnitDispatch {
+    tasks: Vec<ReviewerTask>,
+    slots: Vec<LensSlot>,
+    labels: Vec<String>,
+}
+
+fn unit_dispatch(
+    units: &UnitsInput,
+    pr_number: &Value,
+    repo: &str,
+    diff_block: &str,
+    bot: Option<ReviewerTask>,
+) -> UnitDispatch {
+    let picked = &units.picked.units;
+    let mut tasks = unit_tasks(
+        picked,
+        pr_number,
+        repo,
+        units.context,
+        diff_block,
+        &units.anchor_note,
+    );
+    tasks.extend(bot);
+    UnitDispatch {
+        tasks,
+        slots: unit_slots(picked),
+        labels: vec![UNIT_LENS.to_owned(); picked.len()],
+    }
+}
+
+fn unit_slots(units: &[Unit]) -> Vec<LensSlot> {
+    units
+        .iter()
+        .map(|u| LensSlot {
+            focus: json!(UNIT_LENS),
+            files: Some(vec![u.file.clone()]),
+        })
+        .collect()
+}
+
+/// Marks each finding of a unit's answer with the unit it came from.
+fn mark_unit_findings(answers: &mut [Option<Value>], units: &[Unit]) {
+    for (answer, unit) in answers.iter_mut().zip(units) {
+        let Some(Value::Array(findings)) = answer.as_mut().and_then(|a| a.get_mut("findings"))
+        else {
+            continue;
+        };
+        for f in findings.iter_mut().filter(|f| f.is_object()) {
+            f["unit"] = json!({"file": unit.file, "name": unit.name});
+        }
+    }
+}
+
+/// The units past `--max-units`, recorded as budget gaps the way a lens
+/// records a surface it ran out of room for.
+fn unit_gaps(picked: &PickedUnits) -> Vec<Gap> {
+    picked
+        .not_reached
+        .iter()
+        .map(|u| Gap {
+            lens: picked.units.len(),
+            surface: format!("unit not reached: {}", u.name),
+            file: Some(u.file.clone()),
+            kind: GapKind::Budget,
+        })
+        .collect()
 }
 
 /// The lens mode a review ran, and whether `--lens-mode auto` picked it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LensModeChoice {
     pub plain: bool,
     pub auto: bool,
+    /// `--lens-mode units`: one checklist dispatch per unit of the diff.
+    pub units: bool,
+}
+
+/// `--lens-mode units` reviews end-to-end test units, so it runs only on a
+/// profile whose `reviewer` is `e2e`.
+///
+/// # Errors
+/// A units run on any other profile, naming its reviewer kind.
+pub fn units_reviewer_check(mode: LensMode, profile: &Value) -> Result<(), String> {
+    let reviewer = js::get(profile, "reviewer");
+    if mode != LensMode::Units || reviewer.and_then(Value::as_str) == Some("e2e") {
+        return Ok(());
+    }
+    Err(format!(
+        "--lens-mode units reviews end-to-end test repositories and needs a profile whose reviewer is e2e; this profile's reviewer is {}. Nothing was dispatched.",
+        to_js_string(reviewer)
+    ))
 }
 
 /// `--lens-mode` for a PR of `lines` changed lines, with the log line `auto`
@@ -252,14 +428,15 @@ pub fn choose_lens_mode(requested: LensMode, lines: f64) -> (LensModeChoice, Opt
         LensMode::Plain => (
             LensModeChoice {
                 plain: true,
-                auto: false,
+                ..LensModeChoice::default()
             },
             None,
         ),
-        LensMode::Methodology => (
+        LensMode::Methodology => (LensModeChoice::default(), None),
+        LensMode::Units => (
             LensModeChoice {
-                plain: false,
-                auto: false,
+                units: true,
+                ..LensModeChoice::default()
             },
             None,
         ),
@@ -270,7 +447,14 @@ pub fn choose_lens_mode(requested: LensMode, lines: f64) -> (LensModeChoice, Opt
             } else {
                 format!("Lens mode auto: {lines} changed lines, more than {PLAIN_LENS_MAX_LINES}, so the methodology lenses run.")
             };
-            (LensModeChoice { plain, auto: true }, Some(log))
+            (
+                LensModeChoice {
+                    plain,
+                    auto: true,
+                    units: false,
+                },
+                Some(log),
+            )
         }
     }
 }
@@ -467,6 +651,7 @@ pub async fn run_review<A: Agent>(
     let context_started = std::time::Instant::now();
     let prepared = prepare(rt, args).await?;
     logs.extend(prepared.logs.iter().cloned());
+    units_reviewer_check(args.lens_mode, &prepared.profile)?;
     let mut rc = match context_phase(agent, rt, args, &prepared, logs).await? {
         ContextOutcome::Skipped { reason } => return Ok(RunOutcome::Skipped { reason }),
         ContextOutcome::Preflight { summary } => return Ok(RunOutcome::Preflight { summary }),
@@ -497,8 +682,36 @@ pub async fn run_review<A: Agent>(
     let plain_context = lens_mode
         .plain
         .then(|| plain_context_for(&rc.pr_context, logs));
+    let picked_units = if lens_mode.units {
+        let picked = pick_run_units(rt, args, &rc)?;
+        logs.extend(units_logs(
+            &picked,
+            args.max_units.unwrap_or(DEFAULT_MAX_UNITS),
+            prepared.anchor_checkouts,
+        ));
+        Some(picked)
+    } else {
+        None
+    };
+    let unit_context = picked_units
+        .as_ref()
+        .map(|_| plain_context_for(&rc.pr_context, logs));
+    let units_input =
+        picked_units
+            .as_ref()
+            .zip(unit_context.as_deref())
+            .map(|(picked, context)| UnitsInput {
+                picked,
+                context,
+                anchor_note: unit_anchor_note(&prepared.cross_repo_note, prepared.anchor_checkouts),
+            });
     let mut exposure = DiffExposure::default();
-    let parts = split_parts(args, &rc, &prepared.repo, logs);
+    // The units cover the whole PR, so a units run is never split.
+    let parts = if lens_mode.units {
+        Vec::new()
+    } else {
+        split_parts(args, &rc, &prepared.repo, logs)
+    };
     let mut passes = Vec::new();
     let mut before_dispatch = lenses_started.elapsed().as_secs_f64();
     // Every part is built before the first dispatch, so a part that cannot
@@ -550,6 +763,7 @@ pub async fn run_review<A: Agent>(
                     with_bot: i == 0 && has_bot_comments,
                     answer_model: &answer_model,
                     plain_context: plain_context.as_deref(),
+                    units: None,
                 },
                 &mut exposure,
                 logs,
@@ -583,6 +797,7 @@ pub async fn run_review<A: Agent>(
                 with_bot: has_bot_comments,
                 answer_model: &answer_model,
                 plain_context: plain_context.as_deref(),
+                units: units_input.as_ref(),
             },
             &mut exposure,
             logs,
@@ -618,7 +833,10 @@ pub async fn run_review<A: Agent>(
     let questions = merge_question_outcomes(question_parts, &setup);
     let plan_files: Vec<Option<Vec<String>>> =
         rc.plan.lens_plan.iter().map(|s| s.files.clone()).collect();
-    let answers: Vec<Option<Value>> = dispatches.iter().map(answer_of).collect();
+    let mut answers: Vec<Option<Value>> = dispatches.iter().map(answer_of).collect();
+    if let Some(picked) = &picked_units {
+        mark_unit_findings(&mut answers[..lens_count], &picked.units);
+    }
     let bot_vetting = if has_bot_comments {
         answers.get(lens_count).cloned().flatten()
     } else {
@@ -635,6 +853,12 @@ pub async fn run_review<A: Agent>(
         profile,
     )?;
     logs.extend(candidates.logs.iter().cloned());
+    if let Some(picked) = &picked_units {
+        for gap in unit_gaps(picked) {
+            candidates.lens_not_reached.push(gap.surface.clone());
+            candidates.lens_gaps.push(gap);
+        }
+    }
     let (lenses_unreturned, unreturned_log) =
         check_lenses_returned(&plan_files, &answers, &labels)?;
     logs.extend(unreturned_log);
@@ -659,6 +883,7 @@ pub async fn run_review<A: Agent>(
         rc.delivery.diff_path.as_deref(),
         logs,
     );
+    let prepared_at_pin_date = prepared.anchors_at_pin_date;
     Ok(RunOutcome::Reviewed(Box::new(ReviewOutcome {
         context_seconds,
         lenses_seconds: before_dispatch + lens_seconds + after_dispatch.elapsed().as_secs_f64(),
@@ -678,6 +903,10 @@ pub async fn run_review<A: Agent>(
         questions,
         lens_setup: Some(setup),
         lens_mode: Some(lens_mode),
+        units: picked_units.map(|picked| UnitsOutcome {
+            picked,
+            anchors_at_pin_date: prepared_at_pin_date,
+        }),
     })))
 }
 
@@ -751,6 +980,15 @@ struct LensPassInput<'a> {
     /// The plain lens's `<context>` when the plain lens runs, `None` for the
     /// methodology lenses.
     plain_context: Option<&'a str>,
+    /// The units that replace the lenses under `--lens-mode units`.
+    units: Option<&'a UnitsInput<'a>>,
+}
+
+struct UnitsInput<'a> {
+    picked: &'a PickedUnits,
+    /// The PR's title and description, as the plain lens reads them.
+    context: &'a str,
+    anchor_note: String,
 }
 
 /// One pass of the lenses and the question stage over `rc`.
@@ -795,6 +1033,32 @@ fn to_plain_lens(
         );
         t.schema = plain_lens_schema(&t.schema);
     }
+}
+
+/// The plain lens's setup: the lenses' own, with the plain system prompt
+/// appended to the CLI's default rather than replacing it.
+fn plain_setup(
+    setup: &ReviewerSetup,
+    conventions_path: Option<&str>,
+    mode: &str,
+    logs: &mut Vec<String>,
+) -> ReviewerSetup {
+    let mut plain = setup.clone();
+    plain.append_system_prompt = true;
+    let conventions = match conventions_path {
+        None => None,
+        Some(p) => match std::fs::read_to_string(p) {
+            Ok(text) => Some(text),
+            Err(e) => {
+                logs.push(format!(
+                    "Lens mode {mode}: the conventions file {p} could not be read ({e}); the {mode} lens runs without them."
+                ));
+                None
+            }
+        },
+    };
+    plain.agent.body = plain_lens_system(conventions.as_deref());
+    plain
 }
 
 /// The plain lens's findings schema, with `runtimeClaim` when the methodology
@@ -941,7 +1205,15 @@ async fn lens_pass<A: Agent>(
     }
     let profile = &prepared.profile;
     let foci: Vec<Value> = rc.plan.lens_plan.iter().map(|s| s.focus.clone()).collect();
-    let labels = lens_labels(&foci, input.label_map);
+    let mut labels = lens_labels(&foci, input.label_map);
+    // In units mode the methodology prompts below only feed the questions, so
+    // their diff receipts are not counted.
+    let mut not_dispatched = DiffExposure::default();
+    let methodology_exposure = if input.units.is_some() {
+        &mut not_dispatched
+    } else {
+        &mut *exposure
+    };
 
     let pr_number = args.pr.parse::<u64>().map_or(json!(args.pr), |n| json!(n));
     let high_risk = js::get(profile, "highRiskSurface");
@@ -972,7 +1244,7 @@ async fn lens_pass<A: Agent>(
             },
             &lens_delivery,
             &reference,
-            exposure,
+            methodology_exposure,
         )?;
         let mut task = lens_task(format!("lens:{}", i + 1), prompt);
         let lens_files = slot.files.as_deref().unwrap_or(&rc.plan.files);
@@ -1010,7 +1282,25 @@ async fn lens_pass<A: Agent>(
     // The plain lens replaces the methodology lenses' request and system
     // prompt only; the questions above keep the methodology lenses' setup and
     // prompts, so the arm differs in the lenses alone.
-    let lens_dispatch_setup = if let Some(plain_context) = input.plain_context {
+    let mut dispatched = lens_count;
+    let lens_dispatch_setup = if let Some(units) = input.units {
+        let bot = if input.with_bot { tasks.pop() } else { None };
+        // Each unit receives the diff block once.
+        let diff_block = lens_delivery.lens_diff_block(&mut exposure.clone())?;
+        for _ in &units.picked.units {
+            lens_delivery.lens_diff_block(exposure)?;
+        }
+        let d = unit_dispatch(units, &pr_number, &prepared.repo, &diff_block, bot);
+        tasks = d.tasks;
+        labels = d.labels;
+        dispatched = labels.len();
+        rc.plan.lens_plan = d.slots;
+        #[allow(clippy::cast_precision_loss)]
+        {
+            rc.plan.lens_count = dispatched as f64;
+        }
+        plain_setup(&setup, prepared.conventions.file_path(), "units", logs)
+    } else if let Some(plain_context) = input.plain_context {
         // The methodology prompts above already counted this lens's diff
         // receipt, so the plain block is built against a scratch counter.
         let diff_block = lens_delivery.lens_diff_block(&mut exposure.clone())?;
@@ -1021,21 +1311,7 @@ async fn lens_pass<A: Agent>(
             plain_context,
             &diff_block,
         );
-        let mut plain = setup.clone();
-        plain.append_system_prompt = true;
-        let conventions = match prepared.conventions.file_path() {
-            None => None,
-            Some(p) => match std::fs::read_to_string(p) {
-                Ok(text) => Some(text),
-                Err(e) => {
-                    logs.push(format!(
-                        "Lens mode plain: the conventions file {p} could not be read ({e}); the plain lens runs without them."
-                    ));
-                    None
-                }
-            },
-        };
-        plain.agent.body = plain_lens_system(conventions.as_deref());
+        let plain = plain_setup(&setup, prepared.conventions.file_path(), "plain", logs);
         logs.push(format!(
             "Lens mode plain: one lens per pass with a plain review prompt and no methodology ({}); the scenario questions keep the methodology setup.",
             if plain.agent.body.len() > PLAIN_LENS_SYSTEM.len() { "with the repo's conventions" } else { "no conventions" }
@@ -1070,8 +1346,8 @@ async fn lens_pass<A: Agent>(
         question_inputs.as_ref(),
     )
     .await;
-    let bot = if input.with_bot && dispatches.len() > lens_count {
-        dispatches.split_off(lens_count).into_iter().next()
+    let bot = if input.with_bot && dispatches.len() > dispatched {
+        dispatches.split_off(dispatched).into_iter().next()
     } else {
         None
     };
@@ -2326,7 +2602,8 @@ mod tests {
             at,
             LensModeChoice {
                 plain: true,
-                auto: true
+                auto: true,
+                units: false
             }
         );
         assert_eq!(
@@ -2338,7 +2615,8 @@ mod tests {
             above,
             LensModeChoice {
                 plain: false,
-                auto: true
+                auto: true,
+                units: false
             }
         );
         assert!(log.unwrap().contains("401 changed lines"));
@@ -2348,7 +2626,8 @@ mod tests {
                 (
                     LensModeChoice {
                         plain: true,
-                        auto: false
+                        auto: false,
+                        units: false
                     },
                     None
                 )
@@ -2358,10 +2637,54 @@ mod tests {
                 (
                     LensModeChoice {
                         plain: false,
-                        auto: false
+                        auto: false,
+                        units: false
                     },
                     None
                 )
+            );
+        }
+    }
+
+    #[test]
+    fn units_runs_only_when_forced_and_auto_never_picks_it() {
+        for lines in [0.0, 400.0, 401.0, 5000.0] {
+            assert_eq!(
+                choose_lens_mode(LensMode::Units, lines),
+                (
+                    LensModeChoice {
+                        plain: false,
+                        auto: false,
+                        units: true
+                    },
+                    None
+                )
+            );
+            assert!(!choose_lens_mode(LensMode::Auto, lines).0.units);
+            assert!(!choose_lens_mode(LensMode::Plain, lines).0.units);
+            assert!(!choose_lens_mode(LensMode::Methodology, lines).0.units);
+        }
+    }
+
+    #[test]
+    fn units_mode_is_refused_on_a_profile_that_is_not_e2e() {
+        assert_eq!(
+            units_reviewer_check(LensMode::Units, &json!({"reviewer": "e2e"})),
+            Ok(())
+        );
+        for reviewer in [json!("backend"), json!("frontend"), json!(null)] {
+            let err =
+                units_reviewer_check(LensMode::Units, &json!({"reviewer": reviewer})).unwrap_err();
+            assert!(err.contains("--lens-mode units"), "{err}");
+            assert!(
+                err.contains(&format!("reviewer is {}", to_js_string(Some(&reviewer)))),
+                "{err}"
+            );
+        }
+        for other in [LensMode::Auto, LensMode::Plain, LensMode::Methodology] {
+            assert_eq!(
+                units_reviewer_check(other, &json!({"reviewer": "backend"})),
+                Ok(())
             );
         }
     }
@@ -2668,6 +2991,264 @@ mod plain_lens_tests {
         assert_eq!(
             keep_runtime_paragraph("methodology prompt", "plain".to_owned()),
             "plain"
+        );
+    }
+}
+
+#[cfg(test)]
+mod units_tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use serde_json::json;
+    use tribunal_agent::{FakeAgent, FakeAnswer};
+
+    use super::{
+        mark_unit_findings, plain_setup, unit_dispatch, unit_gaps, unit_tasks, units_logs,
+        UnitsInput, UNIT_LENS,
+    };
+    use crate::agent_def::AgentDef;
+    use crate::prompts::{
+        plain_lens_context, unit_anchor_note, PLAIN_LENS_SYSTEM, UNIT_APPLICATION_NOTE,
+        UNIT_CHECKLIST,
+    };
+    use crate::questions::lenses_with_questions;
+    use crate::review::{answer_of, collect_candidates, dispatch_lenses, ReviewerSetup};
+    use crate::schemas;
+    use crate::units::{PickedUnits, Unit, UnitKind};
+    use tribunal_core::lens::coverage_gaps::GapKind;
+
+    fn unit(file: &str, name: &str, kind: UnitKind) -> Unit {
+        Unit {
+            file: file.into(),
+            name: name.into(),
+            kind,
+            start_line: 3,
+            end_line: 9,
+            reason: "its own lines changed".into(),
+            body_changed: true,
+            helpers_called: Vec::new(),
+            symbols: Vec::new(),
+        }
+    }
+
+    fn units() -> Vec<Unit> {
+        vec![
+            unit(
+                "src/widgets.spec.ts",
+                "Widgets > creates a widget",
+                UnitKind::Test,
+            ),
+            unit(
+                "src/helpers/widgets.ts",
+                "changed helpers in src/helpers/widgets.ts",
+                UnitKind::Helper,
+            ),
+        ]
+    }
+
+    fn lens_setup() -> ReviewerSetup {
+        ReviewerSetup {
+            agent: AgentDef {
+                name: "e2e-code-review-expert".into(),
+                model: None,
+                tools: vec!["Read".into(), "Bash".into()],
+                body: "METHODOLOGY LENS BODY".into(),
+            },
+            model: "claude-sonnet-5-5".into(),
+            cwd: PathBuf::from("/tmp/wt"),
+            timeout: Duration::from_secs(90),
+            concurrency: 4,
+            effort: None,
+            append_system_prompt: false,
+        }
+    }
+
+    const NOTE: &str = "CROSS-REPO CHECKOUTS: read these here.\n- acme/api@main (abc123) at /tmp/private/anchors/api";
+
+    #[tokio::test]
+    async fn each_unit_is_dispatched_with_the_checklist_the_unit_and_the_read_only_rule() {
+        let context = plain_lens_context("Cache widgets", "Adds the widget cache.");
+        let note = unit_anchor_note(NOTE, 1);
+        let tasks = unit_tasks(
+            &units(),
+            &json!(7),
+            "acme/web-app",
+            &context,
+            "DIFF BLOCK",
+            &note,
+        );
+        let mut logs = Vec::new();
+        let setup = plain_setup(&lens_setup(), None, "units", &mut logs);
+        let fake = FakeAgent::new().otherwise(FakeAnswer::Structured(json!({"findings": []})));
+        let _ = dispatch_lenses(&fake, &setup, &tasks, false).await;
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 2);
+        for (call, u) in calls.iter().zip(units()) {
+            for want in [
+                UNIT_CHECKLIST,
+                "Title: Cache widgets",
+                "Adds the widget cache.",
+                "DIFF BLOCK",
+                NOTE,
+                UNIT_APPLICATION_NOTE,
+                &format!("`{}` in {}, lines 3-9", u.name, u.file),
+            ] {
+                assert!(call.prompt.contains(want), "{want}\n---\n{}", call.prompt);
+            }
+            assert_eq!(call.system_prompt.as_deref(), Some(PLAIN_LENS_SYSTEM));
+            assert!(
+                call.append_system_prompt,
+                "appended, so the CLI adds its disk-walk rule"
+            );
+            assert_eq!(call.schema.as_ref(), Some(&schemas::plain_lens_findings()));
+            assert_eq!(call.tools, ["Read", "Bash"]);
+            assert_eq!(call.cwd, PathBuf::from("/tmp/wt"));
+        }
+        assert_eq!(
+            calls.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
+            ["unit:1", "unit:2"]
+        );
+        assert!(PLAIN_LENS_SYSTEM.contains("do not run the project's build, tests or migrations"));
+    }
+
+    #[test]
+    fn without_checkouts_the_prompt_has_no_note_and_the_run_logs_it() {
+        let tasks = unit_tasks(
+            &units(),
+            &json!(7),
+            "acme/web-app",
+            "",
+            "D",
+            &unit_anchor_note("", 0),
+        );
+        assert!(
+            tasks
+                .iter()
+                .all(|t| !t.prompt.contains("CROSS-REPO")
+                    && !t.prompt.contains(UNIT_APPLICATION_NOTE))
+        );
+        let picked = PickedUnits {
+            units: units(),
+            ..PickedUnits::default()
+        };
+        let without = units_logs(&picked, 25, 0);
+        assert!(
+            without
+                .iter()
+                .any(|l| l.contains("the units ran without the application")),
+            "{without:?}"
+        );
+        let with = units_logs(&picked, 25, 2);
+        assert!(
+            !with.iter().any(|l| l.contains("without the application")),
+            "{with:?}"
+        );
+        assert!(
+            with[0].contains("2 unit(s) picked from the diff, 2 dispatched"),
+            "{with:?}"
+        );
+    }
+
+    #[test]
+    fn units_past_the_cap_are_logged_and_recorded_as_not_reached() {
+        let all = units();
+        let picked = PickedUnits {
+            units: all[..1].to_vec(),
+            not_reached: all[1..].to_vec(),
+            uncovered_files: vec!["tests/built.spec.ts".into()],
+        };
+        let logs = units_logs(&picked, 1, 1);
+        assert!(
+            logs[0].contains("2 unit(s) picked from the diff, 1 dispatched"),
+            "{logs:?}"
+        );
+        assert!(
+            logs.iter().any(|l| l.contains("1 unit(s) past --max-units 1 not reached: src/helpers/widgets.ts (changed helpers in src/helpers/widgets.ts)")),
+            "{logs:?}"
+        );
+        assert!(
+            logs.iter()
+                .any(|l| l.contains("changed files no unit covers: tests/built.spec.ts")),
+            "{logs:?}"
+        );
+        let gaps = unit_gaps(&picked);
+        assert_eq!(gaps.len(), 1);
+        assert_eq!(gaps[0].kind, GapKind::Budget);
+        assert_eq!(gaps[0].file.as_deref(), Some("src/helpers/widgets.ts"));
+        assert!(gaps[0]
+            .surface
+            .contains("changed helpers in src/helpers/widgets.ts"));
+    }
+
+    #[tokio::test]
+    async fn unit_findings_reach_the_dedup_input_labelled_unit_and_without_questions_only_they_run()
+    {
+        let us = units();
+        let tasks = unit_tasks(&us, &json!(7), "acme/web-app", "", "D", "");
+        let fake = FakeAgent::new()
+            .answer(
+                "unit:1",
+                FakeAnswer::Structured(json!({"findings": [
+                    {"file": "src/widgets.spec.ts", "line": 5, "title": "b: the wait passes before the save", "severity": "important", "description": "b. ..."}
+                ]})),
+            )
+            .answer(
+                "unit:2",
+                FakeAnswer::Structured(json!({"findings": [
+                    {"file": "src/helpers/widgets.ts", "line": 2, "title": "c: no cleanup", "severity": "nit", "description": "c. ..."}
+                ]})),
+            );
+        let setup = plain_setup(&lens_setup(), None, "units", &mut Vec::new());
+        let out = lenses_with_questions(&fake, &setup, &tasks, false, None).await;
+        assert!(out.questions.is_none());
+        assert!(
+            fake.calls().iter().all(|c| c.label.starts_with("unit:")),
+            "{:?}",
+            fake.calls()
+        );
+        let mut answers: Vec<_> = out.dispatches.iter().map(answer_of).collect();
+        mark_unit_findings(&mut answers, &us);
+        let labels = vec![UNIT_LENS.to_owned(); us.len()];
+        let files = vec![
+            "src/widgets.spec.ts".to_owned(),
+            "src/helpers/widgets.ts".to_owned(),
+        ];
+        let c =
+            collect_candidates(&answers, &labels, false, None, &files, None, &json!({})).unwrap();
+        assert_eq!(c.all_candidates.len(), 2);
+        for (cand, u) in c.all_candidates.iter().zip(&us) {
+            assert_eq!(cand["lens"], json!("unit"));
+            assert_eq!(cand["unit"], json!({"file": u.file, "name": u.name}));
+        }
+    }
+
+    #[test]
+    fn a_units_pass_dispatches_one_task_per_unit_labelled_unit_then_the_bot_pass() {
+        let us = units();
+        let picked = PickedUnits {
+            units: us.clone(),
+            ..PickedUnits::default()
+        };
+        let input = UnitsInput {
+            picked: &picked,
+            context: "Title: t",
+            anchor_note: String::new(),
+        };
+        let bot = crate::review::bot_task("BOT".into());
+        let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", Some(bot));
+        assert_eq!(d.labels, ["unit", "unit"]);
+        assert_eq!(
+            d.tasks.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(),
+            ["unit:1", "unit:2", "bot-vetting"]
+        );
+        assert!(d.tasks[0].prompt.contains("Widgets > creates a widget"));
+        assert_eq!(
+            d.slots.iter().map(|s| s.files.clone()).collect::<Vec<_>>(),
+            [
+                Some(vec![us[0].file.clone()]),
+                Some(vec![us[1].file.clone()])
+            ]
         );
     }
 }

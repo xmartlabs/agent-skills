@@ -31,5 +31,6 @@ pub mod schemas;
 pub mod selfcheck;
 pub mod split;
 pub mod synthesize;
+pub mod units;
 pub mod verdict_basis;
 pub mod verify;

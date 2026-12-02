@@ -79,10 +79,14 @@ pub struct MetricsScope {
     /// `churn` or `cohesion` when the profile has `groupBy` or the run passed
     /// `--partition`; absent (null) otherwise, so a default row is unchanged.
     pub partition_mode: Value,
-    /// The lens mode that ran: `plain` or `methodology`.
+    /// The lens mode that ran: `plain`, `methodology` or `units`.
     pub lens_mode: Value,
     /// Who chose it: `auto` (`--lens-mode auto`, the default) or `flag`.
     pub lens_mode_source: Value,
+    /// `--lens-mode units` only: `{unitCount, unitsDispatched,
+    /// unitsNotReached, uncoveredFiles, anchorsAtPinDate}`, each written as a
+    /// top-level field. Null in the other modes, which write none of them.
+    pub units: Value,
     pub per_group_churn: Value,
     pub use_codex_head: bool,
     pub external_probe_answered: Value,
@@ -794,6 +798,11 @@ pub fn metrics_row(s: &MetricsScope) -> Result<Value, String> {
     }
     if !s.lens_mode_source.is_null() {
         put("lensModeSource", s.lens_mode_source.clone());
+    }
+    if let Value::Object(units) = &s.units {
+        for (k, v) in units {
+            put(k, v.clone());
+        }
     }
     put("perGroupChurn", s.per_group_churn.clone());
     put("codexEnabled", json!(s.use_codex_head));

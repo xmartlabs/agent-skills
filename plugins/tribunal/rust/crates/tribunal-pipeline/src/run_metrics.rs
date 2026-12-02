@@ -104,6 +104,32 @@ pub fn language_support(pr_files: &[String]) -> Value {
     })
 }
 
+/// The row's `lensMode`.
+#[must_use]
+pub fn lens_mode_name(m: crate::run::LensModeChoice) -> &'static str {
+    if m.units {
+        "units"
+    } else if m.plain {
+        "plain"
+    } else {
+        "methodology"
+    }
+}
+
+/// The row's units fields, `null` outside `--lens-mode units`.
+#[must_use]
+pub fn units_fields(units: Option<&crate::run::UnitsOutcome>) -> Value {
+    units.map_or(Value::Null, |u| {
+        json!({
+            "unitCount": u.picked.units.len() + u.picked.not_reached.len(),
+            "unitsDispatched": u.picked.units.len(),
+            "unitsNotReached": u.picked.not_reached.len(),
+            "uncoveredFiles": u.picked.uncovered_files,
+            "anchorsAtPinDate": u.anchors_at_pin_date,
+        })
+    })
+}
+
 /// thread up to, or `null` when it read the thread as it is.
 #[must_use]
 pub fn thread_before_of(args: &RunArgs) -> Value {
@@ -204,12 +230,13 @@ pub fn metrics_scope(
         } else {
             Value::Null
         },
-        lens_mode: review.lens_mode.map_or(Value::Null, |m| {
-            json!(if m.plain { "plain" } else { "methodology" })
-        }),
+        lens_mode: review
+            .lens_mode
+            .map_or(Value::Null, |m| json!(lens_mode_name(m))),
         lens_mode_source: review
             .lens_mode
             .map_or(Value::Null, |m| json!(if m.auto { "auto" } else { "flag" })),
+        units: units_fields(review.units.as_ref()),
         per_group_churn: json!(plan.per_group_churn),
         use_codex_head: panel.use_codex,
         external_probe_answered: verify.probe_answered.map_or(Value::Null, Value::Bool),
@@ -430,6 +457,7 @@ pub fn lens_cost(
                 .as_str()
                 .and_then(|s| labels.get(s))
                 .and_then(Value::as_str)
+                .or_else(|| focus.as_str().filter(|s| *s == crate::run::UNIT_LENS))
                 .unwrap_or("unknown");
             let output: u64 = d.model_usage().values().map(|u| u.output_tokens).sum();
             let calls = d
@@ -998,6 +1026,57 @@ pub fn persist_phase(
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn the_lens_mode_is_named_units_plain_or_methodology() {
+        use crate::run::LensModeChoice;
+        let named = |plain, units| {
+            lens_mode_name(LensModeChoice {
+                plain,
+                auto: false,
+                units,
+            })
+        };
+        assert_eq!(named(false, true), "units");
+        assert_eq!(named(true, false), "plain");
+        assert_eq!(named(false, false), "methodology");
+    }
+
+    #[test]
+    fn the_units_fields_come_from_what_the_picker_returned() {
+        use crate::run::UnitsOutcome;
+        use crate::units::{PickedUnits, Unit, UnitKind};
+        assert_eq!(units_fields(None), Value::Null);
+        let unit = |file: &str| Unit {
+            file: file.into(),
+            name: "t".into(),
+            kind: UnitKind::Test,
+            start_line: 1,
+            end_line: 2,
+            reason: "r".into(),
+            body_changed: true,
+            helpers_called: Vec::new(),
+            symbols: Vec::new(),
+        };
+        let outcome = UnitsOutcome {
+            picked: PickedUnits {
+                units: vec![unit("a.spec.ts"), unit("b.spec.ts")],
+                not_reached: vec![unit("c.spec.ts")],
+                uncovered_files: vec!["d.spec.ts".into()],
+            },
+            anchors_at_pin_date: true,
+        };
+        assert_eq!(
+            units_fields(Some(&outcome)),
+            json!({
+                "unitCount": 3,
+                "unitsDispatched": 2,
+                "unitsNotReached": 1,
+                "uncoveredFiles": ["d.spec.ts"],
+                "anchorsAtPinDate": true,
+            })
+        );
+    }
     use tribunal_agent::{CliResult, Exit, ModelUsage};
 
     fn dispatch(cost: f64, tools: usize, output: u64) -> DispatchResult {
@@ -1170,6 +1249,21 @@ mod tests {
         assert_eq!(cost["byKind"]["lens"]["cacheWrite5m"], json!(20));
         assert_eq!(cost["byKind"]["critic"]["cacheWrite1h"], json!(20));
         assert_eq!(cost["byKind"]["critic"]["thinkingTokens"], json!(10));
+    }
+
+    #[test]
+    fn lens_cost_names_a_unit_dispatch_unit() {
+        let rows = lens_cost(
+            &[json!("unit")],
+            &[],
+            &[],
+            &RepoFiles::default(),
+            2.0,
+            false,
+            &profile(),
+            &[dispatch(0.1, 2, 10)],
+        );
+        assert_eq!(rows[0]["lens"], json!("unit"));
     }
 
     #[test]

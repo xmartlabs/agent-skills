@@ -23,6 +23,8 @@ pub struct AnchorCheckout {
 pub struct Cloned {
     pub checkouts: Vec<AnchorCheckout>,
     pub warnings: Vec<String>,
+    /// A pin date was given and every checkout was taken at it.
+    pub at_pin_date: bool,
 }
 
 /// Creates `dir` and its parents, readable only by this user where the
@@ -81,7 +83,62 @@ fn failure(what: &str, got: std::io::Result<Output>) -> Result<Output, String> {
     }
 }
 
-async fn clone_one(tools: &Tools, repo: &str, ref_: &str, dest: &Path) -> Result<String, String> {
+async fn git_out(tools: &Tools, what: &str, args: &[&str]) -> Result<String, String> {
+    failure(what, tools.git(args, None).await).map(|o| o.stdout.trim().to_owned())
+}
+
+/// How far a pinned run deepens an anchor clone looking for the commit before
+/// the pin date: up to 10 rounds of 200 commits.
+const DEEPEN_ROUNDS: usize = 10;
+const DEEPEN_STEP: &str = "--deepen=200";
+
+/// The last first-parent commit of `tip` committed before `as_of`, deepening
+/// the shallow clone as far as that needs. `None` when the ref has none.
+async fn commit_before(
+    tools: &Tools,
+    dir: &str,
+    credentials: &[&str],
+    ref_: &str,
+    tip: &str,
+    as_of: &str,
+) -> Option<String> {
+    let before = format!("--before={as_of}");
+    let find = || async {
+        git_out(
+            tools,
+            "git rev-list",
+            &["-C", dir, "rev-list", "-1", "--first-parent", &before, tip],
+        )
+        .await
+        .ok()
+        .filter(|s| !s.is_empty())
+    };
+    if let Some(sha) = find().await {
+        return Some(sha);
+    }
+    // Deepen by commit count: on GitHub, `--shallow-since` followed by
+    // `--deepen` fails with "error in object: unshallow".
+    for _ in 0..DEEPEN_ROUNDS {
+        let mut args = credentials.to_vec();
+        args.extend(["-C", dir, "fetch", "--quiet", DEEPEN_STEP, "origin", ref_]);
+        let _ = tools.git(&args, None).await;
+        if let Some(sha) = find().await {
+            return Some(sha);
+        }
+    }
+    None
+}
+
+/// Clones `repo` at `ref_` into `dest`. With `as_of`, the checkout is the
+/// last commit of the ref before that date; the second value says whether
+/// it was, and a ref with no commit before it keeps the tip with a warning.
+async fn clone_one(
+    tools: &Tools,
+    repo: &str,
+    ref_: &str,
+    dest: &Path,
+    as_of: Option<&str>,
+) -> Result<(String, Option<String>), String> {
     let dir = dest.to_string_lossy();
     // A URL, not `owner/name`: `gh` would turn that into an SSH remote when its
     // `git_protocol` says so, and the operator's key would answer, not the token.
@@ -89,6 +146,7 @@ async fn clone_one(tools: &Tools, repo: &str, ref_: &str, dest: &Path) -> Result
     // `gh repo clone` keeps no credential, and a machine may have run no
     // `gh auth setup-git`: this fetch asks `gh`, which answers with `GH_TOKEN`.
     let credential_helper = format!("credential.helper=!\"{}\" auth git-credential", tools.gh);
+    let credentials = ["-c", "credential.helper=", "-c", &credential_helper];
     failure(
         "gh repo clone",
         tools
@@ -98,50 +156,55 @@ async fn clone_one(tools: &Tools, repo: &str, ref_: &str, dest: &Path) -> Result
             )
             .await,
     )?;
-    failure(
-        "git fetch",
-        tools
-            .git(
-                &[
-                    "-c",
-                    "credential.helper=",
-                    "-c",
-                    &credential_helper,
-                    "-C",
-                    &dir,
-                    "fetch",
-                    "--quiet",
-                    "--depth",
-                    "1",
-                    "origin",
-                    ref_,
-                ],
-                None,
-            )
-            .await,
-    )?;
+    let mut fetch = credentials.to_vec();
+    fetch.extend([
+        "-C", &dir, "fetch", "--quiet", "--depth", "1", "origin", ref_,
+    ]);
+    failure("git fetch", tools.git(&fetch, None).await)?;
+    let mut target = git_out(
+        tools,
+        "git rev-parse",
+        &["-C", &dir, "rev-parse", "FETCH_HEAD"],
+    )
+    .await?;
+    let mut warning = None;
+    if let Some(date) = as_of {
+        match commit_before(tools, &dir, &credentials, ref_, &target, date).await {
+            Some(sha) => target = sha,
+            None => {
+                warning = Some(format!(
+                    "no commit of {ref_} before {date} could be read, so the checkout is the tip of {ref_}, not the state at the pinned commit's date"
+                ));
+            }
+        }
+    }
     failure(
         "git checkout",
         tools
             .git(
-                &["-C", &dir, "checkout", "--quiet", "--detach", "FETCH_HEAD"],
+                &["-C", &dir, "checkout", "--quiet", "--detach", &target],
                 None,
             )
             .await,
     )?;
-    let head = failure(
-        "git rev-parse",
-        tools.git(&["-C", &dir, "rev-parse", "HEAD"], None).await,
-    )?;
-    Ok(head.stdout.trim().to_owned())
+    let head = git_out(tools, "git rev-parse", &["-C", &dir, "rev-parse", "HEAD"]).await?;
+    Ok((head, warning))
 }
 
 /// Clones each anchor at its ref under `base`, as `base/<name>`, when the
 /// tools carry a conventions token. An anchor that cannot be cloned is a
 /// warning, and the review goes on without it. The reviewed repo is not an
-/// anchor of itself.
-pub async fn clone_anchors(tools: &Tools, profile: &Value, repo: &str, base: &Path) -> Cloned {
+/// anchor of itself. With `as_of` (a pinned run's commit date), each anchor
+/// is checked out at the last commit of its ref before that date.
+pub async fn clone_anchors(
+    tools: &Tools,
+    profile: &Value,
+    repo: &str,
+    base: &Path,
+    as_of: Option<&str>,
+) -> Cloned {
     let mut out = Cloned::default();
+    let mut every_at_date = as_of.is_some();
     if tools.conventions.is_none() {
         return out;
     }
@@ -172,21 +235,28 @@ pub async fn clone_anchors(tools: &Tools, profile: &Value, repo: &str, base: &Pa
         }
         let dest = base.join(name);
         let got = match private_dir(base) {
-            Ok(()) => clone_one(&docs_tools, anchor_repo, ref_, &dest).await,
+            Ok(()) => clone_one(&docs_tools, anchor_repo, ref_, &dest, as_of).await,
             Err(e) => Err(format!("cannot create {}: {e}", base.display())),
         };
         match got {
-            Ok(sha) => out.checkouts.push(AnchorCheckout {
-                repo: anchor_repo.to_owned(),
-                ref_: ref_.to_owned(),
-                sha,
-                path: dest,
-            }),
+            Ok((sha, warning)) => {
+                if let Some(w) = warning {
+                    every_at_date = false;
+                    out.warnings.push(format!("{at}: {w}."));
+                }
+                out.checkouts.push(AnchorCheckout {
+                    repo: anchor_repo.to_owned(),
+                    ref_: ref_.to_owned(),
+                    sha,
+                    path: dest,
+                });
+            }
             Err(e) => out.warnings.push(format!(
                 "{at}: {e}. It is read with the conventions token, and a 404 can also mean that token has no access to it. Reviewing without a checkout."
             )),
         }
     }
+    out.at_pin_date = every_at_date && !out.checkouts.is_empty();
     out
 }
 

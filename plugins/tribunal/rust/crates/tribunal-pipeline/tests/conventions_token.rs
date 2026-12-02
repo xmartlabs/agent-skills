@@ -224,3 +224,65 @@ async fn a_public_repository_still_reads_a_public_sibling() {
     assert!(prepared.cross_repo_note.starts_with("PUBLIC REPOSITORY:"));
     assert!(prepared.cross_repo_note.contains("CROSS-REPO CHECKOUTS:"));
 }
+
+/// Adds `gh api repos/acme/widgets/commits/<sha>` answering `date` to the
+/// recordings `runtime` wrote.
+fn record_commit_date(tmp: &Path, sha: &str, date: &str) {
+    let recordings = tmp.parent().unwrap().join("gh.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&recordings).unwrap()).unwrap();
+    doc["calls"].as_array_mut().unwrap().push(json!({
+        "args": ["api", format!("repos/acme/widgets/commits/{sha}"), "--jq", ".commit.committer.date"],
+        "stdout": format!("{date}\n"), "stderr": "", "code": 0
+    }));
+    std::fs::write(&recordings, doc.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn a_pinned_run_takes_the_anchors_at_the_pinned_commits_date() {
+    let (rt, mut args, tmp) = runtime("pinned", SENTINEL, &[("acme/widgets", "true")]);
+    args.head_sha = "abc123".into();
+    record_commit_date(&tmp, "abc123", "2090-01-01T00:00:00Z");
+    let prepared = prepare(&rt, &args).await.unwrap();
+    assert_eq!(prepared.anchor_checkouts, 1);
+    assert!(prepared.anchors_at_pin_date, "{:?}", prepared.logs);
+}
+
+#[tokio::test]
+async fn a_pin_date_with_no_commit_before_it_keeps_the_tip_and_says_so() {
+    let (rt, mut args, tmp) = runtime("pinned-early", SENTINEL, &[("acme/widgets", "true")]);
+    args.head_sha = "abc123".into();
+    record_commit_date(&tmp, "abc123", "2001-01-01T00:00:00Z");
+    let prepared = prepare(&rt, &args).await.unwrap();
+    assert_eq!(prepared.anchor_checkouts, 1);
+    assert!(!prepared.anchors_at_pin_date);
+    assert!(
+        prepared
+            .logs
+            .iter()
+            .any(|l| l.contains("no commit of main before 2001-01-01T00:00:00Z")),
+        "{:?}",
+        prepared.logs
+    );
+}
+
+#[tokio::test]
+async fn an_unpinned_run_or_an_unreadable_date_keeps_the_tips() {
+    let (rt, args, _) = runtime("unpinned", SENTINEL, &[("acme/widgets", "true")]);
+    let prepared = prepare(&rt, &args).await.unwrap();
+    assert_eq!(prepared.anchor_checkouts, 1);
+    assert!(!prepared.anchors_at_pin_date);
+
+    let (rt, mut args, _) = runtime("no-date", SENTINEL, &[("acme/widgets", "true")]);
+    args.head_sha = "abc123".into();
+    let prepared = prepare(&rt, &args).await.unwrap();
+    assert!(!prepared.anchors_at_pin_date);
+    assert!(
+        prepared
+            .logs
+            .iter()
+            .any(|l| l.contains("pinned commit's date could not be read")),
+        "{:?}",
+        prepared.logs
+    );
+}
