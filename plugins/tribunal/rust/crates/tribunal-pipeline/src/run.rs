@@ -3514,6 +3514,70 @@ mod units_tests {
             "{logs:?}"
         );
     }
+
+    #[tokio::test]
+    async fn the_warm_up_command_line_is_every_units_own_and_runs_first() {
+        let dir = std::env::temp_dir().join(format!("tribunal-units-warm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conventions = dir.join("conventions.md");
+        std::fs::write(&conventions, "Use the repository's fixtures.\n").unwrap();
+        let mut us = units();
+        for file in [".env.sample", "playwright.config.ts"] {
+            us.push(Unit {
+                file: file.into(),
+                name: format!("changed config {file}"),
+                kind: UnitKind::Config,
+                start_line: 1,
+                end_line: 2,
+                reason: "a changed configuration file".into(),
+                body_changed: true,
+                helpers_called: Vec::new(),
+                symbols: Vec::new(),
+            });
+        }
+        let picked = PickedUnits {
+            units: us,
+            ..PickedUnits::default()
+        };
+        let input = UnitsInput {
+            picked: &picked,
+            context: "Title: t",
+            anchor_note: unit_anchor_note(NOTE, 1),
+        };
+        let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", None);
+        let setup = plain_setup(
+            &lens_setup(),
+            Some(conventions.to_str().unwrap()),
+            "units",
+            &mut Vec::new(),
+        );
+        let agent = Ordered {
+            events: std::sync::Mutex::new(Vec::new()),
+            calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let _ = dispatch_lenses(&agent, &setup, &d.tasks, true).await;
+        let events = agent.events.lock().unwrap().clone();
+        assert_eq!(
+            &events[..2],
+            ["start:cache-warmup", "end:cache-warmup"],
+            "{events:?}"
+        );
+        let calls = agent.calls.lock().unwrap().clone();
+        let cli = tribunal_agent::ClaudeAgent::new("claude");
+        let warm = cli.args(&calls[0]);
+        assert_eq!(calls[0].label, "cache-warmup");
+        for unit in &calls[1..] {
+            assert_eq!(
+                cli.args(unit),
+                warm,
+                "{} differs from the warm-up",
+                unit.label
+            );
+            assert_eq!(unit.cwd, calls[0].cwd);
+            assert_eq!(unit.timeout, setup.timeout);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
