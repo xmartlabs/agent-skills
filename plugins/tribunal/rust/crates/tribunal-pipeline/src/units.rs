@@ -201,6 +201,71 @@ fn diff_path(header: &str, prefix: &str) -> Option<String> {
     Some(p.strip_prefix(prefix).unwrap_or(&p).to_owned())
 }
 
+/// One file's section of a diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDiff {
+    /// The path at the head; the old path for a deleted file.
+    pub path: String,
+    pub added: usize,
+    pub removed: usize,
+    /// The section, from its `diff --git` line.
+    pub text: String,
+}
+
+/// `diff` cut into its files, in diff order.
+#[must_use]
+pub fn split_diff(diff: &str) -> Vec<FileDiff> {
+    let mut out: Vec<FileDiff> = Vec::new();
+    let (mut old_left, mut new_left) = (0usize, 0usize);
+    let mut old_path = None;
+    for line in diff.split_inclusive('\n') {
+        let bare = line.trim_end_matches(['\n', '\r']);
+        if old_left == 0 && new_left == 0 {
+            if bare.starts_with("diff --git ") {
+                out.push(FileDiff {
+                    path: String::new(),
+                    added: 0,
+                    removed: 0,
+                    text: String::new(),
+                });
+                old_path = None;
+            } else if let Some(p) = bare.strip_prefix("--- ") {
+                old_path = diff_path(p, "a/");
+            } else if let Some(p) = bare.strip_prefix("+++ ") {
+                if let Some(f) = out.last_mut() {
+                    f.path = diff_path(p, "b/")
+                        .or_else(|| old_path.clone())
+                        .unwrap_or_default();
+                }
+            } else if let Some(c) = hunk_re().captures(bare) {
+                let n = |i: usize| c.get(i).and_then(|m| m.as_str().parse().ok()).unwrap_or(1);
+                old_left = n(1);
+                new_left = n(3);
+            }
+        } else if let Some(f) = out.last_mut() {
+            match bare.as_bytes().first() {
+                Some(b'+') => {
+                    f.added += 1;
+                    new_left = new_left.saturating_sub(1);
+                }
+                Some(b'-') => {
+                    f.removed += 1;
+                    old_left = old_left.saturating_sub(1);
+                }
+                Some(b'\\') => {}
+                _ => {
+                    old_left = old_left.saturating_sub(1);
+                    new_left = new_left.saturating_sub(1);
+                }
+            }
+        }
+        if let Some(f) = out.last_mut() {
+            f.text.push_str(line);
+        }
+    }
+    out
+}
+
 /// The lines a diff changed in one file, at the head.
 #[derive(Debug, Default)]
 struct Changes {
@@ -1430,6 +1495,29 @@ export async function seedWidget(request) {
             p.uncovered_files
         );
         assert_eq!(unquote_c("\"a\\tb\\\\c\""), "a\tb\\c");
+    }
+
+    #[test]
+    fn a_diff_splits_into_its_files_with_counts_and_sections() {
+        let diff = section("src/a.spec.ts", 3, &["-old", "+new", "+more"])
+            + &section("src/b.ts", 1, &["+x"])
+            + "diff --git a/src/gone.ts b/src/gone.ts\ndeleted file mode 100644\n--- a/src/gone.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-bye\n";
+        let files = split_diff(&diff);
+        let got: Vec<(&str, usize, usize)> = files
+            .iter()
+            .map(|f| (f.path.as_str(), f.added, f.removed))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("src/a.spec.ts", 2, 1),
+                ("src/b.ts", 1, 0),
+                ("src/gone.ts", 0, 1)
+            ]
+        );
+        assert!(files[0].text.starts_with("diff --git a/src/a.spec.ts"));
+        assert!(files[0].text.contains("+more") && !files[0].text.contains("+x"));
+        assert!(files[1].text.contains("+x") && !files[1].text.contains("bye"));
     }
 
     const TWO_TESTS: &str = "\

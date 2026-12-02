@@ -306,21 +306,106 @@ fn units_logs(picked: &PickedUnits, max: usize, checkouts: usize) -> Vec<String>
 
 /// One task per unit, in the picker's order, each with the plain findings
 /// schema.
+/// The diff as the units receive it: a part every unit shares, and with the
+/// diff on disk each unit's own file's hunks.
+struct UnitDiffBlocks {
+    shared: String,
+    /// By file; empty when the diff is not on disk and the shared part is the
+    /// lenses' diff block.
+    own: std::collections::BTreeMap<String, String>,
+}
+
+impl UnitDiffBlocks {
+    #[cfg(test)]
+    fn whole(block: &str) -> Self {
+        Self {
+            shared: block.to_owned(),
+            own: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+/// With the diff on disk, the changed files and the diff's path for every
+/// unit, and each unit its own file's hunks; otherwise the lenses' diff
+/// block, as before. Counts what each unit receives.
+///
+/// # Errors
+/// As [`DiffDelivery::pinned_block`].
+fn unit_diff_blocks(
+    delivery: &DiffDelivery,
+    units: &[Unit],
+    exposure: &mut DiffExposure,
+) -> Result<UnitDiffBlocks, String> {
+    let text = delivery
+        .diff_path
+        .as_deref()
+        .and_then(|p| std::fs::read_to_string(p).ok().map(|t| (p, t)));
+    let Some((path, text)) = text else {
+        let shared = delivery.lens_diff_block(&mut exposure.clone())?;
+        for _ in units {
+            delivery.lens_diff_block(exposure)?;
+        }
+        return Ok(UnitDiffBlocks {
+            shared,
+            own: std::collections::BTreeMap::new(),
+        });
+    };
+    let files = crate::units::split_diff(&text);
+    let counts: Vec<(String, usize, usize)> = files
+        .iter()
+        .map(|f| (f.path.clone(), f.added, f.removed))
+        .collect();
+    let shared = crate::prompts::unit_diff_shared(&counts, path, &delivery.pinned_block()?);
+    let own: std::collections::BTreeMap<String, String> = files
+        .into_iter()
+        .filter(|f| units.iter().any(|u| u.file == f.path))
+        .map(|f| (f.path, f.text))
+        .collect();
+    for u in units {
+        exposure.lens_receivers += 1;
+        #[allow(clippy::cast_precision_loss)]
+        {
+            exposure.delivered_bytes += own.get(&u.file).map_or(0, String::len) as f64;
+        }
+    }
+    Ok(UnitDiffBlocks { shared, own })
+}
+
 fn unit_tasks(
     units: &[Unit],
     pr_number: &Value,
     repo: &str,
     context: &str,
-    diff_block: &str,
+    blocks: &UnitDiffBlocks,
     anchor_note: &str,
 ) -> Vec<ReviewerTask> {
     units
         .iter()
         .enumerate()
-        .map(|(i, u)| ReviewerTask {
-            label: format!("unit:{}", i + 1),
-            prompt: unit_prompt(pr_number, repo, context, diff_block, u, anchor_note),
-            schema: schemas::plain_lens_findings(),
+        .map(|(i, u)| {
+            let own = if blocks.own.is_empty() {
+                None
+            } else {
+                Some(
+                    blocks
+                        .own
+                        .get(&u.file)
+                        .map_or("(no hunk of this file in the diff)", String::as_str),
+                )
+            };
+            ReviewerTask {
+                label: format!("unit:{}", i + 1),
+                prompt: unit_prompt(
+                    pr_number,
+                    repo,
+                    context,
+                    &blocks.shared,
+                    own,
+                    u,
+                    anchor_note,
+                ),
+                schema: schemas::unit_findings(),
+            }
         })
         .collect()
 }
@@ -337,7 +422,7 @@ fn unit_dispatch(
     units: &UnitsInput,
     pr_number: &Value,
     repo: &str,
-    diff_block: &str,
+    blocks: &UnitDiffBlocks,
     bot: Option<ReviewerTask>,
 ) -> UnitDispatch {
     let picked = &units.picked.units;
@@ -346,7 +431,7 @@ fn unit_dispatch(
         pr_number,
         repo,
         units.context,
-        diff_block,
+        blocks,
         &units.anchor_note,
     );
     tasks.extend(bot);
@@ -1370,12 +1455,8 @@ async fn lens_pass<A: Agent>(
     let mut dispatched = lens_count;
     let lens_dispatch_setup = if let Some(units) = input.units {
         let bot = if input.with_bot { tasks.pop() } else { None };
-        // Each unit receives the diff block once.
-        let diff_block = lens_delivery.lens_diff_block(&mut exposure.clone())?;
-        for _ in &units.picked.units {
-            lens_delivery.lens_diff_block(exposure)?;
-        }
-        let d = unit_dispatch(units, &pr_number, &prepared.repo, &diff_block, bot);
+        let blocks = unit_diff_blocks(&lens_delivery, &units.picked.units, exposure)?;
+        let d = unit_dispatch(units, &pr_number, &prepared.repo, &blocks, bot);
         tasks = d.tasks;
         labels = d.labels;
         dispatched = labels.len();
@@ -1427,7 +1508,8 @@ async fn lens_pass<A: Agent>(
         agent,
         &lens_dispatch_setup,
         &tasks,
-        shared,
+        // The units share their own system text, which a warm-up writes once.
+        shared || input.units.is_some(),
         question_inputs.as_ref(),
     )
     .await;
@@ -3098,14 +3180,15 @@ mod units_tests {
     use tribunal_agent::{FakeAgent, FakeAnswer};
 
     use super::{
-        mark_unit_findings, plain_setup, unit_dispatch, unit_gaps, unit_tasks, units_logs,
-        UnitsInput, UNIT_LENS,
+        mark_unit_findings, plain_setup, unit_diff_blocks, unit_dispatch, unit_gaps, unit_tasks,
+        units_logs, UnitDiffBlocks, UnitsInput, UNIT_LENS,
     };
     use crate::agent_def::AgentDef;
     use crate::prompts::{
         plain_lens_context, unit_anchor_note, PLAIN_LENS_SYSTEM, UNIT_APPLICATION_NOTE,
         UNIT_CHECKLIST,
     };
+    use crate::prompts::{DiffDelivery, DiffExposure};
     use crate::questions::lenses_with_questions;
     use crate::review::{answer_of, collect_candidates, dispatch_lenses, ReviewerSetup};
     use crate::schemas;
@@ -3169,7 +3252,7 @@ mod units_tests {
             &json!(7),
             "acme/web-app",
             &context,
-            "DIFF BLOCK",
+            &UnitDiffBlocks::whole("DIFF BLOCK"),
             &note,
         );
         let mut logs = Vec::new();
@@ -3195,7 +3278,7 @@ mod units_tests {
                 call.append_system_prompt,
                 "appended, so the CLI adds its disk-walk rule"
             );
-            assert_eq!(call.schema.as_ref(), Some(&schemas::plain_lens_findings()));
+            assert_eq!(call.schema.as_ref(), Some(&schemas::unit_findings()));
             assert_eq!(call.tools, ["Read", "Bash"]);
             assert_eq!(call.cwd, PathBuf::from("/tmp/wt"));
         }
@@ -3213,7 +3296,7 @@ mod units_tests {
             &json!(7),
             "acme/web-app",
             "",
-            "D",
+            &UnitDiffBlocks::whole("D"),
             &unit_anchor_note("", 0),
         );
         assert!(
@@ -3279,7 +3362,14 @@ mod units_tests {
     async fn unit_findings_reach_the_dedup_input_labelled_unit_and_without_questions_only_they_run()
     {
         let us = units();
-        let tasks = unit_tasks(&us, &json!(7), "acme/web-app", "", "D", "");
+        let tasks = unit_tasks(
+            &us,
+            &json!(7),
+            "acme/web-app",
+            "",
+            &UnitDiffBlocks::whole("D"),
+            "",
+        );
         let fake = FakeAgent::new()
             .answer(
                 "unit:1",
@@ -3330,7 +3420,13 @@ mod units_tests {
             anchor_note: String::new(),
         };
         let bot = crate::review::bot_task("BOT".into());
-        let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", Some(bot));
+        let d = unit_dispatch(
+            &input,
+            &json!(7),
+            "acme/web-app",
+            &UnitDiffBlocks::whole("D"),
+            Some(bot),
+        );
         assert_eq!(d.labels, ["unit", "unit"]);
         assert_eq!(
             d.tasks.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(),
@@ -3344,6 +3440,128 @@ mod units_tests {
                 Some(vec![us[1].file.clone()])
             ]
         );
+    }
+
+    struct Ordered {
+        events: std::sync::Mutex<Vec<String>>,
+        calls: std::sync::Mutex<Vec<tribunal_agent::DispatchRequest>>,
+    }
+
+    impl tribunal_agent::Agent for Ordered {
+        async fn run(
+            &self,
+            req: &tribunal_agent::DispatchRequest,
+        ) -> tribunal_agent::DispatchResult {
+            self.calls.lock().unwrap().push(req.clone());
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("start:{}", req.label));
+            let ms = if req.label == "cache-warmup" { 40 } else { 2 };
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("end:{}", req.label));
+            tribunal_agent::DispatchResult {
+                exit: tribunal_agent::Exit::Code(0),
+                output: None,
+                stderr_tail: String::new(),
+                tool_calls: Vec::new(),
+                transcript: None,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn units_are_dispatched_after_a_warm_up_made_with_the_units_setup() {
+        let tasks = unit_tasks(
+            &units(),
+            &json!(7),
+            "acme/web-app",
+            "",
+            &UnitDiffBlocks::whole("D"),
+            "",
+        );
+        let setup = plain_setup(&lens_setup(), None, "units", &mut Vec::new());
+        let agent = Ordered {
+            events: std::sync::Mutex::new(Vec::new()),
+            calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let (results, warmup) = dispatch_lenses(&agent, &setup, &tasks, true).await;
+        assert_eq!(results.len(), 2);
+        assert!(warmup.is_some());
+        let events = agent.events.lock().unwrap().clone();
+        assert_eq!(
+            &events[..2],
+            ["start:cache-warmup", "end:cache-warmup"],
+            "{events:?}"
+        );
+        let calls = agent.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls.iter().filter(|c| c.label == "cache-warmup").count(),
+            1
+        );
+        let (warm, unit) = (&calls[0], &calls[1]);
+        assert_eq!(warm.system_prompt, unit.system_prompt);
+        assert_eq!(warm.append_system_prompt, unit.append_system_prompt);
+        assert!(warm.append_system_prompt);
+        assert_eq!(warm.tools, unit.tools);
+        assert_eq!(warm.schema, unit.schema);
+        assert_eq!(warm.schema.as_ref(), Some(&schemas::unit_findings()));
+        assert_eq!(warm.model, unit.model);
+        assert_eq!(warm.cwd, unit.cwd);
+    }
+
+    #[test]
+    fn with_the_diff_on_disk_each_unit_gets_its_own_hunks_and_the_rest_by_path() {
+        let dir = std::env::temp_dir().join(format!("tribunal-unit-blocks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pr.patch");
+        let diff = "diff --git a/src/widgets.spec.ts b/src/widgets.spec.ts\n--- a/src/widgets.spec.ts\n+++ b/src/widgets.spec.ts\n@@ -3,1 +3,1 @@\n-old spec\n+new spec\ndiff --git a/src/helpers/widgets.ts b/src/helpers/widgets.ts\n--- a/src/helpers/widgets.ts\n+++ b/src/helpers/widgets.ts\n@@ -1,0 +1,1 @@\n+new helper\n";
+        std::fs::write(&path, diff).unwrap();
+        let delivery = DiffDelivery {
+            diff_path: Some(path.to_string_lossy().into_owned()),
+            diff_bytes: Some(diff.len() as f64),
+            head_pin: json!(null),
+            head_sha: None,
+        };
+        let us = units();
+        let mut exposure = DiffExposure::default();
+        let blocks = unit_diff_blocks(&delivery, &us, &mut exposure).unwrap();
+        assert!(
+            blocks.shared.contains("- src/widgets.spec.ts (+1 -1)"),
+            "{}",
+            blocks.shared
+        );
+        assert!(blocks.shared.contains(&path.to_string_lossy().into_owned()));
+        assert!(!blocks.shared.contains("new spec"));
+        let tasks = unit_tasks(&us, &json!(7), "acme/web-app", "", &blocks, "");
+        assert!(tasks[0].prompt.contains("+new spec") && !tasks[0].prompt.contains("+new helper"));
+        assert!(tasks[1].prompt.contains("+new helper") && !tasks[1].prompt.contains("+new spec"));
+        assert_eq!(exposure.lens_receivers, 2);
+        assert_eq!(
+            exposure.full_diff_receivers, 0,
+            "no unit receives the whole diff"
+        );
+        let own: usize = blocks.own.values().map(String::len).sum();
+        assert_eq!(exposure.delivered_bytes, own as f64);
+
+        let by_path = DiffDelivery {
+            diff_path: None,
+            ..delivery
+        };
+        let mut exposure = DiffExposure::default();
+        let blocks = unit_diff_blocks(&by_path, &us, &mut exposure).unwrap();
+        assert!(blocks.own.is_empty());
+        assert_eq!(exposure.lens_receivers, 2);
+        assert_eq!(
+            exposure.full_diff_receivers, 2,
+            "today's behaviour without a diff on disk"
+        );
+        let tasks = unit_tasks(&us, &json!(7), "acme/web-app", "", &blocks, "");
+        assert!(tasks.iter().all(|t| !t.prompt.contains("<unit-diff>")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

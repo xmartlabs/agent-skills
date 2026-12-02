@@ -280,7 +280,9 @@ b. Which wait and which assertion prove it, and whether they would still pass if
 c. What it writes to a shared environment, what guards which environment it runs in, and what a failing or retried run leaves behind.\n\
 d. Which values reach traces, logs, annotations or reports that CI uploads.\n\
 e. What a retry or re-run reuses from an earlier attempt, and whether that can make it pass or fail wrongly.\n\n\
-Report only defects: places where an answer shows the unit can pass while the behaviour is broken, can fail for the wrong reason, harms a shared environment or leaks a secret. Do not report what is fine. Give each defect its file, its line at the head commit, a short title, a severity (critical, important or nit) and a description that starts with the check letter it came from (a to e) and says the input or state, what happens, and why. For an important or critical defect, also give verifiedBy: the code its claim depends on, as {file, line, quote} entries, and isBehaviorChanging: true if, when real, it changes what the test proves or what it leaves in a shared environment, false for style, docs or logging only. Return an empty list when nothing is wrong.";
+Report only defects: places where an answer shows the unit can pass while the behaviour is broken, can fail for the wrong reason, harms a shared environment or leaks a secret. Do not report what is fine.\n\
+For every defect, first give verifiedBy: the code its claim depends on, as {file, line, quote} entries, each quote copied word for word from the head commit and at least 10 characters long. An important or critical defect with no verifiedBy entry cannot block the merge; a nit may leave the list empty. Then give isBehaviorChanging: true if, when real, it changes what the test proves or what it leaves in a shared environment, false for style, docs or logging only.\n\
+Give each defect its file, its line at the head commit, a short title, a severity (critical, important or nit) and a description that starts with the check letter it came from (a to e) and says the input or state, what happens, and why. Return an empty list when nothing is wrong.";
 
 /// The sentence a unit's prompt adds after the cross-repo checkouts.
 pub const UNIT_APPLICATION_NOTE: &str = "The checkouts above are the application the tests in this repository run against: read them to check what the application actually does.";
@@ -296,6 +298,20 @@ pub fn unit_anchor_note(cross_repo_note: &str, checkouts: usize) -> String {
     }
 }
 
+/// `--lens-mode units`: the diff part every unit shares when the diff is on
+/// disk: the changed files with their counts, and where the whole diff is.
+#[must_use]
+pub fn unit_diff_shared(files: &[(String, usize, usize)], diff_path: &str, pinned: &str) -> String {
+    let list: Vec<String> = files
+        .iter()
+        .map(|(f, a, r)| format!("- {f} (+{a} -{r})"))
+        .collect();
+    format!(
+        "Changed files:\n{}\n\nThe hunks of this unit's own file are below. The whole PR diff is at {diff_path}: read the part you need when this unit depends on another changed file.\n{pinned}",
+        list.join("\n")
+    )
+}
+
 /// `--lens-mode units`: one unit's request. What every unit of the run shares
 /// (the PR, the cross-repo note, the context and the diff) comes first, so
 /// the model cache can reuse it; the unit and the checklist close it.
@@ -305,6 +321,7 @@ pub fn unit_prompt(
     repo: &str,
     context_block: &str,
     diff_block: &str,
+    own_diff: Option<&str>,
     unit: &crate::units::Unit,
     anchor_note: &str,
 ) -> String {
@@ -319,8 +336,11 @@ pub fn unit_prompt(
         | crate::units::UnitKind::SpecSetup => "Read the changed code and its callers at the head commit. Treat it as infrastructure every test that uses it depends on; for check a, take its name, its doc comment or the way callers rely on it as the claim it must live up to.",
         _ => "Read the unit's code and every helper, fixture, page object and config it reaches, at the head commit, and judge it as a test: does it prove what it claims, safely?",
     };
+    let own = own_diff.map_or(String::new(), |d| {
+        format!("<unit-diff>\n{}\n</unit-diff>\n\n", d.trim_end())
+    });
     format!(
-        "Review one unit of pull request #{pr} of {repo}, an end-to-end test repository. The working directory is the repository at the pull request's head commit. Do not run the tests: they can write to real shared environments.\n\n{note}<context>\n{context_block}\n</context>\n\n<diff>\n{diff_block}\n</diff>\n\n<unit>\n{} `{}` in {}, lines {}-{}.\nPicked because {}.\n</unit>\n\n{scope}\n\n{UNIT_CHECKLIST}",
+        "Review one unit of pull request #{pr} of {repo}, an end-to-end test repository. The working directory is the repository at the pull request's head commit. Do not run the tests: they can write to real shared environments.\n\n{note}<context>\n{context_block}\n</context>\n\n<diff>\n{diff_block}\n</diff>\n\n{own}<unit>\n{} `{}` in {}, lines {}-{}.\nPicked because {}.\n</unit>\n\n{scope}\n\n{UNIT_CHECKLIST}",
         unit.kind.as_str(),
         unit.name,
         unit.file,
@@ -510,6 +530,7 @@ mod tests {
             "acme/web-app",
             &context,
             "DIFF HERE",
+            None,
             &unit(UnitKind::Test),
             "",
         );
@@ -531,6 +552,7 @@ mod tests {
             "acme/web-app",
             &context,
             "D",
+            None,
             &unit(UnitKind::Helper),
             "",
         );
@@ -563,6 +585,70 @@ mod tests {
     }
 
     #[test]
+    fn the_reporting_rules_ask_for_verified_by_first_and_say_it_is_needed_to_block() {
+        let rules = &UNIT_CHECKLIST[UNIT_CHECKLIST.find("Report only defects").unwrap()..];
+        let verified = rules.find("verifiedBy").unwrap();
+        assert!(verified < rules.find("isBehaviorChanging").unwrap());
+        assert!(
+            verified < rules.find("its file, its line").unwrap(),
+            "{rules}"
+        );
+        assert!(
+            rules.contains(
+                "An important or critical defect with no verifiedBy entry cannot block the merge"
+            ),
+            "{rules}"
+        );
+        assert!(rules.contains("at least 10 characters"), "{rules}");
+    }
+
+    #[test]
+    fn a_light_unit_prompt_shares_its_prefix_and_carries_only_its_own_hunks() {
+        use crate::units::UnitKind;
+        let files = vec![
+            ("src/widgets.spec.ts".to_owned(), 3, 1),
+            ("src/helpers/widgets.ts".to_owned(), 2, 0),
+        ];
+        let shared = unit_diff_shared(&files, "/tmp/pr.patch", "PINNED");
+        for want in [
+            "- src/widgets.spec.ts (+3 -1)",
+            "- src/helpers/widgets.ts (+2 -0)",
+            "/tmp/pr.patch",
+            "PINNED",
+        ] {
+            assert!(shared.contains(want), "{want}\n{shared}");
+        }
+        let context = plain_lens_context("t", "d");
+        let mut test = unit(UnitKind::Test);
+        let a = unit_prompt(
+            &json!(7),
+            "acme/web-app",
+            &context,
+            &shared,
+            Some("+SPEC HUNK"),
+            &test,
+            "NOTE",
+        );
+        test.file = "src/helpers/widgets.ts".into();
+        test.kind = UnitKind::Helper;
+        let b = unit_prompt(
+            &json!(7),
+            "acme/web-app",
+            &context,
+            &shared,
+            Some("+HELPER HUNK"),
+            &test,
+            "NOTE",
+        );
+        let cut = a.find("<unit-diff>").unwrap();
+        assert_eq!(a[..cut], b[..cut], "the shared part is byte-identical");
+        assert_eq!(b.find("<unit-diff>"), Some(cut));
+        assert!(a.contains("<unit-diff>\n+SPEC HUNK\n</unit-diff>") && !a.contains("HELPER HUNK"));
+        assert!(a[..cut].contains("NOTE") && a[..cut].contains(&shared));
+        assert!(a.find("<unit-diff>").unwrap() < a.find("<unit>").unwrap());
+    }
+
+    #[test]
     fn the_unit_anchor_note_says_the_checkouts_are_the_application_only_when_there_are_some() {
         assert_eq!(unit_anchor_note("", 0), "");
         let public = "PUBLIC REPOSITORY: acme/web-app is public";
@@ -578,6 +664,7 @@ mod tests {
             "acme/web-app",
             "",
             "D",
+            None,
             &unit(crate::units::UnitKind::Test),
             &noted,
         );

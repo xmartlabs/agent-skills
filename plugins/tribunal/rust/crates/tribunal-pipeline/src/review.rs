@@ -385,13 +385,11 @@ pub async fn dispatch_lenses<A: Agent>(
     tasks: &[ReviewerTask],
     warm: bool,
 ) -> (Vec<DispatchResult>, Option<DispatchResult>) {
-    let lenses = tasks
-        .iter()
-        .filter(|t| t.label.starts_with("lens:"))
-        .count();
+    let reviewer = |t: &&ReviewerTask| t.label.starts_with("lens:") || t.label.starts_with("unit:");
+    let lenses = tasks.iter().filter(reviewer).count();
     let schema = tasks
         .iter()
-        .find(|t| t.label.starts_with("lens:"))
+        .find(reviewer)
         .map_or_else(schemas::findings, |t| t.schema.clone());
     let warmup = if warm && lenses >= 2 {
         Some(warm_cache_with(agent, setup, schema).await)

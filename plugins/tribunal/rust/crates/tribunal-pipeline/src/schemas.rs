@@ -87,6 +87,16 @@ pub fn plain_lens_findings() -> Value {
     })
 }
 
+/// `--lens-mode units`: [`plain_lens_findings`] with `verifiedBy` required, so
+/// a unit always answers it (an empty list for a nit).
+#[must_use]
+pub fn unit_findings() -> Value {
+    let mut s = plain_lens_findings();
+    s["properties"]["findings"]["items"]["required"] =
+        serde_json::json!(["file", "title", "severity", "description", "verifiedBy"]);
+    s
+}
+
 /// [`plain_lens_findings`] with `runtimeClaim`, for a plain lens that carries
 /// the `--runtime-confirm` paragraph.
 #[must_use]
@@ -192,4 +202,22 @@ pub fn critic() -> Value {
 #[must_use]
 pub fn panel_tiebreak() -> Value {
     parse(include_str!("../../../schemas/panel-tiebreak.schema.json"))
+}
+
+#[cfg(test)]
+mod unit_schema_tests {
+    #[test]
+    fn a_unit_finding_must_carry_verified_by_which_may_be_empty() {
+        let s = super::unit_findings();
+        let item = &s["properties"]["findings"]["items"];
+        assert_eq!(
+            item["required"],
+            serde_json::json!(["file", "title", "severity", "description", "verifiedBy"])
+        );
+        assert_eq!(item["properties"]["verifiedBy"]["type"], "array");
+        assert!(item["properties"]["verifiedBy"].get("minItems").is_none());
+        let mut plain = super::plain_lens_findings();
+        plain["properties"]["findings"]["items"]["required"] = item["required"].clone();
+        assert_eq!(plain, s, "otherwise the plain lens's schema");
+    }
 }
