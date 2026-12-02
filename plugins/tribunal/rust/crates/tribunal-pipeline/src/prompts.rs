@@ -234,12 +234,28 @@ pub fn plain_lens_system(conventions: Option<&str>) -> String {
     }
 }
 
-/// The units' system text: the plain lens's read-only rule and, when the
-/// profile has `foci`, their sentences as a short list of what matters in
-/// this repository. The same bytes for the warm-up and every unit.
+/// How a unit reads the code: few turns, small outputs.
+pub const UNIT_METHOD: &str = "How to read: start from the head files below, which are already in this prompt. When you need more, batch independent tool calls in one turn (several Read or Grep calls at once), prefer Read with a line range or Grep over printing a whole file with `cat`, and never print more than about 30 KB in one Bash call.";
+
+/// The parts of the units' system text, in the order it carries them.
+pub struct UnitsSystem<'a> {
+    pub profile: &'a Value,
+    /// [`unit_prompt_head`]: the pull request, the cross-repo note, the
+    /// context and the diff.
+    pub head: &'a str,
+    /// [`crate::units::ContextPack::text`].
+    pub pack: &'a str,
+}
+
+/// The units' system text, the same bytes for the warm-up and every unit:
+/// the plain lens's read-only rule, the profile's `foci` as a short list of
+/// what matters in this repository, how to read, the pull request and its
+/// diff, the checklist and the head files. A unit's own request then holds
+/// only the unit and the rule files that apply to it.
 #[must_use]
-pub fn units_system(profile: &Value) -> String {
-    let foci: Vec<String> = profile
+pub fn units_system(parts: &UnitsSystem) -> String {
+    let foci: Vec<String> = parts
+        .profile
         .get("foci")
         .and_then(Value::as_object)
         .into_iter()
@@ -249,13 +265,21 @@ pub fn units_system(profile: &Value) -> String {
         .filter(|f| !f.is_empty())
         .map(|f| format!("- {f}"))
         .collect();
-    if foci.is_empty() {
-        return PLAIN_LENS_SYSTEM.to_owned();
+    let mut out = PLAIN_LENS_SYSTEM.to_owned();
+    if !foci.is_empty() {
+        out.push_str(&format!(
+            "\n\nWhat matters in this repository:\n{}",
+            foci.join("\n")
+        ));
     }
-    format!(
-        "{PLAIN_LENS_SYSTEM}\n\nWhat matters in this repository:\n{}",
-        foci.join("\n")
-    )
+    out.push_str(&format!(
+        "\n\n{UNIT_METHOD}\n\n{}{UNIT_CHECKLIST}",
+        parts.head
+    ));
+    if !parts.pack.is_empty() {
+        out.push_str(&format!("\n\n{}", parts.pack));
+    }
+    out
 }
 
 /// The blocks of a conventions file (as load-conventions renders it) that a
@@ -317,18 +341,6 @@ pub fn rules_for(scopes: &[(String, Vec<String>)], files: &[&str]) -> Vec<String
         })
         .map(|(path, _)| path.clone())
         .collect()
-}
-
-/// The lines that point a unit to its rules, empty without any.
-fn rule_refs(rules: &[String]) -> String {
-    if rules.is_empty() {
-        return String::new();
-    }
-    let listed: Vec<String> = rules.iter().map(|r| format!("- {r}")).collect();
-    format!(
-        "Repository rules scoped to this unit's files, in the working directory:\n{}\nRead the ones that bear on this unit before answering the checklist.\n\n",
-        listed.join("\n")
-    )
 }
 
 /// Largest PR, in changed lines (`rc.plan.churn`, before any split), that
@@ -395,19 +407,10 @@ pub fn unit_anchor_note(cross_repo_note: &str, checkouts: usize) -> String {
     }
 }
 
-/// `--lens-mode units`: one unit's request. What every unit of the run shares
-/// (the PR, the cross-repo note, the context and the diff) comes first, so
-/// the model cache can reuse it; the unit and the checklist close it.
+/// `--lens-mode units`: one unit's request. Everything the units share is in
+/// their system text ([`units_system`]); the request names the unit.
 #[must_use]
-pub fn unit_prompt(
-    pr: &Value,
-    repo: &str,
-    context_block: &str,
-    diff_block: &str,
-    unit: &crate::units::Unit,
-    anchor_note: &str,
-    rules: &[String],
-) -> String {
+pub fn unit_prompt(unit: &crate::units::Unit, rules: &[String]) -> String {
     let scope = match unit.kind {
         crate::units::UnitKind::Helper
         | crate::units::UnitKind::Config
@@ -415,8 +418,7 @@ pub fn unit_prompt(
         _ => "Read the unit's code and every helper, fixture, page object and config it reaches, at the head commit, and judge it as a test: does it prove what it claims, safely?",
     };
     format!(
-        "{}<unit>\n{} `{}` in {}, lines {}-{}.\nPicked because {}.\n</unit>\n\n{}{scope}\n\n{UNIT_CHECKLIST}",
-        unit_prompt_head(pr, repo, context_block, diff_block, anchor_note),
+        "<unit>\n{} `{}` in {}, lines {}-{}.\nPicked because {}.\n</unit>\n\n{}{scope}\n\n{UNIT_ASK}",
         unit.kind.as_str(),
         unit.name,
         unit.file,
@@ -427,10 +429,29 @@ pub fn unit_prompt(
     )
 }
 
+/// The lines that point a unit to the rule files that apply to it, empty
+/// without any.
+fn rule_refs(rules: &[String]) -> String {
+    if rules.is_empty() {
+        return String::new();
+    }
+    let listed: Vec<String> = rules.iter().map(|r| format!("- {r}")).collect();
+    format!(
+        "The repository's convention rules for this unit's files, as its base branch has them:\n{}\nRead the ones that bear on this unit before answering the checklist.\n\n",
+        listed.join("\n")
+    )
+}
+
+/// What closes a unit's request: the checklist itself is in the system text.
+const UNIT_ASK: &str =
+    "Answer the checklist in your instructions for this unit and report its defects.";
+
 const INFRA_SCOPE: &str = "Read the changed code and its callers at the head commit. Treat it as infrastructure every test that uses it depends on; for check a, take its name, its doc comment or the way callers rely on it as the claim it must live up to.";
 
-/// What every unit's prompt starts with, the same bytes for each.
-fn unit_prompt_head(
+/// The pull request part of the units' system text: what it is, the
+/// cross-repo note, the context and the diff.
+#[must_use]
+pub fn unit_prompt_head(
     pr: &Value,
     repo: &str,
     context_block: &str,
@@ -443,7 +464,7 @@ fn unit_prompt_head(
         format!("{anchor_note}\n\n")
     };
     format!(
-        "Review one unit of pull request #{pr} of {repo}, an end-to-end test repository. The working directory is the repository at the pull request's head commit. Do not run the tests: they can write to real shared environments.\n\n{note}<context>\n{context_block}\n</context>\n\n<diff>\n{diff_block}\n</diff>\n\n"
+        "You review one unit at a time of pull request #{pr} of {repo}, an end-to-end test repository. The working directory is the repository at the pull request's head commit. Do not run the tests: they can write to real shared environments.\n\n{note}<context>\n{context_block}\n</context>\n\n<diff>\n{diff_block}\n</diff>\n\n"
     )
 }
 
@@ -451,15 +472,7 @@ fn unit_prompt_head(
 /// files, or all its config files, each listed with its lines and why it was
 /// picked.
 #[must_use]
-pub fn unit_group_prompt(
-    pr: &Value,
-    repo: &str,
-    context_block: &str,
-    diff_block: &str,
-    units: &[&crate::units::Unit],
-    anchor_note: &str,
-    rules: &[String],
-) -> String {
+pub fn unit_group_prompt(units: &[&crate::units::Unit], rules: &[String]) -> String {
     let listed: Vec<String> = units
         .iter()
         .map(|u| {
@@ -478,8 +491,7 @@ pub fn unit_group_prompt(
         "config"
     };
     format!(
-        "{}<unit>\nThe changed {what} files of this pull request, reviewed together:\n{}\n</unit>\n\n{}{INFRA_SCOPE} Answer the checklist for each file, and give each defect the file it is in.\n\n{UNIT_CHECKLIST}",
-        unit_prompt_head(pr, repo, context_block, diff_block, anchor_note),
+        "<unit>\nThe changed {what} files of this pull request, reviewed together:\n{}\n</unit>\n\n{}{INFRA_SCOPE} Answer the checklist in your instructions for each file, and give each defect the file it is in.",
         listed.join("\n"),
         rule_refs(rules),
     )
@@ -657,48 +669,76 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_prompt_carries_the_unit_the_context_the_diff_and_the_checklist() {
+    fn a_unit_request_holds_only_the_unit_and_its_scope() {
         use crate::units::UnitKind;
-        let context = plain_lens_context("Cache widgets", "Adds the widget cache.");
-        let p = unit_prompt(
-            &json!(7),
-            "acme/web-app",
-            &context,
-            "DIFF HERE",
-            &unit(UnitKind::Test),
-            "",
-            &[],
-        );
-        for want in [
-            "pull request #7 of acme/web-app",
-            "<context>\nTitle: Cache widgets\n\nDescription:\nAdds the widget cache.",
-            "<diff>\nDIFF HERE\n</diff>",
-            "test `Widgets > creates a widget` in src/widgets.spec.ts, lines 9-12",
-            "Picked because its own lines changed.",
-            "does it prove what it claims, safely?",
-            UNIT_CHECKLIST,
-            "Do not run the tests",
+        let p = unit_prompt(&unit(UnitKind::Test), &[]);
+        assert!(p.starts_with("<unit>\ntest `Widgets > creates a widget` in src/widgets.spec.ts, lines 9-12.\nPicked because its own lines changed.\n</unit>"), "{p}");
+        assert!(p.contains("does it prove what it claims, safely?"));
+        assert!(p.ends_with(UNIT_ASK));
+        for gone in [
+            "<context>",
+            "<diff>",
+            "Answer this checklist",
+            "Report only defects",
         ] {
-            assert!(p.contains(want), "{want}\n---\n{p}");
+            assert!(!p.contains(gone), "{gone}");
         }
-        assert!(!p.contains("CROSS-REPO"), "{p}");
-        let helper = unit_prompt(
-            &json!(7),
-            "acme/web-app",
-            &context,
-            "D",
-            &unit(UnitKind::Helper),
-            "",
-            &[],
-        );
-        assert!(
-            helper.contains("helper `Widgets > creates a widget`"),
-            "{helper}"
-        );
+        let helper = unit_prompt(&unit(UnitKind::Helper), &[]);
         assert!(
             helper.contains("infrastructure every test that uses it depends on"),
             "{helper}"
         );
+    }
+
+    #[test]
+    fn the_units_system_text_carries_the_shared_parts_in_order() {
+        let profile = json!({"foci": {
+            "correctness": "tests that cannot fail for the bug they name",
+            "security": "passwords kept out of traces and logs",
+        }});
+        let head = unit_prompt_head(&json!(7), "acme/web-app", "Title: t", "DIFF BLOCK", "NOTE");
+        let s = units_system(&UnitsSystem {
+            profile: &profile,
+            head: &head,
+            pack: "# HEAD FILES\nPACK",
+        });
+        let at = |needle: &str| {
+            s.find(needle)
+                .unwrap_or_else(|| panic!("{needle} missing:\n{s}"))
+        };
+        assert_eq!(at(PLAIN_LENS_SYSTEM), 0);
+        let order = [
+            at("What matters in this repository:\n- tests that cannot fail for the bug they name\n- passwords kept out of traces and logs"),
+            at(UNIT_METHOD),
+            at("pull request #7 of acme/web-app"),
+            at("NOTE"),
+            at("<context>\nTitle: t\n</context>"),
+            at("<diff>\nDIFF BLOCK\n</diff>"),
+            at(UNIT_CHECKLIST),
+            at("# HEAD FILES\nPACK"),
+        ];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+        assert!(
+            !s.contains("# RULES"),
+            "the rules stay out of the shared text"
+        );
+        let bare = units_system(&UnitsSystem {
+            profile: &json!({}),
+            head: "",
+            pack: "",
+        });
+        assert!(!bare.contains("What matters") && !bare.contains("# HEAD FILES"));
+    }
+
+    #[test]
+    fn the_method_asks_for_batched_calls_ranged_reads_and_small_outputs() {
+        for want in [
+            "batch independent tool calls in one turn (several Read or Grep calls at once)",
+            "prefer Read with a line range or Grep over printing a whole file with `cat`",
+            "never print more than about 30 KB in one Bash call",
+        ] {
+            assert!(UNIT_METHOD.contains(want), "{want}");
+        }
     }
 
     #[test]
@@ -726,19 +766,6 @@ mod tests {
             rules.contains("Anchor each defect where the code that causes it lives: when the cause is in a shared helper, fixture or page object, give that file and line, not the test's call site."),
             "{rules}"
         );
-    }
-
-    #[test]
-    fn the_units_system_text_is_the_read_only_rule_and_the_profiles_foci() {
-        let profile = json!({"foci": {
-            "correctness": "tests that cannot fail for the bug they name",
-            "security": "passwords kept out of traces and logs",
-        }});
-        let s = units_system(&profile);
-        assert!(s.starts_with(PLAIN_LENS_SYSTEM));
-        assert!(s.contains("What matters in this repository:\n- tests that cannot fail for the bug they name\n- passwords kept out of traces and logs"), "{s}");
-        assert_eq!(units_system(&json!({})), PLAIN_LENS_SYSTEM);
-        assert_eq!(units_system(&json!({"foci": {"x": ""}})), PLAIN_LENS_SYSTEM);
     }
 
     #[test]
@@ -836,71 +863,20 @@ Other repo text.
     }
 
     #[test]
-    fn a_unit_prompt_points_to_its_rules_by_path_and_inlines_none() {
-        let context = plain_lens_context("t", "d");
-        let rules = vec![
-            ".claude/rules/tests.md".to_owned(),
-            ".claude/rules/fixtures.md".to_owned(),
-        ];
-        let p = unit_prompt(
-            &json!(7),
-            "acme/web-app",
-            &context,
-            "DIFF",
-            &unit(crate::units::UnitKind::Test),
-            "",
-            &rules,
-        );
-        assert!(
-            p.contains("- .claude/rules/tests.md\n- .claude/rules/fixtures.md"),
-            "{p}"
-        );
+    fn a_request_points_to_its_rule_files_on_disk() {
+        use crate::units::UnitKind;
+        let rules = vec!["/tmp/private/rules/tests.md".to_owned()];
+        let p = unit_prompt(&unit(UnitKind::Test), &rules);
+        assert!(p.contains("- /tmp/private/rules/tests.md"), "{p}");
         assert!(p.contains("Read the ones that bear on this unit before answering the checklist."));
-        assert!(p.find("</unit>").unwrap() < p.find(".claude/rules/tests.md").unwrap());
-        let none = unit_prompt(
-            &json!(7),
-            "acme/web-app",
-            &context,
-            "DIFF",
-            &unit(crate::units::UnitKind::Test),
-            "",
-            &[],
-        );
-        assert!(!none.contains("Read the ones that bear"), "{none}");
+        assert!(p.find("</unit>").unwrap() < p.find("/tmp/private/rules/tests.md").unwrap());
+        assert!(!unit_prompt(&unit(UnitKind::Test), &[]).contains("Read the ones that bear"));
+        let g = unit_group_prompt(&[&unit(UnitKind::Config)], &rules);
+        assert!(g.contains("- /tmp/private/rules/tests.md"), "{g}");
     }
 
     #[test]
-    fn a_helper_group_prompt_names_helper_files_and_lists_their_rules() {
-        let mut a = unit(crate::units::UnitKind::Helper);
-        a.file = "src/helpers/a.ts".into();
-        a.reason = "changed symbols no picked test references: openA".into();
-        let mut b = a.clone();
-        b.file = "src/helpers/b.ts".into();
-        b.reason = "changed symbols no picked test references: openB".into();
-        let p = unit_group_prompt(
-            &json!(7),
-            "acme/web-app",
-            "",
-            "DIFF",
-            &[&a, &b],
-            "",
-            &[".claude/rules/helpers.md".to_owned()],
-        );
-        for want in [
-            "The changed helper files of this pull request, reviewed together:",
-            "- `src/helpers/a.ts`, lines 9-12: changed symbols no picked test references: openA",
-            "- `src/helpers/b.ts`, lines 9-12: changed symbols no picked test references: openB",
-            "infrastructure every test that uses it depends on",
-            "Answer the checklist for each file, and give each defect the file it is in.",
-            "- .claude/rules/helpers.md",
-        ] {
-            assert!(p.contains(want), "{want}\n---\n{p}");
-        }
-        assert!(!p.contains("config files"), "{p}");
-    }
-
-    #[test]
-    fn a_config_group_prompt_lists_each_file_and_why_with_the_same_checklist() {
+    fn a_group_request_lists_each_file_and_why_and_names_helper_or_config() {
         let mut a = unit(crate::units::UnitKind::Config);
         a.file = ".env.sample".into();
         a.reason = "a changed configuration file".into();
@@ -908,33 +884,23 @@ Other repo text.
         b.file = "playwright.config.ts".into();
         b.start_line = 3;
         b.end_line = 7;
-        let context = plain_lens_context("t", "d");
-        let p = unit_group_prompt(
-            &json!(7),
-            "acme/web-app",
-            &context,
-            "DIFF",
-            &[&a, &b],
-            "NOTE",
-            &[],
-        );
+        let p = unit_group_prompt(&[&a, &b], &[]);
         for want in [
+            "The changed config files of this pull request, reviewed together:",
             "- `.env.sample`, lines 9-12: a changed configuration file",
             "- `playwright.config.ts`, lines 3-7: a changed configuration file",
             "infrastructure every test that uses it depends on",
             "give each defect the file it is in",
-            UNIT_CHECKLIST,
-            "NOTE",
-            "<diff>\nDIFF\n</diff>",
         ] {
             assert!(p.contains(want), "{want}\n---\n{p}");
         }
-        let single = unit_prompt(&json!(7), "acme/web-app", &context, "DIFF", &a, "NOTE", &[]);
-        let cut = single.find("<unit>").unwrap();
-        assert_eq!(
-            p[..cut],
-            single[..cut],
-            "the shared part matches a single unit's"
+        assert!(!p.contains("<context>") && !p.contains("Report only defects"));
+        let mut h = unit(crate::units::UnitKind::Helper);
+        h.file = "src/helpers/a.ts".into();
+        let helpers = unit_group_prompt(&[&h, &h], &[]);
+        assert!(
+            helpers.contains("The changed helper files of this pull request"),
+            "{helpers}"
         );
     }
 
@@ -949,15 +915,7 @@ Other repo text.
         );
         assert!(noted.starts_with("CROSS-REPO CHECKOUTS:"), "{noted}");
         assert!(noted.ends_with(UNIT_APPLICATION_NOTE), "{noted}");
-        let p = unit_prompt(
-            &json!(7),
-            "acme/web-app",
-            "",
-            "D",
-            &unit(crate::units::UnitKind::Test),
-            &noted,
-            &[],
-        );
+        let p = unit_prompt_head(&json!(7), "acme/web-app", "", "D", &noted);
         assert!(p.contains(&noted), "{p}");
     }
 

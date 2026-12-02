@@ -183,6 +183,16 @@ pub struct Prepared {
     pub logs: Vec<String>,
 }
 
+/// The run's private directory: what is read with a separate token, or
+/// copied from a private repository for the reviewers, stays here.
+#[must_use]
+pub fn private_dir_for(rt: &Runtime, repo: &str, pr: &str) -> PathBuf {
+    PathBuf::from(tmp(
+        rt,
+        &format!("tribunal-private-{}-{pr}", repo_slug(repo)),
+    ))
+}
+
 fn tmp(rt: &Runtime, name: &str) -> String {
     format!("{}/{name}", rt.tmpdir.trim_end_matches('/'))
 }
@@ -351,10 +361,7 @@ pub async fn prepare(rt: &Runtime, args: &RunArgs) -> Result<Prepared, String> {
 
     // What a separate token reads for the reviewers stays out of the uploaded
     // files, in one directory a new run starts afresh.
-    let private_dir = PathBuf::from(tmp(
-        rt,
-        &format!("tribunal-private-{}-{}", repo_slug(&repo), args.pr),
-    ));
+    let private_dir = private_dir_for(rt, &repo, &args.pr);
     let mut loader_tools = rt.tools.clone();
     if rt.tools.conventions.is_some() {
         let _ = std::fs::remove_dir_all(&private_dir);

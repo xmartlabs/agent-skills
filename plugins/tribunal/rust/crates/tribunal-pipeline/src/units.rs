@@ -785,6 +785,163 @@ pub fn dispatch_plan(units: &[Unit], samples: u32) -> Vec<Vec<usize>> {
     plan
 }
 
+/// The head files every unit gets in its system text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContextPack {
+    pub text: String,
+    /// The files the text carries, in order.
+    pub files: Vec<String>,
+    /// The files left out for size, in order.
+    pub left_out: Vec<String>,
+}
+
+/// The largest [`ContextPack`] in characters, the list of left-out files
+/// aside.
+pub const CONTEXT_PACK_CHARS: usize = 60_000;
+
+const PLAYWRIGHT_CONFIGS: [&str; 4] = [
+    "playwright.config.ts",
+    "playwright.config.js",
+    "playwright.config.mjs",
+    "playwright.config.cjs",
+];
+
+fn import_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(
+        &R,
+        r#"(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'](\.{1,2}/[^"']+)["']"#,
+    )
+}
+
+/// `base` joined to the relative `spec`, with `.` and `..` folded; `None`
+/// when it climbs out of the repository.
+fn join_relative(base: &str, spec: &str) -> Option<String> {
+    let mut parts: Vec<&str> = base.split('/').filter(|p| !p.is_empty()).collect();
+    for part in spec.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            p => parts.push(p),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// The repository files `file` imports with a relative path, resolved as
+/// TypeScript resolves them, in source order.
+fn relative_imports(file: &str, src: &str, exists: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
+    let mut out = Vec::new();
+    for caps in import_re().captures_iter(src) {
+        let Some(path) = join_relative(dir, &caps[1]) else {
+            continue;
+        };
+        let exts = tribunal_core::lang::typescript::TYPESCRIPT.runnable;
+        let found = std::iter::once(path.clone())
+            .chain(exts.iter().map(|e| format!("{path}{e}")))
+            .chain(exts.iter().map(|e| format!("{path}/index{e}")))
+            .find(|p| exists(p));
+        if let Some(p) = found.filter(|p| !out.contains(p)) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn numbered(path: &str, src: &str) -> String {
+    let lines: Vec<String> = src
+        .lines()
+        .enumerate()
+        .map(|(i, l)| format!("{:>5}\t{l}", i + 1))
+        .collect();
+    format!(
+        "===== HEAD FILE: {path} =====\n{}\n===== END HEAD FILE: {path} =====\n",
+        lines.join("\n")
+    )
+}
+
+/// The files at the head commit every unit reads first: the changed files
+/// (Markdown and lockfiles aside, test files first), the Playwright config,
+/// and the repository files the changed ones import, each with line numbers.
+/// Over `cap` characters, the files that do not fit are listed by path
+/// instead, the changed ones first in line to fit.
+pub fn context_pack(
+    diff: &str,
+    read_head: impl Fn(&str) -> Option<String>,
+    cap: usize,
+) -> ContextPack {
+    let changed = changed_lines(diff);
+    let mut order: Vec<String> = changed
+        .keys()
+        .filter(|f| !is_markdown(f) && !LOCKFILES.contains(&file_name(f)))
+        .cloned()
+        .collect();
+    let mut texts: BTreeMap<String, String> = BTreeMap::new();
+    order.retain(|f| match read_head(f) {
+        Some(t) => {
+            texts.insert(f.clone(), t);
+            true
+        }
+        None => false,
+    });
+    // The test files first: most units are their tests.
+    order.sort_by_key(|f| {
+        let test = code_ext(f) && (test_named(f) || in_test_dir(f));
+        u8::from(!test)
+    });
+    for config in PLAYWRIGHT_CONFIGS {
+        if order.iter().any(|f| f == config) {
+            continue;
+        }
+        if let Some(t) = read_head(config) {
+            texts.insert(config.to_owned(), t);
+            order.push(config.to_owned());
+            break;
+        }
+    }
+    let exists = |p: &str| texts.contains_key(p) || read_head(p).is_some();
+    let mut imported: Vec<String> = Vec::new();
+    for f in changed
+        .keys()
+        .filter(|f| code_ext(f) && texts.contains_key(*f))
+    {
+        for i in relative_imports(f, &texts[f], &exists) {
+            if !order.contains(&i) && !imported.contains(&i) {
+                imported.push(i);
+            }
+        }
+    }
+    for i in imported {
+        if let Some(t) = read_head(&i) {
+            texts.insert(i.clone(), t);
+            order.push(i);
+        }
+    }
+    let mut pack = ContextPack {
+        text: "# HEAD FILES\n\nThe files below are this pull request's changed files and the shared files they rely on, as they are at the head commit, with line numbers. Read any other file, or a newer view of these, with your tools.\n\n".to_owned(),
+        ..ContextPack::default()
+    };
+    for f in order {
+        let block = numbered(&f, &texts[&f]);
+        if pack.text.len() + block.len() <= cap {
+            pack.text.push_str(&block);
+            pack.files.push(f);
+        } else {
+            pack.left_out.push(f);
+        }
+    }
+    if !pack.left_out.is_empty() {
+        pack.text.push_str(&format!(
+            "Left out of this pack for size, read them with your tools: {}\n",
+            pack.left_out.join(", ")
+        ));
+    }
+    pack
+}
+
 /// `file`, a path from the diff, read in the head checkout `head`. `None` for
 /// an absolute path, a `..` or `.` part, a symlink anywhere along the path,
 /// or a file that resolves outside the checkout: the pull request chose those
@@ -1524,6 +1681,71 @@ export async function seedWidget(request) {
         assert_eq!(dispatch_plan(&helpers, 1), dispatch_groups(&helpers));
         assert_eq!(dispatch_groups(&units[..1]), [vec![0]]);
         assert!(dispatch_groups(&[]).is_empty());
+    }
+
+    fn pack_files() -> Vec<(&'static str, &'static str)> {
+        vec![
+            (
+                "tests/a.spec.ts",
+                "import { test } from '../fixtures/base';\nimport { WidgetsPage } from '../pages/WidgetsPage';\nimport { expect } from '@playwright/test';\n\ntest('a', async () => {});\n",
+            ),
+            ("src/new.ts", "export const x = 1;\n"),
+            ("README.md", "# Widgets\n"),
+            ("playwright.config.ts", "export default { retries: 0 };\n"),
+            ("fixtures/base.ts", "export const test = base.extend({});\n"),
+            ("pages/WidgetsPage.ts", "export class WidgetsPage {}\n"),
+            ("pages/Other.ts", "export class Other {}\n"),
+        ]
+    }
+
+    fn pack_diff() -> String {
+        section(
+            "tests/a.spec.ts",
+            5,
+            &["-test('b', async () => {});", "+test('a', async () => {});"],
+        ) + &added("src/new.ts", "export const x = 1;\n")
+            + &added("README.md", "# Widgets\n")
+    }
+
+    #[test]
+    fn the_pack_holds_the_changed_files_the_config_and_their_imports_with_line_numbers() {
+        let pack = context_pack(&pack_diff(), files(&pack_files()), 60_000);
+        assert_eq!(
+            pack.files,
+            [
+                "tests/a.spec.ts",
+                "src/new.ts",
+                "playwright.config.ts",
+                "fixtures/base.ts",
+                "pages/WidgetsPage.ts",
+            ]
+        );
+        assert!(pack.left_out.is_empty());
+        assert!(pack.text.contains("head commit"), "{}", pack.text);
+        assert!(pack.text.contains("===== HEAD FILE: tests/a.spec.ts =====\n    1\timport { test } from '../fixtures/base';\n"), "{}", pack.text);
+        assert!(pack.text.contains("    5\ttest('a', async () => {});"));
+        assert!(!pack.text.contains("README.md") && !pack.text.contains("pages/Other.ts"));
+    }
+
+    #[test]
+    fn an_oversized_pack_keeps_the_changed_files_and_lists_the_rest() {
+        let full = context_pack(&pack_diff(), files(&pack_files()), 60_000);
+        let changed_only = full
+            .text
+            .find("===== HEAD FILE: playwright.config.ts")
+            .unwrap();
+        let pack = context_pack(&pack_diff(), files(&pack_files()), changed_only);
+        assert_eq!(pack.files, ["tests/a.spec.ts", "src/new.ts"]);
+        assert_eq!(
+            pack.left_out,
+            [
+                "playwright.config.ts",
+                "fixtures/base.ts",
+                "pages/WidgetsPage.ts"
+            ]
+        );
+        assert!(pack.text.contains("Left out of this pack for size, read them with your tools: playwright.config.ts, fixtures/base.ts, pages/WidgetsPage.ts"), "{}", pack.text);
+        assert!(pack.text.len() <= changed_only + 200);
     }
 
     const TWO_TESTS: &str = "\
