@@ -348,6 +348,39 @@ fn unit_prompt_head(
     )
 }
 
+/// `--lens-mode units`: the one request for the picked tests, hooks and setup
+/// lines of one test file, each listed with its kind, lines and why it was
+/// picked.
+#[must_use]
+pub fn unit_file_prompt(
+    pr: &Value,
+    repo: &str,
+    context_block: &str,
+    diff_block: &str,
+    units: &[&crate::units::Unit],
+    anchor_note: &str,
+) -> String {
+    let listed: Vec<String> = units
+        .iter()
+        .map(|u| {
+            format!(
+                "- {} `{}`, lines {}-{}: {}",
+                u.kind.as_str(),
+                u.name,
+                u.start_line,
+                u.end_line,
+                u.reason
+            )
+        })
+        .collect();
+    let file = units.first().map_or("", |u| u.file.as_str());
+    format!(
+        "{}<unit>\nThe picked units of {file}, reviewed together:\n{}\n</unit>\n\nRead each unit's code and every helper, fixture, page object and config it reaches, at the head commit, and judge it as a test: does it prove what it claims, safely? For setup lines, take how the tests rely on them as the claim they must live up to. Answer the full checklist for each unit in turn, and name the test it belongs to in the defect's title or description.\n\n{UNIT_CHECKLIST}",
+        unit_prompt_head(pr, repo, context_block, diff_block, anchor_note),
+        listed.join("\n"),
+    )
+}
+
 /// `--lens-mode units`: the one request for all of a run's changed config
 /// files, each listed with its lines and why it was picked.
 #[must_use]
@@ -623,6 +656,48 @@ mod tests {
             "{rules}"
         );
         assert!(rules.contains("at least 10 characters"), "{rules}");
+    }
+
+    #[test]
+    fn a_spec_file_prompt_lists_each_unit_and_asks_for_the_checklist_per_unit() {
+        let mut a = unit(crate::units::UnitKind::Test);
+        a.name = "Widgets > creates a widget".into();
+        let mut b = unit(crate::units::UnitKind::Hook);
+        b.name = "Widgets > beforeEach".into();
+        b.start_line = 3;
+        b.end_line = 5;
+        let mut c = unit(crate::units::UnitKind::SpecSetup);
+        c.name = "setup lines of src/widgets.spec.ts".into();
+        c.start_line = 1;
+        c.end_line = 2;
+        c.reason = "changed lines outside every picked test".into();
+        let context = plain_lens_context("t", "d");
+        let p = unit_file_prompt(
+            &json!(7),
+            "acme/web-app",
+            &context,
+            "DIFF",
+            &[&a, &b, &c],
+            "NOTE",
+        );
+        for want in [
+            "src/widgets.spec.ts",
+            "- test `Widgets > creates a widget`, lines 9-12: its own lines changed",
+            "- hook `Widgets > beforeEach`, lines 3-5: its own lines changed",
+            "- spec-setup `setup lines of src/widgets.spec.ts`, lines 1-2: changed lines outside every picked test",
+            "Answer the full checklist for each unit in turn",
+            "name the test it belongs to in the defect's title or description",
+            UNIT_CHECKLIST,
+        ] {
+            assert!(p.contains(want), "{want}\n---\n{p}");
+        }
+        let single = unit_prompt(&json!(7), "acme/web-app", &context, "DIFF", &a, "NOTE");
+        let cut = single.find("<unit>").unwrap();
+        assert_eq!(
+            p[..cut],
+            single[..cut],
+            "the shared part matches a single unit's"
+        );
     }
 
     #[test]

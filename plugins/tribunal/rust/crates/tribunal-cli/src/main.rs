@@ -372,7 +372,14 @@ fn parse(argv: &[String]) -> Result<Cli, String> {
     // Scenario questions are on unless turned off: on labelled BE pull
     // requests they found most of what the lenses alone missed.
     args.block_min_worth = block_min_worth;
-    args.scenario_questions = match questions.unwrap_or(DEFAULT_QUESTION_SAMPLES) {
+    // Units mode reads every test with its own checklist, so its questions
+    // are off unless asked for.
+    let default_questions = if args.lens_mode == LensMode::Units {
+        0
+    } else {
+        DEFAULT_QUESTION_SAMPLES
+    };
+    args.scenario_questions = match questions.unwrap_or(default_questions) {
         0 => None,
         n => Some(n),
     };
@@ -1710,6 +1717,32 @@ mod tests {
             assert_eq!(a.lenses, None);
         }
         assert!(parse(&arg(&["--pr", "7", "--lens-mode", "loose"])).is_err());
+    }
+
+    #[test]
+    fn units_mode_runs_no_scenario_questions_unless_asked() {
+        let arg = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let units = parse(&arg(&["--pr", "7", "--lens-mode", "units"]))
+            .unwrap()
+            .args;
+        assert_eq!(units.scenario_questions, None);
+        let asked = parse(&arg(&[
+            "--pr",
+            "7",
+            "--lens-mode",
+            "units",
+            "--scenario-questions",
+            "1",
+        ]))
+        .unwrap()
+        .args;
+        assert_eq!(asked.scenario_questions, Some(1));
+        for mode in ["auto", "plain", "methodology"] {
+            let a = parse(&arg(&["--pr", "7", "--lens-mode", mode]))
+                .unwrap()
+                .args;
+            assert_eq!(a.scenario_questions, Some(1), "{mode}");
+        }
     }
 
     #[test]

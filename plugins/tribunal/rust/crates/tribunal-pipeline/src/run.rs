@@ -51,8 +51,8 @@ use crate::panel::{
 use crate::plan::LensSlot;
 use crate::prompts::{
     auto_lens_mode, lens_dispatch_prompt, lens_system_prompt, plain_lens_context,
-    plain_lens_prompt, plain_lens_system, unit_anchor_note, unit_group_prompt, unit_prompt,
-    DiffDelivery, DiffExposure, LensPromptInput, LensReference, PLAIN_LENS_MAX_LINES,
+    plain_lens_prompt, plain_lens_system, unit_anchor_note, unit_file_prompt, unit_group_prompt,
+    unit_prompt, DiffDelivery, DiffExposure, LensPromptInput, LensReference, PLAIN_LENS_MAX_LINES,
     PLAIN_LENS_SYSTEM, SHARED_REFERENCE_NOTICE,
 };
 use crate::questions::{
@@ -73,7 +73,7 @@ use crate::synthesize::{
     PRIOR_VERIFY_CEILING,
 };
 use crate::units::{
-    dispatch_groups, pick_units, read_head_file, PickedUnits, Unit, DEFAULT_MAX_UNITS,
+    dispatch_groups, pick_units, read_head_file, PickedUnits, Unit, UnitKind, DEFAULT_MAX_UNITS,
 };
 use crate::verdict_basis::{verdict_basis, with_verdict_basis};
 use crate::verify::{
@@ -278,7 +278,7 @@ fn pick_run_units(rt: &Runtime, args: &RunArgs, rc: &ReviewContext) -> Result<Pi
 /// What a units run logs about its units and its checkouts.
 fn units_logs(picked: &PickedUnits, max: usize, checkouts: usize) -> Vec<String> {
     let mut out = vec![format!(
-        "Lens mode units: {} unit(s) picked from the diff, {} dispatched (one checklist dispatch per unit, the config files in one), in place of the lenses; the scenario questions keep the methodology setup.",
+        "Lens mode units: {} unit(s) picked from the diff, {} dispatched (one checklist dispatch per test file and per helper file, the config files in one), in place of the lenses; the scenario questions, when asked for, keep the methodology setup.",
         picked.units.len() + picked.not_reached.len(),
         dispatch_groups(&picked.units).len()
     )];
@@ -323,7 +323,10 @@ fn unit_tasks(
             let members: Vec<&Unit> = g.iter().map(|&k| &units[k]).collect();
             let prompt = match members.as_slice() {
                 [one] => unit_prompt(pr_number, repo, context, diff_block, one, anchor_note),
-                many => unit_group_prompt(pr_number, repo, context, diff_block, many, anchor_note),
+                many if many[0].kind == UnitKind::Config => {
+                    unit_group_prompt(pr_number, repo, context, diff_block, many, anchor_note)
+                }
+                many => unit_file_prompt(pr_number, repo, context, diff_block, many, anchor_note),
             };
             ReviewerTask {
                 label: format!("unit:{}", i + 1),
@@ -371,7 +374,11 @@ fn unit_slots(units: &[Unit]) -> Vec<LensSlot> {
         .iter()
         .map(|g| LensSlot {
             focus: json!(UNIT_LENS),
-            files: Some(g.iter().map(|&k| units[k].file.clone()).collect()),
+            files: Some({
+                let mut files: Vec<String> = g.iter().map(|&k| units[k].file.clone()).collect();
+                files.dedup();
+                files
+            }),
         })
         .collect()
 }
@@ -384,11 +391,25 @@ fn mark_unit_findings(answers: &mut [Option<Value>], units: &[Unit]) {
             continue;
         };
         for f in findings.iter_mut().filter(|f| f.is_object()) {
-            // In a grouped dispatch the finding's own file names its unit.
-            let unit = group
+            // In a grouped dispatch the finding's file and line name its
+            // unit: the narrowest range around the line, else the file's
+            // first unit, else the group's first.
+            let file = js::get(f, "file").and_then(Value::as_str);
+            let line = js::get(f, "line").and_then(Value::as_f64);
+            let same_file: Vec<&Unit> = group
                 .iter()
                 .map(|&k| &units[k])
-                .find(|u| js::get(f, "file").and_then(Value::as_str) == Some(u.file.as_str()))
+                .filter(|u| file == Some(u.file.as_str()))
+                .collect();
+            let unit = line
+                .and_then(|l| {
+                    same_file
+                        .iter()
+                        .filter(|u| u.start_line as f64 <= l && l <= u.end_line as f64)
+                        .min_by_key(|u| u.end_line - u.start_line)
+                        .copied()
+                })
+                .or_else(|| same_file.first().copied())
                 .unwrap_or(&units[group[0]]);
             f["unit"] = json!({"file": unit.file, "name": unit.name});
         }
@@ -3519,7 +3540,7 @@ mod units_tests {
     async fn the_warm_up_command_line_is_every_units_own_and_runs_first() {
         let dir = std::env::temp_dir().join(format!("tribunal-units-warm-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let conventions = dir.join("conventions.md");
+        let conventions = dir.join("widget-review-notes.txt");
         std::fs::write(&conventions, "Use the repository's fixtures.\n").unwrap();
         let mut us = units();
         for file in [".env.sample", "playwright.config.ts"] {
@@ -3577,6 +3598,84 @@ mod units_tests {
             assert_eq!(unit.timeout, setup.timeout);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_spec_files_units_go_out_in_one_dispatch_and_findings_keep_their_unit_by_line() {
+        let spec = |name: &str, kind, start: usize, end: usize| Unit {
+            file: "src/widgets.spec.ts".into(),
+            name: name.into(),
+            kind,
+            start_line: start,
+            end_line: end,
+            reason: "its own lines changed".into(),
+            body_changed: true,
+            helpers_called: Vec::new(),
+            symbols: Vec::new(),
+        };
+        let us = vec![
+            spec("Widgets > beforeEach", UnitKind::Hook, 3, 5),
+            spec("Widgets > creates a widget", UnitKind::Test, 9, 12),
+            unit(
+                "src/helpers/widgets.ts",
+                "changed helpers in src/helpers/widgets.ts",
+                UnitKind::Helper,
+            ),
+            spec(
+                "setup lines of src/widgets.spec.ts",
+                UnitKind::SpecSetup,
+                1,
+                30,
+            ),
+        ];
+        let picked = PickedUnits {
+            units: us.clone(),
+            ..PickedUnits::default()
+        };
+        let input = UnitsInput {
+            picked: &picked,
+            context: "Title: t",
+            anchor_note: String::new(),
+        };
+        let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", None);
+        assert_eq!(d.tasks.len(), 2);
+        assert_eq!(d.labels, ["unit", "unit"]);
+        for name in [
+            "Widgets > beforeEach",
+            "Widgets > creates a widget",
+            "setup lines of",
+        ] {
+            assert!(d.tasks[0].prompt.contains(name), "{name}");
+        }
+        assert_eq!(
+            d.slots[0].files,
+            Some(vec!["src/widgets.spec.ts".to_owned()]),
+            "one file, named once"
+        );
+        let mut answers = vec![
+            Some(json!({"findings": [
+                {"file": "src/widgets.spec.ts", "line": 10, "title": "b: passes early"},
+                {"file": "src/widgets.spec.ts", "line": 4, "title": "c: no cleanup"},
+                {"file": "src/widgets.spec.ts", "line": 20, "title": "d: token in trace"},
+                {"file": "src/widgets.spec.ts", "title": "no line"},
+            ]})),
+            Some(json!({"findings": []})),
+        ];
+        mark_unit_findings(&mut answers, &us);
+        let name = |f: usize| answers[0].as_ref().unwrap()["findings"][f]["unit"]["name"].clone();
+        assert_eq!(name(0), json!("Widgets > creates a widget"));
+        assert_eq!(name(1), json!("Widgets > beforeEach"));
+        assert_eq!(name(2), json!("setup lines of src/widgets.spec.ts"));
+        assert_eq!(
+            name(3),
+            json!("Widgets > beforeEach"),
+            "no line: the file's first unit"
+        );
+        let logs = units_logs(&picked, 25, 1);
+        assert!(
+            logs[0].contains("4 unit(s) picked from the diff, 2 dispatched"),
+            "{logs:?}"
+        );
     }
 }
 
