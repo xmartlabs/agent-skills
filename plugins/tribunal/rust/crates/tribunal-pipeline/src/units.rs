@@ -201,71 +201,6 @@ fn diff_path(header: &str, prefix: &str) -> Option<String> {
     Some(p.strip_prefix(prefix).unwrap_or(&p).to_owned())
 }
 
-/// One file's section of a diff.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileDiff {
-    /// The path at the head; the old path for a deleted file.
-    pub path: String,
-    pub added: usize,
-    pub removed: usize,
-    /// The section, from its `diff --git` line.
-    pub text: String,
-}
-
-/// `diff` cut into its files, in diff order.
-#[must_use]
-pub fn split_diff(diff: &str) -> Vec<FileDiff> {
-    let mut out: Vec<FileDiff> = Vec::new();
-    let (mut old_left, mut new_left) = (0usize, 0usize);
-    let mut old_path = None;
-    for line in diff.split_inclusive('\n') {
-        let bare = line.trim_end_matches(['\n', '\r']);
-        if old_left == 0 && new_left == 0 {
-            if bare.starts_with("diff --git ") {
-                out.push(FileDiff {
-                    path: String::new(),
-                    added: 0,
-                    removed: 0,
-                    text: String::new(),
-                });
-                old_path = None;
-            } else if let Some(p) = bare.strip_prefix("--- ") {
-                old_path = diff_path(p, "a/");
-            } else if let Some(p) = bare.strip_prefix("+++ ") {
-                if let Some(f) = out.last_mut() {
-                    f.path = diff_path(p, "b/")
-                        .or_else(|| old_path.clone())
-                        .unwrap_or_default();
-                }
-            } else if let Some(c) = hunk_re().captures(bare) {
-                let n = |i: usize| c.get(i).and_then(|m| m.as_str().parse().ok()).unwrap_or(1);
-                old_left = n(1);
-                new_left = n(3);
-            }
-        } else if let Some(f) = out.last_mut() {
-            match bare.as_bytes().first() {
-                Some(b'+') => {
-                    f.added += 1;
-                    new_left = new_left.saturating_sub(1);
-                }
-                Some(b'-') => {
-                    f.removed += 1;
-                    old_left = old_left.saturating_sub(1);
-                }
-                Some(b'\\') => {}
-                _ => {
-                    old_left = old_left.saturating_sub(1);
-                    new_left = new_left.saturating_sub(1);
-                }
-            }
-        }
-        if let Some(f) = out.last_mut() {
-            f.text.push_str(line);
-        }
-    }
-    out
-}
-
 /// The lines a diff changed in one file, at the head.
 #[derive(Debug, Default)]
 struct Changes {
@@ -803,6 +738,26 @@ fn leftover_lines(src: &str, changed: &Changes, picked: &[Unit]) -> Vec<usize> {
                 && lines.get(l - 1).is_some_and(|t| !t.trim().is_empty())
         })
         .collect()
+}
+
+/// The dispatches a run's units go out in, as indexes into `units`: one per
+/// unit, except that every config unit shares one dispatch, placed where the
+/// first config unit is.
+#[must_use]
+pub fn dispatch_groups(units: &[Unit]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut config: Option<usize> = None;
+    for (i, u) in units.iter().enumerate() {
+        match (u.kind, config) {
+            (UnitKind::Config, Some(g)) => groups[g].push(i),
+            (UnitKind::Config, None) => {
+                config = Some(groups.len());
+                groups.push(vec![i]);
+            }
+            _ => groups.push(vec![i]),
+        }
+    }
+    groups
 }
 
 /// `file`, a path from the diff, read in the head checkout `head`. `None` for
@@ -1498,26 +1453,31 @@ export async function seedWidget(request) {
     }
 
     #[test]
-    fn a_diff_splits_into_its_files_with_counts_and_sections() {
-        let diff = section("src/a.spec.ts", 3, &["-old", "+new", "+more"])
-            + &section("src/b.ts", 1, &["+x"])
-            + "diff --git a/src/gone.ts b/src/gone.ts\ndeleted file mode 100644\n--- a/src/gone.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-bye\n";
-        let files = split_diff(&diff);
-        let got: Vec<(&str, usize, usize)> = files
-            .iter()
-            .map(|f| (f.path.as_str(), f.added, f.removed))
-            .collect();
+    fn config_units_form_one_dispatch_group_at_the_first_configs_place() {
+        let u = |file: &str, kind| Unit {
+            file: file.into(),
+            name: file.into(),
+            kind,
+            start_line: 1,
+            end_line: 1,
+            reason: "r".into(),
+            body_changed: true,
+            helpers_called: Vec::new(),
+            symbols: Vec::new(),
+        };
+        let units = [
+            u("src/a.spec.ts", UnitKind::Test),
+            u(".env.sample", UnitKind::Config),
+            u("src/helpers/a.ts", UnitKind::Helper),
+            u("playwright.config.ts", UnitKind::Config),
+            u("src/a.spec.ts", UnitKind::SpecSetup),
+        ];
         assert_eq!(
-            got,
-            [
-                ("src/a.spec.ts", 2, 1),
-                ("src/b.ts", 1, 0),
-                ("src/gone.ts", 0, 1)
-            ]
+            dispatch_groups(&units),
+            [vec![0], vec![1, 3], vec![2], vec![4]]
         );
-        assert!(files[0].text.starts_with("diff --git a/src/a.spec.ts"));
-        assert!(files[0].text.contains("+more") && !files[0].text.contains("+x"));
-        assert!(files[1].text.contains("+x") && !files[1].text.contains("bye"));
+        assert_eq!(dispatch_groups(&units[..1]), [vec![0]]);
+        assert!(dispatch_groups(&[]).is_empty());
     }
 
     const TWO_TESTS: &str = "\

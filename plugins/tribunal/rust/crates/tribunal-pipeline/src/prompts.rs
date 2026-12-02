@@ -298,20 +298,6 @@ pub fn unit_anchor_note(cross_repo_note: &str, checkouts: usize) -> String {
     }
 }
 
-/// `--lens-mode units`: the diff part every unit shares when the diff is on
-/// disk: the changed files with their counts, and where the whole diff is.
-#[must_use]
-pub fn unit_diff_shared(files: &[(String, usize, usize)], diff_path: &str, pinned: &str) -> String {
-    let list: Vec<String> = files
-        .iter()
-        .map(|(f, a, r)| format!("- {f} (+{a} -{r})"))
-        .collect();
-    format!(
-        "Changed files:\n{}\n\nThe hunks of this unit's own file are below. The whole PR diff is at {diff_path}: read the part you need when this unit depends on another changed file.\n{pinned}",
-        list.join("\n")
-    )
-}
-
 /// `--lens-mode units`: one unit's request. What every unit of the run shares
 /// (the PR, the cross-repo note, the context and the diff) comes first, so
 /// the model cache can reuse it; the unit and the checklist close it.
@@ -321,8 +307,35 @@ pub fn unit_prompt(
     repo: &str,
     context_block: &str,
     diff_block: &str,
-    own_diff: Option<&str>,
     unit: &crate::units::Unit,
+    anchor_note: &str,
+) -> String {
+    let scope = match unit.kind {
+        crate::units::UnitKind::Helper
+        | crate::units::UnitKind::Config
+        | crate::units::UnitKind::SpecSetup => INFRA_SCOPE,
+        _ => "Read the unit's code and every helper, fixture, page object and config it reaches, at the head commit, and judge it as a test: does it prove what it claims, safely?",
+    };
+    format!(
+        "{}<unit>\n{} `{}` in {}, lines {}-{}.\nPicked because {}.\n</unit>\n\n{scope}\n\n{UNIT_CHECKLIST}",
+        unit_prompt_head(pr, repo, context_block, diff_block, anchor_note),
+        unit.kind.as_str(),
+        unit.name,
+        unit.file,
+        unit.start_line,
+        unit.end_line,
+        unit.reason,
+    )
+}
+
+const INFRA_SCOPE: &str = "Read the changed code and its callers at the head commit. Treat it as infrastructure every test that uses it depends on; for check a, take its name, its doc comment or the way callers rely on it as the claim it must live up to.";
+
+/// What every unit's prompt starts with, the same bytes for each.
+fn unit_prompt_head(
+    pr: &Value,
+    repo: &str,
+    context_block: &str,
+    diff_block: &str,
     anchor_note: &str,
 ) -> String {
     let note = if anchor_note.is_empty() {
@@ -330,23 +343,35 @@ pub fn unit_prompt(
     } else {
         format!("{anchor_note}\n\n")
     };
-    let scope = match unit.kind {
-        crate::units::UnitKind::Helper
-        | crate::units::UnitKind::Config
-        | crate::units::UnitKind::SpecSetup => "Read the changed code and its callers at the head commit. Treat it as infrastructure every test that uses it depends on; for check a, take its name, its doc comment or the way callers rely on it as the claim it must live up to.",
-        _ => "Read the unit's code and every helper, fixture, page object and config it reaches, at the head commit, and judge it as a test: does it prove what it claims, safely?",
-    };
-    let own = own_diff.map_or(String::new(), |d| {
-        format!("<unit-diff>\n{}\n</unit-diff>\n\n", d.trim_end())
-    });
     format!(
-        "Review one unit of pull request #{pr} of {repo}, an end-to-end test repository. The working directory is the repository at the pull request's head commit. Do not run the tests: they can write to real shared environments.\n\n{note}<context>\n{context_block}\n</context>\n\n<diff>\n{diff_block}\n</diff>\n\n{own}<unit>\n{} `{}` in {}, lines {}-{}.\nPicked because {}.\n</unit>\n\n{scope}\n\n{UNIT_CHECKLIST}",
-        unit.kind.as_str(),
-        unit.name,
-        unit.file,
-        unit.start_line,
-        unit.end_line,
-        unit.reason,
+        "Review one unit of pull request #{pr} of {repo}, an end-to-end test repository. The working directory is the repository at the pull request's head commit. Do not run the tests: they can write to real shared environments.\n\n{note}<context>\n{context_block}\n</context>\n\n<diff>\n{diff_block}\n</diff>\n\n"
+    )
+}
+
+/// `--lens-mode units`: the one request for all of a run's changed config
+/// files, each listed with its lines and why it was picked.
+#[must_use]
+pub fn unit_group_prompt(
+    pr: &Value,
+    repo: &str,
+    context_block: &str,
+    diff_block: &str,
+    units: &[&crate::units::Unit],
+    anchor_note: &str,
+) -> String {
+    let listed: Vec<String> = units
+        .iter()
+        .map(|u| {
+            format!(
+                "- `{}`, lines {}-{}: {}",
+                u.file, u.start_line, u.end_line, u.reason
+            )
+        })
+        .collect();
+    format!(
+        "{}<unit>\nThe changed config files of this pull request, reviewed together:\n{}\n</unit>\n\n{INFRA_SCOPE} Answer the checklist for each file, and give each defect the file it is in.\n\n{UNIT_CHECKLIST}",
+        unit_prompt_head(pr, repo, context_block, diff_block, anchor_note),
+        listed.join("\n"),
     )
 }
 
@@ -530,7 +555,6 @@ mod tests {
             "acme/web-app",
             &context,
             "DIFF HERE",
-            None,
             &unit(UnitKind::Test),
             "",
         );
@@ -552,7 +576,6 @@ mod tests {
             "acme/web-app",
             &context,
             "D",
-            None,
             &unit(UnitKind::Helper),
             "",
         );
@@ -603,49 +626,41 @@ mod tests {
     }
 
     #[test]
-    fn a_light_unit_prompt_shares_its_prefix_and_carries_only_its_own_hunks() {
-        use crate::units::UnitKind;
-        let files = vec![
-            ("src/widgets.spec.ts".to_owned(), 3, 1),
-            ("src/helpers/widgets.ts".to_owned(), 2, 0),
-        ];
-        let shared = unit_diff_shared(&files, "/tmp/pr.patch", "PINNED");
-        for want in [
-            "- src/widgets.spec.ts (+3 -1)",
-            "- src/helpers/widgets.ts (+2 -0)",
-            "/tmp/pr.patch",
-            "PINNED",
-        ] {
-            assert!(shared.contains(want), "{want}\n{shared}");
-        }
+    fn a_config_group_prompt_lists_each_file_and_why_with_the_same_checklist() {
+        let mut a = unit(crate::units::UnitKind::Config);
+        a.file = ".env.sample".into();
+        a.reason = "a changed configuration file".into();
+        let mut b = a.clone();
+        b.file = "playwright.config.ts".into();
+        b.start_line = 3;
+        b.end_line = 7;
         let context = plain_lens_context("t", "d");
-        let mut test = unit(UnitKind::Test);
-        let a = unit_prompt(
+        let p = unit_group_prompt(
             &json!(7),
             "acme/web-app",
             &context,
-            &shared,
-            Some("+SPEC HUNK"),
-            &test,
+            "DIFF",
+            &[&a, &b],
             "NOTE",
         );
-        test.file = "src/helpers/widgets.ts".into();
-        test.kind = UnitKind::Helper;
-        let b = unit_prompt(
-            &json!(7),
-            "acme/web-app",
-            &context,
-            &shared,
-            Some("+HELPER HUNK"),
-            &test,
+        for want in [
+            "- `.env.sample`, lines 9-12: a changed configuration file",
+            "- `playwright.config.ts`, lines 3-7: a changed configuration file",
+            "infrastructure every test that uses it depends on",
+            "give each defect the file it is in",
+            UNIT_CHECKLIST,
             "NOTE",
+            "<diff>\nDIFF\n</diff>",
+        ] {
+            assert!(p.contains(want), "{want}\n---\n{p}");
+        }
+        let single = unit_prompt(&json!(7), "acme/web-app", &context, "DIFF", &a, "NOTE");
+        let cut = single.find("<unit>").unwrap();
+        assert_eq!(
+            p[..cut],
+            single[..cut],
+            "the shared part matches a single unit's"
         );
-        let cut = a.find("<unit-diff>").unwrap();
-        assert_eq!(a[..cut], b[..cut], "the shared part is byte-identical");
-        assert_eq!(b.find("<unit-diff>"), Some(cut));
-        assert!(a.contains("<unit-diff>\n+SPEC HUNK\n</unit-diff>") && !a.contains("HELPER HUNK"));
-        assert!(a[..cut].contains("NOTE") && a[..cut].contains(&shared));
-        assert!(a.find("<unit-diff>").unwrap() < a.find("<unit>").unwrap());
     }
 
     #[test]
@@ -664,7 +679,6 @@ mod tests {
             "acme/web-app",
             "",
             "D",
-            None,
             &unit(crate::units::UnitKind::Test),
             &noted,
         );

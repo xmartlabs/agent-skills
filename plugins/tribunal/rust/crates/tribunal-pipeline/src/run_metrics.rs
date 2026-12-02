@@ -134,7 +134,7 @@ pub fn units_fields(units: Option<&crate::run::UnitsOutcome>) -> Value {
     units.map_or(Value::Null, |u| {
         json!({
             "unitCount": u.picked.units.len() + u.picked.not_reached.len(),
-            "unitsDispatched": u.picked.units.len(),
+            "unitsDispatched": crate::units::dispatch_groups(&u.picked.units).len(),
             "unitsNotReached": u.picked.not_reached.len(),
             "uncoveredFiles": u.picked.uncovered_files,
             "anchorsAtPinDate": u.anchors_at_pin_date,
@@ -1096,6 +1096,20 @@ mod tests {
             },
             anchors_at_pin_date: true,
         };
+        let mut grouped = outcome.clone();
+        grouped.picked.units = vec![
+            unit("a.spec.ts"),
+            Unit {
+                kind: UnitKind::Config,
+                ..unit(".env.sample")
+            },
+            Unit {
+                kind: UnitKind::Config,
+                ..unit("playwright.config.ts")
+            },
+        ];
+        assert_eq!(units_fields(Some(&grouped))["unitsDispatched"], json!(2));
+        assert_eq!(units_fields(Some(&grouped))["unitCount"], json!(4));
         assert_eq!(
             units_fields(Some(&outcome)),
             json!({

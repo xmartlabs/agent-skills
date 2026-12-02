@@ -51,9 +51,9 @@ use crate::panel::{
 use crate::plan::LensSlot;
 use crate::prompts::{
     auto_lens_mode, lens_dispatch_prompt, lens_system_prompt, plain_lens_context,
-    plain_lens_prompt, plain_lens_system, unit_anchor_note, unit_prompt, DiffDelivery,
-    DiffExposure, LensPromptInput, LensReference, PLAIN_LENS_MAX_LINES, PLAIN_LENS_SYSTEM,
-    SHARED_REFERENCE_NOTICE,
+    plain_lens_prompt, plain_lens_system, unit_anchor_note, unit_group_prompt, unit_prompt,
+    DiffDelivery, DiffExposure, LensPromptInput, LensReference, PLAIN_LENS_MAX_LINES,
+    PLAIN_LENS_SYSTEM, SHARED_REFERENCE_NOTICE,
 };
 use crate::questions::{
     generator_prompt, lenses_with_questions, rank_and_place, rank_prompt, ranking_setup,
@@ -72,7 +72,9 @@ use crate::synthesize::{
     verify_prior_prompt, with_banners, PriorCheck, Relay, Report, SynthesisInput, Verdict,
     PRIOR_VERIFY_CEILING,
 };
-use crate::units::{pick_units, read_head_file, PickedUnits, Unit, DEFAULT_MAX_UNITS};
+use crate::units::{
+    dispatch_groups, pick_units, read_head_file, PickedUnits, Unit, DEFAULT_MAX_UNITS,
+};
 use crate::verdict_basis::{verdict_basis, with_verdict_basis};
 use crate::verify::{
     apply_dedup, apply_typecheck_result, dedup_prompt, grounded_gate, partition_results, Dedup,
@@ -276,9 +278,9 @@ fn pick_run_units(rt: &Runtime, args: &RunArgs, rc: &ReviewContext) -> Result<Pi
 /// What a units run logs about its units and its checkouts.
 fn units_logs(picked: &PickedUnits, max: usize, checkouts: usize) -> Vec<String> {
     let mut out = vec![format!(
-        "Lens mode units: {} unit(s) picked from the diff, {} dispatched, one checklist dispatch each in place of the lenses; the scenario questions keep the methodology setup.",
+        "Lens mode units: {} unit(s) picked from the diff, {} dispatched (one checklist dispatch per unit, the config files in one), in place of the lenses; the scenario questions keep the methodology setup.",
         picked.units.len() + picked.not_reached.len(),
-        picked.units.len()
+        dispatch_groups(&picked.units).len()
     )];
     if !picked.not_reached.is_empty() {
         let names: Vec<String> = picked
@@ -306,104 +308,26 @@ fn units_logs(picked: &PickedUnits, max: usize, checkouts: usize) -> Vec<String>
 
 /// One task per unit, in the picker's order, each with the plain findings
 /// schema.
-/// The diff as the units receive it: a part every unit shares, and with the
-/// diff on disk each unit's own file's hunks.
-struct UnitDiffBlocks {
-    shared: String,
-    /// By file; empty when the diff is not on disk and the shared part is the
-    /// lenses' diff block.
-    own: std::collections::BTreeMap<String, String>,
-}
-
-impl UnitDiffBlocks {
-    #[cfg(test)]
-    fn whole(block: &str) -> Self {
-        Self {
-            shared: block.to_owned(),
-            own: std::collections::BTreeMap::new(),
-        }
-    }
-}
-
-/// With the diff on disk, the changed files and the diff's path for every
-/// unit, and each unit its own file's hunks; otherwise the lenses' diff
-/// block, as before. Counts what each unit receives.
-///
-/// # Errors
-/// As [`DiffDelivery::pinned_block`].
-fn unit_diff_blocks(
-    delivery: &DiffDelivery,
-    units: &[Unit],
-    exposure: &mut DiffExposure,
-) -> Result<UnitDiffBlocks, String> {
-    let text = delivery
-        .diff_path
-        .as_deref()
-        .and_then(|p| std::fs::read_to_string(p).ok().map(|t| (p, t)));
-    let Some((path, text)) = text else {
-        let shared = delivery.lens_diff_block(&mut exposure.clone())?;
-        for _ in units {
-            delivery.lens_diff_block(exposure)?;
-        }
-        return Ok(UnitDiffBlocks {
-            shared,
-            own: std::collections::BTreeMap::new(),
-        });
-    };
-    let files = crate::units::split_diff(&text);
-    let counts: Vec<(String, usize, usize)> = files
-        .iter()
-        .map(|f| (f.path.clone(), f.added, f.removed))
-        .collect();
-    let shared = crate::prompts::unit_diff_shared(&counts, path, &delivery.pinned_block()?);
-    let own: std::collections::BTreeMap<String, String> = files
-        .into_iter()
-        .filter(|f| units.iter().any(|u| u.file == f.path))
-        .map(|f| (f.path, f.text))
-        .collect();
-    for u in units {
-        exposure.lens_receivers += 1;
-        #[allow(clippy::cast_precision_loss)]
-        {
-            exposure.delivered_bytes += own.get(&u.file).map_or(0, String::len) as f64;
-        }
-    }
-    Ok(UnitDiffBlocks { shared, own })
-}
-
 fn unit_tasks(
     units: &[Unit],
     pr_number: &Value,
     repo: &str,
     context: &str,
-    blocks: &UnitDiffBlocks,
+    diff_block: &str,
     anchor_note: &str,
 ) -> Vec<ReviewerTask> {
-    units
+    dispatch_groups(units)
         .iter()
         .enumerate()
-        .map(|(i, u)| {
-            let own = if blocks.own.is_empty() {
-                None
-            } else {
-                Some(
-                    blocks
-                        .own
-                        .get(&u.file)
-                        .map_or("(no hunk of this file in the diff)", String::as_str),
-                )
+        .map(|(i, g)| {
+            let members: Vec<&Unit> = g.iter().map(|&k| &units[k]).collect();
+            let prompt = match members.as_slice() {
+                [one] => unit_prompt(pr_number, repo, context, diff_block, one, anchor_note),
+                many => unit_group_prompt(pr_number, repo, context, diff_block, many, anchor_note),
             };
             ReviewerTask {
                 label: format!("unit:{}", i + 1),
-                prompt: unit_prompt(
-                    pr_number,
-                    repo,
-                    context,
-                    &blocks.shared,
-                    own,
-                    u,
-                    anchor_note,
-                ),
+                prompt,
                 schema: schemas::unit_findings(),
             }
         })
@@ -422,7 +346,7 @@ fn unit_dispatch(
     units: &UnitsInput,
     pr_number: &Value,
     repo: &str,
-    blocks: &UnitDiffBlocks,
+    diff_block: &str,
     bot: Option<ReviewerTask>,
 ) -> UnitDispatch {
     let picked = &units.picked.units;
@@ -431,35 +355,41 @@ fn unit_dispatch(
         pr_number,
         repo,
         units.context,
-        blocks,
+        diff_block,
         &units.anchor_note,
     );
     tasks.extend(bot);
     UnitDispatch {
         tasks,
+        labels: vec![UNIT_LENS.to_owned(); dispatch_groups(picked).len()],
         slots: unit_slots(picked),
-        labels: vec![UNIT_LENS.to_owned(); picked.len()],
     }
 }
 
 fn unit_slots(units: &[Unit]) -> Vec<LensSlot> {
-    units
+    dispatch_groups(units)
         .iter()
-        .map(|u| LensSlot {
+        .map(|g| LensSlot {
             focus: json!(UNIT_LENS),
-            files: Some(vec![u.file.clone()]),
+            files: Some(g.iter().map(|&k| units[k].file.clone()).collect()),
         })
         .collect()
 }
 
 /// Marks each finding of a unit's answer with the unit it came from.
 fn mark_unit_findings(answers: &mut [Option<Value>], units: &[Unit]) {
-    for (answer, unit) in answers.iter_mut().zip(units) {
+    for (answer, group) in answers.iter_mut().zip(dispatch_groups(units)) {
         let Some(Value::Array(findings)) = answer.as_mut().and_then(|a| a.get_mut("findings"))
         else {
             continue;
         };
         for f in findings.iter_mut().filter(|f| f.is_object()) {
+            // In a grouped dispatch the finding's own file names its unit.
+            let unit = group
+                .iter()
+                .map(|&k| &units[k])
+                .find(|u| js::get(f, "file").and_then(Value::as_str) == Some(u.file.as_str()))
+                .unwrap_or(&units[group[0]]);
             f["unit"] = json!({"file": unit.file, "name": unit.name});
         }
     }
@@ -472,7 +402,7 @@ fn unit_gaps(picked: &PickedUnits) -> Vec<Gap> {
         .not_reached
         .iter()
         .map(|u| Gap {
-            lens: picked.units.len(),
+            lens: dispatch_groups(&picked.units).len(),
             surface: format!("unit not reached: {}", u.name),
             file: Some(u.file.clone()),
             kind: GapKind::Budget,
@@ -555,6 +485,22 @@ fn units_coverage_banner(units: Option<&UnitsOutcome>) -> String {
         out.push_str(&lines.join("\n"));
     }
     out
+}
+
+/// What the report writer is told about the completeness critic on a units run.
+const UNITS_CRITIC_SKIPPED: &str = "(not run: in units mode every changed file is a unit or is listed in the coverage section as covered by none)";
+
+/// Whether the completeness critic runs. Units mode skips it: every changed
+/// file is a unit or is listed as covered by none, which is the question the
+/// critic asks.
+fn completeness_critic(panel_only: bool, units: bool) -> (bool, Option<String>) {
+    if units && !panel_only {
+        return (
+            false,
+            Some("Lens mode units: the completeness critic is skipped, since every changed file is a unit or is listed in the coverage section (recorded as completenessCritic false).".into()),
+        );
+    }
+    (!panel_only, None)
 }
 
 /// `--lens-samples` repeats lenses, and units mode has none to repeat.
@@ -1455,8 +1401,12 @@ async fn lens_pass<A: Agent>(
     let mut dispatched = lens_count;
     let lens_dispatch_setup = if let Some(units) = input.units {
         let bot = if input.with_bot { tasks.pop() } else { None };
-        let blocks = unit_diff_blocks(&lens_delivery, &units.picked.units, exposure)?;
-        let d = unit_dispatch(units, &pr_number, &prepared.repo, &blocks, bot);
+        // Each unit receives the diff block once.
+        let diff_block = lens_delivery.lens_diff_block(&mut exposure.clone())?;
+        for _ in &units.picked.units {
+            lens_delivery.lens_diff_block(exposure)?;
+        }
+        let d = unit_dispatch(units, &pr_number, &prepared.repo, &diff_block, bot);
         tasks = d.tasks;
         labels = d.labels;
         dispatched = labels.len();
@@ -1987,6 +1937,8 @@ pub async fn verify_phase<A: Agent>(
         .chain(dispatches.iter().map(|(_, d)| d))
         .collect();
     let pr_number = args.pr.parse::<u64>().map_or(json!(args.pr), |n| json!(n));
+    let (critic_on, critic_log) = completeness_critic(args.panel_only, review.units.is_some());
+    logs.extend(critic_log);
     let env = PanelEnv {
         pr_number: &pr_number,
         repo: &review.prepared.repo,
@@ -2004,7 +1956,7 @@ pub async fn verify_phase<A: Agent>(
         }),
         blast_radius: rc.blast_radius.as_ref(),
         file_count: rc.plan.file_count,
-        critic: !args.panel_only,
+        critic: critic_on,
         flags,
         codex_installed,
         gemini_installed,
@@ -2373,7 +2325,11 @@ pub async fn synthesize_phase<A: Agent>(
         debate_outcomes: &side.debate_outcomes,
         bot_vetting: review.bot_vetting.as_ref(),
         vet_bot_comments: args.bot_comments,
-        critic_output: &verify.panel.critic_output,
+        critic_output: if review.units.is_some() && verify.panel.critic_output.is_empty() {
+            UNITS_CRITIC_SKIPPED
+        } else {
+            &verify.panel.critic_output
+        },
         clean_sweep: verify.panel.clean_sweep.as_ref(),
         refines_skipped_for_budget: &verify.panel.refines_skipped_for_budget,
         cost_breaker_fired: verify.panel.cost_breaker_fired.as_ref(),
@@ -3180,15 +3136,14 @@ mod units_tests {
     use tribunal_agent::{FakeAgent, FakeAnswer};
 
     use super::{
-        mark_unit_findings, plain_setup, unit_diff_blocks, unit_dispatch, unit_gaps, unit_tasks,
-        units_logs, UnitDiffBlocks, UnitsInput, UNIT_LENS,
+        mark_unit_findings, plain_setup, unit_dispatch, unit_gaps, unit_tasks, units_logs,
+        UnitsInput, UNIT_LENS,
     };
     use crate::agent_def::AgentDef;
     use crate::prompts::{
         plain_lens_context, unit_anchor_note, PLAIN_LENS_SYSTEM, UNIT_APPLICATION_NOTE,
         UNIT_CHECKLIST,
     };
-    use crate::prompts::{DiffDelivery, DiffExposure};
     use crate::questions::lenses_with_questions;
     use crate::review::{answer_of, collect_candidates, dispatch_lenses, ReviewerSetup};
     use crate::schemas;
@@ -3252,7 +3207,7 @@ mod units_tests {
             &json!(7),
             "acme/web-app",
             &context,
-            &UnitDiffBlocks::whole("DIFF BLOCK"),
+            "DIFF BLOCK",
             &note,
         );
         let mut logs = Vec::new();
@@ -3296,7 +3251,7 @@ mod units_tests {
             &json!(7),
             "acme/web-app",
             "",
-            &UnitDiffBlocks::whole("D"),
+            "D",
             &unit_anchor_note("", 0),
         );
         assert!(
@@ -3362,14 +3317,7 @@ mod units_tests {
     async fn unit_findings_reach_the_dedup_input_labelled_unit_and_without_questions_only_they_run()
     {
         let us = units();
-        let tasks = unit_tasks(
-            &us,
-            &json!(7),
-            "acme/web-app",
-            "",
-            &UnitDiffBlocks::whole("D"),
-            "",
-        );
+        let tasks = unit_tasks(&us, &json!(7), "acme/web-app", "", "D", "");
         let fake = FakeAgent::new()
             .answer(
                 "unit:1",
@@ -3420,13 +3368,7 @@ mod units_tests {
             anchor_note: String::new(),
         };
         let bot = crate::review::bot_task("BOT".into());
-        let d = unit_dispatch(
-            &input,
-            &json!(7),
-            "acme/web-app",
-            &UnitDiffBlocks::whole("D"),
-            Some(bot),
-        );
+        let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", Some(bot));
         assert_eq!(d.labels, ["unit", "unit"]);
         assert_eq!(
             d.tasks.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(),
@@ -3441,7 +3383,6 @@ mod units_tests {
             ]
         );
     }
-
     struct Ordered {
         events: std::sync::Mutex<Vec<String>>,
         calls: std::sync::Mutex<Vec<tribunal_agent::DispatchRequest>>,
@@ -3475,14 +3416,7 @@ mod units_tests {
 
     #[tokio::test]
     async fn units_are_dispatched_after_a_warm_up_made_with_the_units_setup() {
-        let tasks = unit_tasks(
-            &units(),
-            &json!(7),
-            "acme/web-app",
-            "",
-            &UnitDiffBlocks::whole("D"),
-            "",
-        );
+        let tasks = unit_tasks(&units(), &json!(7), "acme/web-app", "", "D", "");
         let setup = plain_setup(&lens_setup(), None, "units", &mut Vec::new());
         let agent = Ordered {
             events: std::sync::Mutex::new(Vec::new()),
@@ -3514,62 +3448,79 @@ mod units_tests {
     }
 
     #[test]
-    fn with_the_diff_on_disk_each_unit_gets_its_own_hunks_and_the_rest_by_path() {
-        let dir = std::env::temp_dir().join(format!("tribunal-unit-blocks-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("pr.patch");
-        let diff = "diff --git a/src/widgets.spec.ts b/src/widgets.spec.ts\n--- a/src/widgets.spec.ts\n+++ b/src/widgets.spec.ts\n@@ -3,1 +3,1 @@\n-old spec\n+new spec\ndiff --git a/src/helpers/widgets.ts b/src/helpers/widgets.ts\n--- a/src/helpers/widgets.ts\n+++ b/src/helpers/widgets.ts\n@@ -1,0 +1,1 @@\n+new helper\n";
-        std::fs::write(&path, diff).unwrap();
-        let delivery = DiffDelivery {
-            diff_path: Some(path.to_string_lossy().into_owned()),
-            diff_bytes: Some(diff.len() as f64),
-            head_pin: json!(null),
-            head_sha: None,
+    fn config_units_go_out_in_one_dispatch_and_keep_their_own_attribution() {
+        let mut us = units();
+        let config = |file: &str| Unit {
+            file: file.into(),
+            name: format!("changed config {file}"),
+            kind: UnitKind::Config,
+            start_line: 1,
+            end_line: 4,
+            reason: "a changed configuration file".into(),
+            body_changed: true,
+            helpers_called: Vec::new(),
+            symbols: Vec::new(),
         };
-        let us = units();
-        let mut exposure = DiffExposure::default();
-        let blocks = unit_diff_blocks(&delivery, &us, &mut exposure).unwrap();
+        us.push(config(".env.sample"));
+        us.push(config("playwright.config.ts"));
+        let picked = PickedUnits {
+            units: us.clone(),
+            ..PickedUnits::default()
+        };
+        let input = UnitsInput {
+            picked: &picked,
+            context: "Title: t",
+            anchor_note: String::new(),
+        };
+        let d = unit_dispatch(&input, &json!(7), "acme/web-app", "D", None);
+        assert_eq!(
+            d.tasks.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(),
+            ["unit:1", "unit:2", "unit:3"]
+        );
+        assert_eq!(d.labels, ["unit", "unit", "unit"]);
         assert!(
-            blocks.shared.contains("- src/widgets.spec.ts (+1 -1)"),
-            "{}",
-            blocks.shared
+            d.tasks[2].prompt.contains("`.env.sample`")
+                && d.tasks[2].prompt.contains("`playwright.config.ts`")
         );
-        assert!(blocks.shared.contains(&path.to_string_lossy().into_owned()));
-        assert!(!blocks.shared.contains("new spec"));
-        let tasks = unit_tasks(&us, &json!(7), "acme/web-app", "", &blocks, "");
-        assert!(tasks[0].prompt.contains("+new spec") && !tasks[0].prompt.contains("+new helper"));
-        assert!(tasks[1].prompt.contains("+new helper") && !tasks[1].prompt.contains("+new spec"));
-        assert_eq!(exposure.lens_receivers, 2);
         assert_eq!(
-            exposure.full_diff_receivers, 0,
-            "no unit receives the whole diff"
+            d.slots[2].files,
+            Some(vec![
+                ".env.sample".to_owned(),
+                "playwright.config.ts".to_owned()
+            ])
         );
-        let own: usize = blocks.own.values().map(String::len).sum();
-        assert_eq!(exposure.delivered_bytes, own as f64);
-
-        let by_path = DiffDelivery {
-            diff_path: None,
-            ..delivery
+        let mut answers = vec![
+            Some(json!({"findings": [{"file": "src/widgets.spec.ts", "title": "t"}]})),
+            Some(json!({"findings": []})),
+            Some(json!({"findings": [
+                {"file": "playwright.config.ts", "title": "retries"},
+                {"file": "elsewhere.ts", "title": "other"},
+            ]})),
+        ];
+        mark_unit_findings(&mut answers, &us);
+        let unit_of = |a: usize, f: usize| {
+            answers[a].as_ref().unwrap()["findings"][f]["unit"]["file"].clone()
         };
-        let mut exposure = DiffExposure::default();
-        let blocks = unit_diff_blocks(&by_path, &us, &mut exposure).unwrap();
-        assert!(blocks.own.is_empty());
-        assert_eq!(exposure.lens_receivers, 2);
+        assert_eq!(unit_of(0, 0), json!("src/widgets.spec.ts"));
+        assert_eq!(unit_of(2, 0), json!("playwright.config.ts"));
         assert_eq!(
-            exposure.full_diff_receivers, 2,
-            "today's behaviour without a diff on disk"
+            unit_of(2, 1),
+            json!(".env.sample"),
+            "a file outside the group: the group's first unit"
         );
-        let tasks = unit_tasks(&us, &json!(7), "acme/web-app", "", &blocks, "");
-        assert!(tasks.iter().all(|t| !t.prompt.contains("<unit-diff>")));
-        let _ = std::fs::remove_dir_all(&dir);
+        let logs = units_logs(&picked, 25, 1);
+        assert!(
+            logs[0].contains("4 unit(s) picked from the diff, 3 dispatched"),
+            "{logs:?}"
+        );
     }
 }
 
 #[cfg(test)]
 mod units_gate_tests {
     use super::{
-        units_coverage_banner, units_fallback, units_gate, units_samples_check, LensModeChoice,
-        UnitsOutcome,
+        completeness_critic, units_coverage_banner, units_fallback, units_gate,
+        units_samples_check, LensModeChoice, UnitsOutcome, UNITS_CRITIC_SKIPPED,
     };
     use crate::context::LensMode;
     use crate::units::{PickedUnits, Unit, UnitKind};
@@ -3652,6 +3603,16 @@ mod units_gate_tests {
         let only_files = units_coverage_banner(Some(&outcome(1, 0, &["tests/built.spec.ts"])));
         assert!(only_files.contains("`tests/built.spec.ts`"));
         assert!(!only_files.contains("cannot approve"), "{only_files}");
+    }
+
+    #[test]
+    fn the_completeness_critic_is_skipped_in_units_mode_and_says_why() {
+        assert_eq!(completeness_critic(false, false), (true, None));
+        assert_eq!(completeness_critic(true, false), (false, None));
+        let (on, log) = completeness_critic(false, true);
+        assert!(!on);
+        assert!(log.unwrap().contains("completeness critic is skipped"));
+        assert!(UNITS_CRITIC_SKIPPED.starts_with("(not run"));
     }
 
     #[test]
