@@ -305,7 +305,7 @@ the limits.
 
 ## What it costs
 
-Measured on 57 recorded reviews, with the refutation panel on: a PR of 1 to 7 files had a median cost of US$0.85 and took about 2.5 minutes, one of 8 to 25 files US$1.52 and 3 minutes. Size in files is a loose guide; the most expensive of those runs, US$7.25, touched 7 files or fewer. Those reviews ran without scenario questions. With the defaults of 115.4.0 (questions on, panel off), 28 reviews of pull requests up to about 1,500 changed lines had a median cost of US$1.02 and took a median of 6 minutes (90th percentile US$1.49 and 7.5 minutes); the largest pull requests cost more, US$5.65 for one of about 8,800 lines. The [full numbers](docs/cost.md) say where the money goes.
+Measured on 87 full reviews on 115.13.0 (scenario questions on, panel off), 2026-11-30 to 2026-12-05. At effort high a PR of 1 to 7 files had a median cost of US$0.82 and took about 4 minutes, one of 8 to 25 files US$1.59 and 6.6 minutes, and one of more than 25 files US$2.56 and 14 minutes. With no effort set the same sizes cost US$0.46, US$0.60 and US$2.47 and took 1.3 to 4.9 minutes. The most expensive run cost US$3.96. The `--lens-mode auto` default that came after 115.13.0 is not measured yet. The [full numbers](docs/cost.md) say where the money goes and what earlier builds cost.
 
 ## What it records, and why that matters
 

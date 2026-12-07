@@ -8,7 +8,62 @@ Measured on recorded runs, not estimated, except where a line says so. The
 dollar figures are the list price of the tokens a run used. On a subscription
 that is what the run takes from your usage limit, not a bill.
 
-### A normal review
+### A review on the current release, 115.13.0
+
+113 reviews on 115.13.0, 2026-11-30 to 2026-12-05, of TypeScript backend,
+frontend, email template and infrastructure repositories and of this
+repository. Scenario questions were on, the refutation panel off, and cache
+writes lasted 5 minutes. These runs used the methodology lenses: the
+`--lens-mode auto` default that came after 115.13.0, with one plain lens on a
+PR of up to 400 changed lines, is not measured here.
+
+The reasoning effort moved the cost more than anything else, so the runs are
+split by it. The effort high group is 42 full reviews run from a laptop with
+`--effort high`. The no effort group is 45 full reviews by a review bot on a
+server that sets no effort (`effort` is empty in its metrics rows). The two
+groups also ran on different machines, so the gap between them is an
+observation, not a measured effect of the effort alone.
+
+Effort high:
+
+| PR size | Runs | Cost, median | Cost, p90 | Wall clock, median | Wall clock, max |
+|---|---|---|---|---|---|
+| 1 to 7 files | 13 | US$0.82 | US$1.15 | 4.1 min | 11.6 min |
+| 8 to 25 files | 24 | US$1.59 | US$2.68 | 6.6 min | 13.9 min |
+| More than 25 files | 5 | US$2.56 | US$3.69 | 13.8 min | 27.8 min |
+| All | 42 | US$1.33 | US$2.61 | 5.9 min | 27.8 min |
+
+No effort set:
+
+| PR size | Runs | Cost, median | Cost, p90 | Wall clock, median | Wall clock, max |
+|---|---|---|---|---|---|
+| 1 to 7 files | 17 | US$0.46 | US$0.78 | 1.3 min | 2.1 min |
+| 8 to 25 files | 26 | US$0.60 | US$0.87 | 1.7 min | 3.4 min |
+| More than 25 files | 2 | US$2.47 | US$2.57 | 4.9 min | 5.3 min |
+| All | 45 | US$0.58 | US$0.90 | 1.6 min | 5.3 min |
+
+At effort high the question generator also asked more questions, a median of
+27.5 a run against 17. The most expensive full review cost US$3.96, at
+effort high, on 16 files and 488 changed lines.
+
+An incremental re-review, which reviews only what changed since tribunal's
+last review, cost a median of US$0.69 (p90 US$0.83) and took 1.7 minutes in
+23 runs with no effort set. The 3 at effort high had a median of US$1.44, too few
+to read much into.
+
+Where the money of the 87 full reviews went: the lenses 32%, the question
+generator 19%, the question answers 17%, the completeness critic 13%, the
+cache warm-up 9%, the report 5%, the question ranking 4%, the rest 1%.
+
+Use `--preflight` when you want the plan without the bill. On the Rust engine,
+`tribunal cost` shows where the money of past runs went, by agent kind and
+lens, for one repo or all of them.
+
+## Earlier measurements
+
+These were taken on older builds. They explain how the cost got to where it is.
+
+### A normal review, before scenario questions
 
 57 reviews on the Rust engine, 2026-10-31 to 2026-11-06, with the refutation
 panel on, as it was then:
@@ -60,5 +115,3 @@ dispatches were about a quarter of the cost and the 37 or so answer dispatches
 another quarter. One generator dispatch writing three passes, the recommended
 setting now, made the question stage 46% cheaper on four of those pull
 requests, finding as many of the labelled defects (10 of 20 each). The 5-minute cache applies on top.
-
-Use `--preflight` when you want the plan without the bill. On the Rust engine, `tribunal cost` shows where the money of past runs went, by agent kind and lens, for one repo or all of them.
