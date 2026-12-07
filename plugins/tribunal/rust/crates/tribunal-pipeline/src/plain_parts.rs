@@ -35,7 +35,7 @@ The working directory is the repository at the pull request's head commit. The f
 
 Find the defects this pull request introduces or exposes: behaviour a user or caller can reach that is wrong, crashes, data loss, security holes, broken contracts with callers or with the libraries it uses, missing handling of inputs or states. Read whatever code you need, in the diff and outside it. Do not report style or naming.
 
-Report every defect you find with its file, its line at the head commit, a short title, a severity (critical, important or nit) and a description that says the input or state, what happens, and why.";
+Report every defect you find with its file, its line at the head commit, a short title, a severity and a description that says the input or state, what happens, and why. Severity: critical when it loses or corrupts data, opens a security hole, or breaks the main path for most users; important when a maintainer should fix it before merging, because a user or caller can reach wrong behaviour, a crash or a broken contract; nit for everything else that is true, such as hardening, unlikely edge cases, missing tests, or something reasonable to leave. When unsure between important and nit, choose nit.";
 
 pub const NODE_MODULES_NOTE: &str = "\n\nThe project's installed dependencies are in `node_modules/` (library source and type definitions; they may be slightly newer than this commit). When a defect depends on how a library behaves, read its source or types there instead of guessing. Do not review `node_modules` itself.";
 
@@ -514,7 +514,7 @@ mod tests {
         ));
         assert!(p.contains(&format!("{}\n\nThe working directory", "x".repeat(4000))));
         assert!(!p.contains(&"x".repeat(4001)));
-        assert!(p.ends_with("what happens, and why."));
+        assert!(p.ends_with("When unsure between important and nit, choose nit."));
     }
 
     #[test]
