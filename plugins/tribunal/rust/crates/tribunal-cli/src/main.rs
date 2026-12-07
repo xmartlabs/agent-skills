@@ -1501,7 +1501,20 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         eprintln!("tribunal: cannot write {path}: {e}");
         return ExitCode::FAILURE;
     }
-    eprintln!("wrote {path}. Nothing was posted.");
+    let md = format!(
+        "{}/tribunal-plain-report-{}.md",
+        rt.tmpdir.trim_end_matches('/'),
+        args.pr
+    );
+    if let Some(report) = run["report"].as_str() {
+        if let Err(e) = std::fs::write(&md, report) {
+            eprintln!("tribunal: cannot write {md}: {e}");
+        }
+    }
+    eprintln!(
+        "wrote {path} and {md}. Verdict: {}. Nothing was posted.",
+        run["verdict"].as_str().unwrap_or("?")
+    );
     let failed = run["failedParts"].as_array().map_or(0, Vec::len);
     if failed > 0 {
         eprintln!("tribunal: {failed} part(s) returned no findings; see failedParts in {path}");

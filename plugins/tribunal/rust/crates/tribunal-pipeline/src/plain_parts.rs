@@ -344,6 +344,8 @@ pub async fn review<A: Agent>(
         "parts": parts,
         "changedLines": files.iter().map(|f| f.changed).sum::<usize>(),
         "leftOut": left_out(&files),
+        "verdict": crate::plain_report::verdict(&findings),
+        "report": crate::plain_report::render(&args.pr, &title, &findings),
         "findings": findings,
         "failedParts": failed,
         "dispatches": dispatches,
