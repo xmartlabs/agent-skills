@@ -1487,7 +1487,7 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
     run["logs"] = serde_json::json!(logs);
     let path = out.unwrap_or_else(|| {
         format!(
-            "{}/tribunal-run-{}.json",
+            "{}/tribunal-plain-run-{}.json",
             rt.tmpdir.trim_end_matches('/'),
             args.pr
         )

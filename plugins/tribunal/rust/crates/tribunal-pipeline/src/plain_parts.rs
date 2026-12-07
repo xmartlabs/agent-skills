@@ -146,12 +146,25 @@ pub fn part_diff(files: &[FileDiff], part: &[String]) -> String {
 #[must_use]
 pub fn base_prompt(pr: &str, repo: &str, title: &str, body: &str, diff_path: &str) -> String {
     let body: String = body.chars().take(BODY_CHARS).collect();
-    PROMPT
-        .replace("{pr}", pr)
-        .replace("{repo}", repo)
-        .replace("{title}", title)
-        .replace("{body}", &body)
-        .replace("{diff}", diff_path)
+    let mut out = String::new();
+    let mut rest = PROMPT;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let j = rest.find('}').unwrap_or(0);
+        let value = match &rest[..=j] {
+            "{pr}" => pr,
+            "{repo}" => repo,
+            "{title}" => title,
+            "{body}" => &body,
+            "{diff}" => diff_path,
+            other => other,
+        };
+        out.push_str(value);
+        rest = &rest[j + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[must_use]
@@ -245,6 +258,14 @@ pub async fn review<A: Agent>(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
+    if diff_path.is_empty() {
+        return Err(format!(
+            "fetch-pr wrote no diff: {}",
+            fetched
+                .get("errors")
+                .map_or(String::new(), Value::to_string)
+        ));
+    }
     let diff =
         std::fs::read_to_string(&diff_path).map_err(|e| format!("cannot read {diff_path}: {e}"))?;
     let files = parse_diff(&diff);
@@ -318,15 +339,27 @@ async fn run_parts<A: Agent>(
 ) -> Result<(Vec<Value>, Vec<Value>), String> {
     let mut prompt = base_prompt(&args.pr, &args.repo, title, body, diff_path);
     if let Some(nm) = &args.node_modules {
+        let src = nm.join("node_modules").canonicalize().map_err(|e| {
+            format!(
+                "--node-modules {}: no node_modules there ({e})",
+                nm.display()
+            )
+        })?;
         let link = wt.join("node_modules");
-        if cfg!(unix) && nm.join("node_modules").is_dir() && !link.exists() {
+        if link.symlink_metadata().is_ok() {
+            logs.push(
+                "The pull request has its own node_modules; --node-modules was not used".to_owned(),
+            );
+        } else {
             #[cfg(unix)]
-            std::os::unix::fs::symlink(nm.join("node_modules"), &link)
+            std::os::unix::fs::symlink(&src, &link)
                 .map_err(|e| format!("cannot link node_modules: {e}"))?;
+            #[cfg(not(unix))]
+            return Err("--node-modules needs a Unix system".to_owned());
             prompt.push_str(NODE_MODULES_NOTE);
             logs.push(format!(
                 "Reviewers read the dependencies installed in {}",
-                nm.display()
+                src.display()
             ));
         }
     }
@@ -451,6 +484,20 @@ mod tests {
         assert!(p.contains(&format!("{}\n\nThe working directory", "x".repeat(4000))));
         assert!(!p.contains(&"x".repeat(4001)));
         assert!(p.ends_with("what happens, and why."));
+    }
+
+    #[test]
+    fn placeholders_in_the_pr_text_stay_as_written() {
+        let p = base_prompt(
+            "7",
+            "acme/web-app",
+            "fix {body}",
+            "see {diff} and {repo}",
+            "/tmp/d.patch",
+        );
+        assert!(p.contains("Title: fix {body}\n"));
+        assert!(p.contains("Description:\nsee {diff} and {repo}\n"));
+        assert!(p.contains("is in /tmp/d.patch."));
     }
 
     #[test]
