@@ -1409,7 +1409,7 @@ fn main() -> ExitCode {
 }
 
 /// `tribunal review-plain`: the plain per-part reviewer. Writes the run as
-/// JSON and posts nothing.
+/// JSON and the report as markdown; `--post` puts the report on the PR.
 async fn review_plain_main(argv: &[String]) -> ExitCode {
     const USAGE: &str = "usage: tribunal review-plain --pr <n> --repo <owner/name> [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--out <file>]";
     let mut args = tribunal_pipeline::plain_parts::PlainArgs {
@@ -1421,9 +1421,11 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         effort: tribunal_pipeline::plain_parts::EFFORT.to_owned(),
         concurrency: 4,
         node_modules: None,
+        prior: None,
     };
     let mut out = None;
     let mut post = false;
+    let mut prior_from: Option<String> = None;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
         if a == "--post" {
@@ -1449,6 +1451,7 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
                 }
             },
             "--node-modules" => args.node_modules = Some(PathBuf::from(v)),
+            "--prior" => prior_from = Some(v.clone()),
             "--out" => out = Some(v.clone()),
             _ => {
                 eprintln!("tribunal: unknown flag {a}\n{USAGE}");
@@ -1461,6 +1464,82 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let rt = runtime();
+    match prior_from.as_deref() {
+        None => {}
+        Some("auto") => {
+            let path = format!("repos/{}/pulls/{}/reviews", args.repo, args.pr);
+            match rt
+                .tools
+                .gh(&["api", "--paginate", "--slurp", &path], None)
+                .await
+            {
+                Ok(o) if o.code == Some(0) => {
+                    let pages: serde_json::Value =
+                        serde_json::from_str(&o.stdout).unwrap_or_default();
+                    let reviews: Vec<serde_json::Value> = pages
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(serde_json::Value::as_array)
+                        .flatten()
+                        .cloned()
+                        .collect();
+                    args.prior = tribunal_pipeline::plain_rereview::newest_prior(
+                        &serde_json::Value::Array(reviews),
+                    );
+                    match &args.prior {
+                        Some(p) => eprintln!(
+                            "Re-review: the previous review read {} and left {} critical or important finding(s)",
+                            p.sha,
+                            p.findings.len()
+                        ),
+                        None => eprintln!("No previous plain review on this PR: a first review"),
+                    }
+                }
+                Ok(o) => {
+                    eprintln!(
+                        "tribunal: cannot list the PR's reviews: {}",
+                        o.stderr.trim()
+                    );
+                    return ExitCode::FAILURE;
+                }
+                Err(e) => {
+                    eprintln!("tribunal: cannot list the PR's reviews: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        Some(file) => {
+            let run: serde_json::Value = match std::fs::read_to_string(file)
+                .map_err(|e| e.to_string())
+                .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("tribunal: cannot read --prior {file}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let Some(sha) = run["headSha"].as_str() else {
+                eprintln!("tribunal: --prior {file} has no headSha");
+                return ExitCode::FAILURE;
+            };
+            let mut findings: Vec<serde_json::Value> =
+                run["findings"].as_array().cloned().unwrap_or_default();
+            findings.extend(
+                run.pointer("/rereview/items")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|i| tribunal_pipeline::plain_rereview::still_blocks(i))
+                    .cloned(),
+            );
+            args.prior = Some(tribunal_pipeline::plain_rereview::Prior {
+                sha: sha.to_owned(),
+                findings,
+            });
+        }
+    }
     let mut agent = match claude_agent() {
         Ok(a) => a,
         Err(code) => return code,

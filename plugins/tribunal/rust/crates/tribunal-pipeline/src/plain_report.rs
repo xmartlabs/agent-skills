@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-pub const APPROVE: &str = "APPROVE";
+pub const COMMENT: &str = "COMMENT";
 pub const REQUEST_CHANGES: &str = "REQUEST_CHANGES";
 
 fn severity(f: &Value) -> &str {
@@ -23,13 +23,73 @@ fn rank(f: &Value) -> u8 {
     }
 }
 
-/// `REQUEST_CHANGES` when any finding is critical or important.
+fn prior_items(rereview: Option<&Value>) -> Vec<Value> {
+    rereview
+        .and_then(|r| r.get("items"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn since_last(rereview: &Value) -> String {
+    let items = prior_items(Some(rereview));
+    let sha: String = rereview["priorSha"]
+        .as_str()
+        .unwrap_or("")
+        .chars()
+        .take(8)
+        .collect();
+    let pick = |st: &str| {
+        items
+            .iter()
+            .filter(|i| i["status"] == st)
+            .collect::<Vec<_>>()
+    };
+    let (fixed, open, moot) = (pick("fixed"), pick("still-open"), pick("moot"));
+    let mut out = format!(
+        "### Since the last review (`{sha}`)\n\n{} fixed, {} still open, {} no longer in the pull request.\n\n",
+        fixed.len(),
+        open.len(),
+        moot.len()
+    );
+    for (head, list) in [("Fixed", &fixed), ("Still open", &open)] {
+        if list.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("**{head}**\n\n"));
+        for i in list.iter() {
+            let title = one_line(i["title"].as_str().unwrap_or(""));
+            let mut line = format!("- {title} ({}), {}", severity(i), place(i));
+            if let Some(q) = i
+                .pointer("/verification/quote")
+                .and_then(Value::as_str)
+                .filter(|q| !q.is_empty())
+            {
+                line.push_str(&format!(": `{}`", one_line(q).replace('`', "'")));
+            } else if let Some(n) = i["note"].as_str() {
+                line.push_str(&format!(": {}", one_line(n)));
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// `REQUEST_CHANGES` when any finding is critical or important, or a prior
+/// one is still open, else
+/// `COMMENT`: a review never approves on its own.
 #[must_use]
-pub fn verdict(findings: &[Value]) -> &'static str {
-    if findings.iter().any(|f| rank(f) < 2) {
+pub fn verdict(findings: &[Value], rereview: Option<&Value>) -> &'static str {
+    if findings.iter().any(|f| rank(f) < 2)
+        || prior_items(rereview)
+            .iter()
+            .any(crate::plain_rereview::still_blocks)
+    {
         REQUEST_CHANGES
     } else {
-        APPROVE
+        COMMENT
     }
 }
 
@@ -63,23 +123,27 @@ fn item(f: &Value) -> String {
 
 /// The markdown report. `findings` keep their order inside each severity.
 #[must_use]
-pub fn render(pr: &str, title: &str, findings: &[Value]) -> String {
+pub fn render(pr: &str, title: &str, findings: &[Value], rereview: Option<&Value>) -> String {
     let mut sorted: Vec<&Value> = findings.iter().collect();
     sorted.sort_by_key(|f| rank(f));
     let (top, nits): (Vec<&Value>, Vec<&Value>) = sorted.into_iter().partition(|f| rank(f) < 2);
     let critical = top.iter().filter(|f| rank(f) == 0).count();
     let mut out = format!("## Review: PR #{pr}, {}\n\n", one_line(title));
-    let v = verdict(findings);
+    let v = verdict(findings, rereview);
     out.push_str(&format!(
         "**Verdict: {}.** {critical} critical, {} important, {} nit.\n\n",
         if v == REQUEST_CHANGES {
             "request changes"
         } else {
-            "approve"
+            "nothing blocks"
         },
         top.len() - critical,
         nits.len()
     ));
+    if let Some(r) = rereview {
+        out.push_str(&since_last(r));
+        out.push_str("### This run\n\n");
+    }
     if top.is_empty() {
         out.push_str("No critical or important findings.\n\n");
     } else {
@@ -105,6 +169,12 @@ pub fn render(pr: &str, title: &str, findings: &[Value]) -> String {
 /// The metadata footer every posted review ends with.
 #[must_use]
 pub fn footer(run: &Value) -> String {
+    let mut carried: Vec<Value> = run["findings"].as_array().cloned().unwrap_or_default();
+    carried.extend(
+        prior_items(run.get("rereview"))
+            .into_iter()
+            .filter(crate::plain_rereview::still_blocks),
+    );
     let head = run.get("headSha").and_then(Value::as_str).unwrap_or("");
     let short: String = head.chars().take(8).collect();
     let parts = run
@@ -117,12 +187,12 @@ pub fn footer(run: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("?");
     format!(
-        "---\n<sub>tribunal {version}, plain review of `{short}`: {parts} reviewer(s), US${cost:.2}. Findings are a model's reading of the code; check them before acting.</sub>\n"
+        "---\n<sub>tribunal {version}, plain review of `{short}`: {parts} reviewer(s), US${cost:.2}. Findings are a model's reading of the code; check them before acting.</sub>\n{}",
+        crate::plain_rereview::marker(head, &carried)
     )
 }
 
-/// The `post-review` flag for a verdict. A clean review is posted as a
-/// comment, never as an approval.
+/// The `post-review` flag for a verdict.
 #[must_use]
 pub fn post_flag(verdict: &str) -> &'static str {
     if verdict == REQUEST_CHANGES {
@@ -143,13 +213,13 @@ mod tests {
 
     #[test]
     fn verdict_follows_the_top_severity() {
-        assert_eq!(verdict(&[f("nit", "a")]), APPROVE);
-        assert_eq!(verdict(&[]), APPROVE);
+        assert_eq!(verdict(&[f("nit", "a")], None), COMMENT);
+        assert_eq!(verdict(&[], None), COMMENT);
         assert_eq!(
-            verdict(&[f("nit", "a"), f("important", "b")]),
+            verdict(&[f("nit", "a"), f("important", "b")], None),
             REQUEST_CHANGES
         );
-        assert_eq!(verdict(&[f("critical", "c")]), REQUEST_CHANGES);
+        assert_eq!(verdict(&[f("critical", "c")], None), REQUEST_CHANGES);
     }
 
     #[test]
@@ -162,6 +232,7 @@ mod tests {
                 f("important", "big"),
                 f("critical", "worst"),
             ],
+            None,
         );
         assert!(r.contains("**Verdict: request changes.** 1 critical, 1 important, 1 nit."));
         let worst = r.find("worst").unwrap();
@@ -180,12 +251,40 @@ mod tests {
             "tribunal 116.0.0 (rust-x), plain review of `01234567`: 2 reviewer(s), US$1.23."
         ));
         assert_eq!(post_flag(REQUEST_CHANGES), "--request-changes");
-        assert_eq!(post_flag(APPROVE), "--comment");
+        assert_eq!(post_flag(COMMENT), "--comment");
+    }
+
+    #[test]
+    fn a_prior_still_open_blocks_and_is_listed() {
+        let mut fixed = f("important", "gone bug");
+        fixed["status"] = json!("fixed");
+        fixed["verification"] = json!({"verdict": "FIXED", "quote": "await save(x);"});
+        let mut open = f("critical", "still bug");
+        open["status"] = json!("still-open");
+        open["note"] = json!("file unchanged since that review");
+        let rr = json!({"priorSha": "0123456789", "items": [fixed, open]});
+        assert_eq!(verdict(&[f("nit", "n")], Some(&rr)), REQUEST_CHANGES);
+        let r = render("7", "t", &[f("nit", "n")], Some(&rr));
+        assert!(r.contains("### Since the last review (`01234567`)"));
+        assert!(r.contains("1 fixed, 1 still open, 0 no longer in the pull request."));
+        assert!(r.contains("- gone bug (important), `src/a.ts:12`: `await save(x);`"));
+        assert!(
+            r.contains("- still bug (critical), `src/a.ts:12`: file unchanged since that review")
+        );
+        let mut again = f("critical", "still bug");
+        again["status"] = json!("still-open");
+        again["note"] = json!("raised again by this run");
+        let rr2 = json!({"priorSha": "0", "items": [again]});
+        assert_eq!(verdict(&[], Some(&rr2)), COMMENT);
+        let run = json!({"headSha": "h", "findings": [], "rereview": rr});
+        let p = crate::plain_rereview::parse_marker(&footer(&run)).unwrap();
+        assert_eq!(p.findings.len(), 1);
+        assert_eq!(p.findings[0]["title"], "still bug");
     }
 
     #[test]
     fn an_unknown_severity_is_a_nit() {
-        let r = render("7", "t", &[f("blocker", "odd")]);
-        assert!(r.contains("**Verdict: approve.** 0 critical, 0 important, 1 nit."));
+        let r = render("7", "t", &[f("blocker", "odd")], None);
+        assert!(r.contains("**Verdict: nothing blocks.** 0 critical, 0 important, 1 nit."));
     }
 }
