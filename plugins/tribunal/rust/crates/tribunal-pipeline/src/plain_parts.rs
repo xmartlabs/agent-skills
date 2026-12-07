@@ -388,11 +388,8 @@ async fn run_parts<A: Agent>(
                 "The pull request has its own node_modules; --node-modules was not used".to_owned(),
             );
         } else {
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&src, &link)
+            tribunal_context::proc::link_dir(&src, &link)
                 .map_err(|e| format!("cannot link node_modules: {e}"))?;
-            #[cfg(not(unix))]
-            return Err("--node-modules needs a Unix system".to_owned());
             prompt.push_str(NODE_MODULES_NOTE);
             logs.push(format!(
                 "Reviewers read the dependencies installed in {}",
