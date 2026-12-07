@@ -1502,6 +1502,11 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     eprintln!("wrote {path}. Nothing was posted.");
+    let failed = run["failedParts"].as_array().map_or(0, Vec::len);
+    if failed > 0 {
+        eprintln!("tribunal: {failed} part(s) returned no findings; see failedParts in {path}");
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 

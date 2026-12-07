@@ -21,17 +21,8 @@ pub const EFFORT: &str = "high";
 pub const PART_LINES: usize = 1200;
 pub const MAX_PARTS: usize = 4;
 pub const BODY_CHARS: usize = 4000;
-pub const LIGHT_SUFFIXES: [&str; 9] = [
-    ".lock",
-    "lock.json",
-    "lock.yaml",
-    ".snap",
-    ".svg",
-    ".png",
-    ".jpg",
-    ".min.js",
-    ".map",
-];
+pub const LIGHT_SUFFIXES: [&str; 7] = [".lock", ".snap", ".svg", ".png", ".jpg", ".min.js", ".map"];
+pub const LOCK_FILES: [&str; 3] = ["package-lock.json", "pnpm-lock.yaml", "npm-shrinkwrap.json"];
 
 pub const PROMPT: &str = "You are reviewing pull request #{pr} of {repo}.
 
@@ -71,12 +62,8 @@ pub fn parse_diff(diff: &str) -> Vec<FileDiff> {
     let mut out: Vec<FileDiff> = Vec::new();
     let mut in_hunk = false;
     for line in diff.split_inclusive('\n') {
-        if let Some(rest) = line.strip_prefix("diff --git ") {
-            let rest = rest.trim_end_matches(['\n', '\r']);
-            let path = rest
-                .rfind(" b/")
-                .map_or(rest, |i| &rest[i + 3..])
-                .to_owned();
+        if line.starts_with("diff --git ") {
+            let path = crate::split::header_paths(line).pop().unwrap_or_default();
             out.push(FileDiff {
                 path,
                 changed: 0,
@@ -100,7 +87,8 @@ pub fn parse_diff(diff: &str) -> Vec<FileDiff> {
 
 #[must_use]
 pub fn is_light(path: &str) -> bool {
-    LIGHT_SUFFIXES.iter().any(|s| path.ends_with(s))
+    let name = path.rsplit('/').next().unwrap_or(path);
+    LIGHT_SUFFIXES.iter().any(|s| name.ends_with(s)) || LOCK_FILES.contains(&name)
 }
 
 /// Files sorted by path, filled greedily into parts of up to
@@ -338,7 +326,7 @@ pub async fn review<A: Agent>(
     )
     .await;
     remove_tree(&rt.tools, &wt, pin.kind == "clone", &rt.operator.cwd).await;
-    let (findings, dispatches) = result?;
+    let (findings, dispatches, failed) = result?;
     let cost: f64 = dispatches
         .iter()
         .filter_map(|d| d["costUsd"].as_f64())
@@ -356,6 +344,7 @@ pub async fn review<A: Agent>(
         "changedLines": files.iter().map(|f| f.changed).sum::<usize>(),
         "leftOut": left_out(&files),
         "findings": findings,
+        "failedParts": failed,
         "dispatches": dispatches,
         "costUsd": cost,
     }))
@@ -373,7 +362,7 @@ async fn run_parts<A: Agent>(
     parts: &[Vec<String>],
     wt: &Path,
     logs: &mut Vec<String>,
-) -> Result<(Vec<Value>, Vec<Value>), String> {
+) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>), String> {
     let mut prompt = base_prompt(&args.pr, &args.repo, title, body, diff_path);
     if let Some(nm) = &args.node_modules {
         let src = nm.join("node_modules").canonicalize().map_err(|e| {
@@ -402,9 +391,10 @@ async fn run_parts<A: Agent>(
         let mut p = prompt.clone();
         if parts.len() > 1 {
             let pd = format!(
-                "{}/tribunal-part-{}-{}.diff",
+                "{}/tribunal-part-{}-{}-{}.diff",
                 rt.tmpdir.trim_end_matches('/'),
                 args.pr,
+                std::process::id(),
                 i + 1
             );
             std::fs::write(&pd, part_diff(files, part))
@@ -427,25 +417,32 @@ async fn run_parts<A: Agent>(
     let results = crate::review::futures_join_all(runs).await;
     let mut findings = Vec::new();
     let mut dispatches = Vec::new();
+    let mut failed = Vec::new();
     for (i, (req, r)) in reqs.iter().zip(&results).enumerate() {
         dispatches.push(dispatch_row(r, &req.label));
-        let got = r
+        let Some(got) = r
             .structured()
             .and_then(|v| v.get("findings"))
             .and_then(Value::as_array)
-            .ok_or_else(|| {
-                format!(
-                    "{} returned no findings ({:?}): {}",
-                    req.label, r.exit, r.stderr_tail
-                )
-            })?;
+        else {
+            let said = r
+                .output
+                .as_ref()
+                .and_then(|o| o.result.as_deref())
+                .unwrap_or_default();
+            failed.push(json!({
+                "part": i + 1,
+                "reason": format!("{:?}: {} {}", r.exit, said, r.stderr_tail).trim().to_owned(),
+            }));
+            continue;
+        };
         for f in got {
             let mut f = f.clone();
             f["part"] = json!(i + 1);
             findings.push(f);
         }
     }
-    Ok((findings, dispatches))
+    Ok((findings, dispatches, failed))
 }
 
 #[cfg(test)]
@@ -543,6 +540,23 @@ mod tests {
             v,
             json!({"files": ["package-lock.json", "logo.png"], "changedLines": 900})
         );
+    }
+
+    #[test]
+    fn light_files_match_by_name() {
+        assert!(is_light("web/package-lock.json"));
+        assert!(is_light("pnpm-lock.yaml"));
+        assert!(is_light("api/Cargo.lock"));
+        assert!(!is_light("src/blocks/hero/block.json"));
+        assert!(!is_light("config/clock.yaml"));
+    }
+
+    #[test]
+    fn quoted_headers_give_the_real_path() {
+        let d = "diff --git \"a/src/caf\\303\\251.ts\" \"b/src/caf\\303\\251.ts\"\n@@ -1 +1 @@\n-x\n+y\n";
+        let f = parse_diff(d);
+        assert_eq!(f[0].path, "src/caf\u{e9}.ts");
+        assert_eq!(f[0].changed, 2);
     }
 
     #[test]
