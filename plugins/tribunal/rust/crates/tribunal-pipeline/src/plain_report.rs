@@ -102,6 +102,36 @@ pub fn render(pr: &str, title: &str, findings: &[Value]) -> String {
     out
 }
 
+/// The metadata footer every posted review ends with.
+#[must_use]
+pub fn footer(run: &Value) -> String {
+    let head = run.get("headSha").and_then(Value::as_str).unwrap_or("");
+    let short: String = head.chars().take(8).collect();
+    let parts = run
+        .get("parts")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let cost = run.get("costUsd").and_then(Value::as_f64).unwrap_or(0.0);
+    let version = run
+        .get("engineVersion")
+        .and_then(Value::as_str)
+        .unwrap_or("?");
+    format!(
+        "---\n<sub>tribunal {version}, plain review of `{short}`: {parts} reviewer(s), US${cost:.2}. Findings are a model's reading of the code; check them before acting.</sub>\n"
+    )
+}
+
+/// The `post-review` flag for a verdict. A clean review is posted as a
+/// comment, never as an approval.
+#[must_use]
+pub fn post_flag(verdict: &str) -> &'static str {
+    if verdict == REQUEST_CHANGES {
+        "--request-changes"
+    } else {
+        "--comment"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +170,17 @@ mod tests {
         let small = r.find("small").unwrap();
         assert!(worst < big && big < details && details < small);
         assert!(r.contains("`src/a.ts:12`"));
+    }
+
+    #[test]
+    fn footer_names_the_commit_and_cost() {
+        let run = json!({"headSha": "0123456789abcdef", "parts": [["a"], ["b"]], "costUsd": 1.234, "engineVersion": "116.0.0 (rust-x)"});
+        let f = footer(&run);
+        assert!(f.contains(
+            "tribunal 116.0.0 (rust-x), plain review of `01234567`: 2 reviewer(s), US$1.23."
+        ));
+        assert_eq!(post_flag(REQUEST_CHANGES), "--request-changes");
+        assert_eq!(post_flag(APPROVE), "--comment");
     }
 
     #[test]

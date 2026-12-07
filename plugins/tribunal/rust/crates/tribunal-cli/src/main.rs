@@ -1423,8 +1423,13 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         node_modules: None,
     };
     let mut out = None;
+    let mut post = false;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
+        if a == "--post" {
+            post = true;
+            continue;
+        }
         let Some(v) = it.next() else {
             eprintln!("tribunal: {a} needs a value\n{USAGE}");
             return ExitCode::FAILURE;
@@ -1512,10 +1517,48 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         }
     }
     eprintln!(
-        "wrote {path} and {md}. Verdict: {}. Nothing was posted.",
+        "wrote {path} and {md}. Verdict: {}.",
         run["verdict"].as_str().unwrap_or("?")
     );
     let failed = run["failedParts"].as_array().map_or(0, Vec::len);
+    if post && failed == 0 {
+        let footer_file = format!(
+            "{}/tribunal-plain-footer-{}.md",
+            rt.tmpdir.trim_end_matches('/'),
+            args.pr
+        );
+        if let Err(e) = std::fs::write(&footer_file, tribunal_pipeline::plain_report::footer(&run))
+        {
+            eprintln!("tribunal: cannot write {footer_file}: {e}");
+            return ExitCode::FAILURE;
+        }
+        let verdict = run["verdict"].as_str().unwrap_or("");
+        let post_argv: Vec<String> = [
+            "--pr",
+            &args.pr,
+            "--repo",
+            &args.repo,
+            "--report-file",
+            &md,
+            "--footer-file",
+            &footer_file,
+            "--commit",
+            run["headSha"].as_str().unwrap_or(""),
+            tribunal_pipeline::plain_report::post_flag(verdict),
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let env = tribunal_context::post_review::PostEnv {
+            cwd: rt.operator.cwd.clone(),
+            tmp_dir: PathBuf::from(&rt.tmpdir),
+        };
+        let posted = tribunal_context::post_review::run(&post_argv, &rt.tools, &env).await;
+        if posted.code != 0 {
+            eprintln!("tribunal: posting failed: {}", posted.stderr.trim());
+            return ExitCode::FAILURE;
+        }
+        eprintln!("Posted: {}", posted.stdout.trim());
+    }
     if failed > 0 {
         eprintln!("tribunal: {failed} part(s) returned no findings; see failedParts in {path}");
         return ExitCode::FAILURE;
