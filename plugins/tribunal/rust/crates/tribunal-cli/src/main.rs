@@ -1485,6 +1485,11 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         }
     };
     run["logs"] = serde_json::json!(logs);
+    run["engineVersion"] = serde_json::json!(format!(
+        "{} ({})",
+        env!("CARGO_PKG_VERSION"),
+        tribunal_pipeline::run_metrics::ENGINE_VERSION
+    ));
     let path = out.unwrap_or_else(|| {
         format!(
             "{}/tribunal-plain-run-{}.json",

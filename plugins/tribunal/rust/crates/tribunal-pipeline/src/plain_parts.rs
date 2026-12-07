@@ -201,6 +201,39 @@ fn request(args: &PlainArgs, label: String, prompt: String, cwd: &Path) -> Dispa
     r
 }
 
+fn tokens(r: &DispatchResult) -> Value {
+    let mut t = [0u64; 7];
+    for u in r.model_usage().values() {
+        for (slot, v) in t.iter_mut().zip([
+            u.input_tokens,
+            u.output_tokens,
+            u.thinking_tokens,
+            u.cache_read_input_tokens,
+            u.cache_creation_input_tokens,
+            u.cache_creation_ephemeral5m_input_tokens,
+            u.cache_creation_ephemeral1h_input_tokens,
+        ]) {
+            *slot += v;
+        }
+    }
+    json!({"input": t[0], "output": t[1], "thinking": t[2], "cacheRead": t[3],
+           "cacheWrite": t[4], "cacheWrite5m": t[5], "cacheWrite1h": t[6]})
+}
+
+/// What the partition leaves to no reviewer: binary files and light files
+/// (lock files, snapshots, images, maps).
+#[must_use]
+pub fn left_out(files: &[FileDiff]) -> Value {
+    let out: Vec<&FileDiff> = files
+        .iter()
+        .filter(|f| f.binary || is_light(&f.path))
+        .collect();
+    json!({
+        "files": out.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+        "changedLines": out.iter().map(|f| f.changed).sum::<usize>(),
+    })
+}
+
 fn dispatch_row(r: &DispatchResult, label: &str) -> Value {
     let o = r.output.as_ref();
     json!({
@@ -210,6 +243,7 @@ fn dispatch_row(r: &DispatchResult, label: &str) -> Value {
         "numTurns": o.map_or(0, |o| o.num_turns),
         "durationMs": o.map_or(0, |o| o.duration_ms),
         "permissionDenials": o.map_or(0, |o| o.permission_denials.len()),
+        "tokens": tokens(r),
     })
 }
 
@@ -311,6 +345,7 @@ pub async fn review<A: Agent>(
         .sum();
     Ok(json!({
         "engine": "plain-parts",
+        "engineVersion": crate::run_metrics::ENGINE_VERSION,
         "repo": args.repo,
         "pr": args.pr,
         "headSha": head,
@@ -318,6 +353,8 @@ pub async fn review<A: Agent>(
         "model": args.model,
         "effort": args.effort,
         "parts": parts,
+        "changedLines": files.iter().map(|f| f.changed).sum::<usize>(),
+        "leftOut": left_out(&files),
         "findings": findings,
         "dispatches": dispatches,
         "costUsd": cost,
@@ -498,6 +535,17 @@ mod tests {
         assert!(p.contains("Title: fix {body}\n"));
         assert!(p.contains("Description:\nsee {diff} and {repo}\n"));
         assert!(p.contains("is in /tmp/d.patch."));
+    }
+
+    #[test]
+    fn left_out_lists_light_and_binary_files() {
+        let mut img = fd("logo.png", 0);
+        img.binary = true;
+        let v = left_out(&[fd("a.ts", 10), fd("package-lock.json", 900), img]);
+        assert_eq!(
+            v,
+            json!({"files": ["package-lock.json", "logo.png"], "changedLines": 900})
+        );
     }
 
     #[test]
