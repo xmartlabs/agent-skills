@@ -1,7 +1,8 @@
 //! The plain reviewer: one `claude -p` per part of the pull request, a short
-//! plain prompt, and the findings as they come back. Its prompt, flags and
-//! partition are the prototype measured on 2026-12-07; keep them word for word
-//! unless a measurement says otherwise.
+//! plain prompt, and the findings as they come back. Its flags and partition
+//! are the prototype measured on 2026-12-07, and its prompt is that prototype's
+//! plus the severity definitions measured the same day. Change any of them only
+//! after a measurement says so.
 
 use std::path::Path;
 use std::sync::Arc;
