@@ -1,0 +1,463 @@
+//! The plain reviewer: one `claude -p` per part of the pull request, a short
+//! plain prompt, and the findings as they come back. Its prompt, flags and
+//! partition are the prototype measured on 2026-12-07; keep them word for word
+//! unless a measurement says otherwise.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::sync::Semaphore;
+use tribunal_agent::{Agent, DispatchRequest, DispatchResult, Exit};
+use tribunal_context::fetch_pr_context::{fetch_pr_context, FetchOptions};
+use tribunal_context::grounded_typecheck::remove_tree;
+use tribunal_context::head_worktree::{parse_head_worktree, prepare_head_worktree};
+
+use crate::context::Runtime;
+
+pub const MODEL: &str = "claude-sonnet-5-5";
+pub const EFFORT: &str = "high";
+pub const PART_LINES: usize = 1200;
+pub const MAX_PARTS: usize = 4;
+pub const BODY_CHARS: usize = 4000;
+pub const LIGHT_SUFFIXES: [&str; 9] = [
+    ".lock",
+    "lock.json",
+    "lock.yaml",
+    ".snap",
+    ".svg",
+    ".png",
+    ".jpg",
+    ".min.js",
+    ".map",
+];
+
+pub const PROMPT: &str = "You are reviewing pull request #{pr} of {repo}.
+
+Title: {title}
+
+Description:
+{body}
+
+The working directory is the repository at the pull request's head commit. The full diff of the pull request against its base is in {diff}.
+
+Find the defects this pull request introduces or exposes: behaviour a user or caller can reach that is wrong, crashes, data loss, security holes, broken contracts with callers or with the libraries it uses, missing handling of inputs or states. Read whatever code you need, in the diff and outside it. Do not report style or naming.
+
+Report every defect you find with its file, its line at the head commit, a short title, a severity (critical, important or nit) and a description that says the input or state, what happens, and why.";
+
+pub const NODE_MODULES_NOTE: &str = "\n\nThe project's installed dependencies are in `node_modules/` (library source and type definitions; they may be slightly newer than this commit). When a defect depends on how a library behaves, read its source or types there instead of guessing. Do not review `node_modules` itself.";
+
+#[must_use]
+pub fn schema() -> Value {
+    json!({"type": "object", "required": ["findings"], "properties": {"findings": {"type": "array", "items": {
+        "type": "object", "required": ["file", "title", "severity", "description"], "properties": {
+            "file": {"type": "string"}, "line": {"type": "number"}, "title": {"type": "string"},
+            "severity": {"type": "string", "enum": ["critical", "important", "nit"]},
+            "description": {"type": "string"}}}}}})
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDiff {
+    pub path: String,
+    pub changed: usize,
+    pub binary: bool,
+    pub text: String,
+}
+
+/// Splits a unified diff into its files, counting added and removed lines.
+#[must_use]
+pub fn parse_diff(diff: &str) -> Vec<FileDiff> {
+    let mut out: Vec<FileDiff> = Vec::new();
+    let mut in_hunk = false;
+    for line in diff.split_inclusive('\n') {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let rest = rest.trim_end_matches(['\n', '\r']);
+            let path = rest
+                .rfind(" b/")
+                .map_or(rest, |i| &rest[i + 3..])
+                .to_owned();
+            out.push(FileDiff {
+                path,
+                changed: 0,
+                binary: false,
+                text: String::new(),
+            });
+            in_hunk = false;
+        }
+        let Some(f) = out.last_mut() else { continue };
+        f.text.push_str(line);
+        if line.starts_with("@@") {
+            in_hunk = true;
+        } else if line.starts_with("Binary files ") || line.starts_with("GIT binary patch") {
+            f.binary = true;
+        } else if in_hunk && (line.starts_with('+') || line.starts_with('-')) {
+            f.changed += 1;
+        }
+    }
+    out
+}
+
+#[must_use]
+pub fn is_light(path: &str) -> bool {
+    LIGHT_SUFFIXES.iter().any(|s| path.ends_with(s))
+}
+
+/// Files sorted by path, filled greedily into parts of up to
+/// `max(PART_LINES, total / MAX_PARTS)` changed lines. A file that does not fit
+/// starts a new part, so uneven files can make more than `MAX_PARTS` parts, as
+/// in the measured prototype.
+#[must_use]
+pub fn partition(files: &[FileDiff]) -> Vec<Vec<String>> {
+    let mut kept: Vec<(&str, usize)> = files
+        .iter()
+        .filter(|f| !f.binary && !is_light(&f.path))
+        .map(|f| (f.path.as_str(), f.changed))
+        .collect();
+    kept.sort_by(|a, b| a.0.cmp(b.0));
+    let total: usize = kept.iter().map(|k| k.1).sum();
+    let maxl = PART_LINES.max(total.div_ceil(MAX_PARTS));
+    let mut parts: Vec<Vec<String>> = Vec::new();
+    let mut cur: Vec<String> = Vec::new();
+    let mut n = 0;
+    for (path, k) in kept {
+        if !cur.is_empty() && n + k > maxl {
+            parts.push(std::mem::take(&mut cur));
+            n = 0;
+        }
+        cur.push(path.to_owned());
+        n += k;
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    parts
+}
+
+#[must_use]
+pub fn part_diff(files: &[FileDiff], part: &[String]) -> String {
+    files
+        .iter()
+        .filter(|f| part.contains(&f.path))
+        .map(|f| f.text.as_str())
+        .collect()
+}
+
+#[must_use]
+pub fn base_prompt(pr: &str, repo: &str, title: &str, body: &str, diff_path: &str) -> String {
+    let body: String = body.chars().take(BODY_CHARS).collect();
+    PROMPT
+        .replace("{pr}", pr)
+        .replace("{repo}", repo)
+        .replace("{title}", title)
+        .replace("{body}", &body)
+        .replace("{diff}", diff_path)
+}
+
+#[must_use]
+pub fn part_note(parts: usize, index: usize, diff_path: &str, files: &[String]) -> String {
+    format!(
+        "\n\nThis pull request is large, so its review is split in {parts} parts, each done by a separate reviewer. You review part {}: the files below, whose diff is in {diff_path}. Read any other code you need, including the rest of the pull request, but report only defects that are in these files or that these files cause.\n{}",
+        index + 1,
+        files.join("\n")
+    )
+}
+
+#[derive(Debug, Clone)]
+pub struct PlainArgs {
+    pub pr: String,
+    pub repo: String,
+    pub head_sha: String,
+    pub thread_before: String,
+    pub model: String,
+    pub effort: String,
+    pub concurrency: usize,
+    /// A directory holding an installed `node_modules` to lend the reviewers.
+    pub node_modules: Option<std::path::PathBuf>,
+}
+
+fn request(args: &PlainArgs, label: String, prompt: String, cwd: &Path) -> DispatchRequest {
+    let mut r = DispatchRequest::new(label, prompt, cwd);
+    r.system_prompt = Some(String::new());
+    r.append_system_prompt = true;
+    r.model = Some(args.model.clone());
+    r.effort = Some(args.effort.clone());
+    r.tools = vec!["Read".into(), "Bash".into()];
+    r.schema = Some(schema());
+    r.timeout = Duration::from_secs(60 * 60);
+    r
+}
+
+fn dispatch_row(r: &DispatchResult, label: &str) -> Value {
+    let o = r.output.as_ref();
+    json!({
+        "label": label,
+        "exit": match &r.exit { Exit::Code(c) => json!(c), e => json!(format!("{e:?}")) },
+        "costUsd": o.map_or(0.0, |o| o.total_cost_usd),
+        "numTurns": o.map_or(0, |o| o.num_turns),
+        "durationMs": o.map_or(0, |o| o.duration_ms),
+        "permissionDenials": o.map_or(0, |o| o.permission_denials.len()),
+    })
+}
+
+/// Reviews one pull request and returns the run as JSON. Nothing is posted.
+///
+/// # Errors
+/// When the pull request cannot be fetched, the pinned checkout cannot be
+/// built, or a reviewer returns no findings.
+pub async fn review<A: Agent>(
+    agent: &A,
+    rt: &Runtime,
+    args: &PlainArgs,
+    logs: &mut Vec<String>,
+) -> Result<Value, String> {
+    let fetched = fetch_pr_context(
+        &rt.tools,
+        &FetchOptions {
+            pr_number: args.pr.clone(),
+            repo: args.repo.clone(),
+            head_sha: args.head_sha.clone(),
+            thread_before: args.thread_before.clone(),
+            with_bot_comments: false,
+            with_diff_text: false,
+            deploy_branches: Vec::new(),
+            tmpdir: rt.tmpdir.clone(),
+        },
+    )
+    .await?;
+    let context = fetched
+        .get("context")
+        .filter(|c| !c.is_null())
+        .ok_or_else(|| {
+            format!(
+                "fetch-pr failed: {}",
+                fetched
+                    .get("errors")
+                    .map_or(String::new(), Value::to_string)
+            )
+        })?;
+    let s = |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or_default().to_owned();
+    let title = s(context.get("title"));
+    let head = s(context.get("headRefOid"));
+    let diff_path = s(context.get("diffPath"));
+    let body = fetched
+        .pointer("/raw/description/0/body")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let diff =
+        std::fs::read_to_string(&diff_path).map_err(|e| format!("cannot read {diff_path}: {e}"))?;
+    let files = parse_diff(&diff);
+    let parts = partition(&files);
+    logs.push(format!(
+        "Plain review: {} file(s), {} part(s)",
+        files.len(),
+        parts.len()
+    ));
+
+    let built = prepare_head_worktree(
+        &rt.tools,
+        context,
+        &args.repo,
+        &args.pr,
+        Some(&rt.operator.cwd),
+        &rt.tmpdir,
+    )
+    .await?;
+    let pin = parse_head_worktree(Some(&json!(built.unwrap_or_default())))?;
+    let wt = pin
+        .path
+        .clone()
+        .ok_or("the pinned checkout was not built")?;
+    let result = run_parts(
+        agent,
+        rt,
+        args,
+        &title,
+        &body,
+        &diff_path,
+        &files,
+        &parts,
+        Path::new(&wt),
+        logs,
+    )
+    .await;
+    remove_tree(&rt.tools, &wt, pin.kind == "clone", &rt.operator.cwd).await;
+    let (findings, dispatches) = result?;
+    let cost: f64 = dispatches
+        .iter()
+        .filter_map(|d| d["costUsd"].as_f64())
+        .sum();
+    Ok(json!({
+        "engine": "plain-parts",
+        "repo": args.repo,
+        "pr": args.pr,
+        "headSha": head,
+        "title": title,
+        "model": args.model,
+        "effort": args.effort,
+        "parts": parts,
+        "findings": findings,
+        "dispatches": dispatches,
+        "costUsd": cost,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_parts<A: Agent>(
+    agent: &A,
+    rt: &Runtime,
+    args: &PlainArgs,
+    title: &str,
+    body: &str,
+    diff_path: &str,
+    files: &[FileDiff],
+    parts: &[Vec<String>],
+    wt: &Path,
+    logs: &mut Vec<String>,
+) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let mut prompt = base_prompt(&args.pr, &args.repo, title, body, diff_path);
+    if let Some(nm) = &args.node_modules {
+        let link = wt.join("node_modules");
+        if cfg!(unix) && nm.join("node_modules").is_dir() && !link.exists() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(nm.join("node_modules"), &link)
+                .map_err(|e| format!("cannot link node_modules: {e}"))?;
+            prompt.push_str(NODE_MODULES_NOTE);
+            logs.push(format!(
+                "Reviewers read the dependencies installed in {}",
+                nm.display()
+            ));
+        }
+    }
+    let mut reqs = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        let mut p = prompt.clone();
+        if parts.len() > 1 {
+            let pd = format!(
+                "{}/tribunal-part-{}-{}.diff",
+                rt.tmpdir.trim_end_matches('/'),
+                args.pr,
+                i + 1
+            );
+            std::fs::write(&pd, part_diff(files, part))
+                .map_err(|e| format!("cannot write {pd}: {e}"))?;
+            p.push_str(&part_note(parts.len(), i, &pd, part));
+        }
+        reqs.push(request(args, format!("part:{}", i + 1), p, wt));
+    }
+    let gate = Arc::new(Semaphore::new(args.concurrency.max(1)));
+    let runs = reqs.iter().map(|req| {
+        let gate = Arc::clone(&gate);
+        async move {
+            let _permit = gate
+                .acquire_owned()
+                .await
+                .expect("semaphore is never closed");
+            agent.run(req).await
+        }
+    });
+    let results = crate::review::futures_join_all(runs).await;
+    let mut findings = Vec::new();
+    let mut dispatches = Vec::new();
+    for (i, (req, r)) in reqs.iter().zip(&results).enumerate() {
+        dispatches.push(dispatch_row(r, &req.label));
+        let got = r
+            .structured()
+            .and_then(|v| v.get("findings"))
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                format!(
+                    "{} returned no findings ({:?}): {}",
+                    req.label, r.exit, r.stderr_tail
+                )
+            })?;
+        for f in got {
+            let mut f = f.clone();
+            f["part"] = json!(i + 1);
+            findings.push(f);
+        }
+    }
+    Ok((findings, dispatches))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fd(path: &str, changed: usize) -> FileDiff {
+        FileDiff {
+            path: path.into(),
+            changed,
+            binary: false,
+            text: format!("diff --git a/{path} b/{path}\n"),
+        }
+    }
+
+    #[test]
+    fn parse_counts_hunk_lines_only() {
+        let d = "diff --git a/src/a.ts b/src/a.ts\nindex 1..2 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,2 @@\n-x\n+y\n z\ndiff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n";
+        let f = parse_diff(d);
+        assert_eq!(f.len(), 2);
+        assert_eq!(
+            (f[0].path.as_str(), f[0].changed, f[0].binary),
+            ("src/a.ts", 2, false)
+        );
+        assert!(f[1].binary);
+        assert_eq!(f.iter().map(|x| x.text.as_str()).collect::<String>(), d);
+    }
+
+    #[test]
+    fn small_pr_is_one_part() {
+        let p = partition(&[
+            fd("b.ts", 300),
+            fd("a.ts", 200),
+            fd("package-lock.json", 5000),
+        ]);
+        assert_eq!(p, vec![vec!["a.ts".to_owned(), "b.ts".to_owned()]]);
+    }
+
+    #[test]
+    fn large_pr_fills_parts_in_path_order() {
+        let files: Vec<FileDiff> = (0..12)
+            .rev()
+            .map(|i| fd(&format!("f{i:02}.ts"), 400))
+            .collect();
+        let p = partition(&files);
+        assert_eq!(p.len(), 4);
+        assert_eq!(
+            p[0],
+            vec![
+                "f00.ts".to_owned(),
+                "f01.ts".to_owned(),
+                "f02.ts".to_owned()
+            ]
+        );
+        assert_eq!(p.iter().map(Vec::len).sum::<usize>(), 12);
+    }
+
+    #[test]
+    fn files_that_do_not_fit_make_more_parts() {
+        let files: Vec<FileDiff> = (0..6).map(|i| fd(&format!("f{i}.ts"), 800)).collect();
+        assert_eq!(partition(&files).len(), 6);
+    }
+
+    #[test]
+    fn prompt_matches_the_prototype() {
+        let p = base_prompt("12", "acme/web-app", "T", &"x".repeat(5000), "/tmp/d.patch");
+        assert!(p.starts_with(
+            "You are reviewing pull request #12 of acme/web-app.\n\nTitle: T\n\nDescription:\n"
+        ));
+        assert!(p.contains(&format!("{}\n\nThe working directory", "x".repeat(4000))));
+        assert!(!p.contains(&"x".repeat(4001)));
+        assert!(p.ends_with("what happens, and why."));
+    }
+
+    #[test]
+    fn part_note_names_the_files() {
+        let n = part_note(3, 1, "/tmp/p2.diff", &["a.ts".into(), "b.ts".into()]);
+        assert!(n.contains("split in 3 parts"));
+        assert!(n.contains("You review part 2: the files below, whose diff is in /tmp/p2.diff."));
+        assert!(n.ends_with("cause.\na.ts\nb.ts"));
+    }
+}
