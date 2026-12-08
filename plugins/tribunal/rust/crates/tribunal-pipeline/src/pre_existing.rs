@@ -20,8 +20,8 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 use tribunal_context::ast_bindings::binding_refs;
-use tribunal_context::blast_radius::{declarations, has_word, is_test, read_aliases};
 use tribunal_context::import_adjacency::source_ext;
+use tribunal_context::ts_scan::{declarations, has_word, is_test, read_aliases};
 use tribunal_core::js;
 use tribunal_core::lang::typescript::TYPESCRIPT;
 use tribunal_core::lang::{has_plain_word, language_of, Language};

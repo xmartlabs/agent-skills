@@ -21,19 +21,10 @@ oxc_ast = "0.155.0"
 oxc_ast_visit = "0.155.0"
 oxc_parser = { version = "0.155.0", default-features = false }
 oxc_span = "0.155.0"
-rquickjs = { version = "0.14.0", features = ["loader"] }
-# Inflates the wheels `dependencySources` unpacks; pure Rust, the decoder
-# flate2 uses.
-miniz_oxide = "0.8"
-
-# QuickJS loads TypeScript (9 MB of JS) in the embedded engine; unoptimized C
-# makes every test that needs it pay seconds.
-[profile.dev.package.rquickjs-sys]
-opt-level = 3
 
 # The risk-path patterns run through regress and the wrapper in tribunal-core
-# that gives them V8's semantics. Unoptimized, the long paths in
-# diff_profile's long_paths_match_js took 16.9s on a Mac; with both optimized,
+# that gives them V8's semantics. Unoptimized, the long risk paths of
+# the former diff_profile test took 16.9s on a Mac; with both optimized,
 # 1s. opt-level 1 on tribunal-core costs nothing measurable on a rebuild and
 # keeps debug assertions and overflow checks.
 [profile.dev.package.regress]

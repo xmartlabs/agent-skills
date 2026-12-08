@@ -19,11 +19,6 @@ pub mod typescript;
 /// ones it has ([`Language::capabilities`]); a run records the ones a changed
 /// file's language lacks ([`support`]) and says so, where it skipped them
 /// silently before.
-///
-/// Each is implemented in `tribunal-context`: `Dependents` and `Attention`
-/// by `blast_radius` and `attention_facts`, `Siblings` by `siblings`,
-/// `Typecheck` by `grounded_typecheck` and `python_typecheck`, `RuntimeCase`
-/// by `runtime_case`, `ImportAdjacency` by `import_adjacency`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Capability {
     /// Unchanged code that depends on what the pull request changed.

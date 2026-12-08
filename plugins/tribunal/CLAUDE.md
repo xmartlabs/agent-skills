@@ -49,7 +49,7 @@ it reviews. Supporting a new kind of repo (Python, Go, anything) is welcome:
 - Analysis of its code goes in Rust, with a parser crate, or by running the
   reviewed repo's own tools from the binary.
 - A helper the binary cannot do without, in whatever language, lives under
-  `rust/` and ships inside the binary, as `typescript_driver.mjs` does.
+  `rust/` and ships inside the binary.
 - Test fixtures in that language live under `rust/` with the tests that read
   them, and a test may run the language's own tools.
 
