@@ -18,6 +18,7 @@
 //
 // Usage:
 //   node rust/scripts/release.mjs             # run the gate, print the verdict
+//   node rust/scripts/release.mjs --harness-id   # print the harness id and exit
 //   node rust/scripts/release.mjs --record --tag tribunal/v115.1.0 --notes-file <path>
 //
 // Exits non-zero if anything in the battery is red. `--record` on a red gate is
@@ -239,17 +240,29 @@ function pinCheck() {
   }
 }
 
-// The plugin's harness id, from the binary's `harness-version --manifest`: the
-// id on the first line, then one `<sha>  <path>` line per file.
+// The plugin's harness id: the first 12 hex digits of the SHA-256 of the
+// `path:sha` lines of every file that can change what a review does, sorted
+// as Array.prototype.sort sorts them. `--harness-id` prints it and exits, for
+// release.sh.
+const SURFACE_DIRS = [
+  ["skills/review-pr", ".md"],
+  ["agents", ".md"],
+  ["methodology", ".md"],
+];
 const { id, entries } = (() => {
-  const [first, ...rest] = execFileSync("bash", [join(CLAUDE, "bin", "tribunal-engine"), "run", "--", "harness-version", "--manifest"], {
-    env: { ...process.env, TRIBUNAL_PLUGIN_ROOT: CLAUDE },
-    encoding: "utf8",
-  })
-    .trim()
-    .split("\n");
-  return { id: first.trim(), entries: rest.map((l) => ({ path: l.trim().split(/\s+/)[1] })) };
+  const files = SURFACE_DIRS.flatMap(([dir, ext]) =>
+    existsSync(join(CLAUDE, dir)) ? walk(join(CLAUDE, dir)).filter((f) => f.endsWith(ext)) : [],
+  );
+  const list = files
+    .map((f) => ({ path: pluginPath(f), sha: createHash("sha256").update(readFileSync(f)).digest("hex") }))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const manifest = list.map((e) => `${e.path}:${e.sha}`).join("\n");
+  return { id: `pr-harness-${createHash("sha256").update(manifest).digest("hex").slice(0, 12)}`, entries: list };
 })();
+if (process.argv.includes("--harness-id")) {
+  console.log(id);
+  process.exit(0);
+}
 // The battery has its own id because the row's central claim is about the
 // battery, and the harness hash never covered it: `pr-harness-4af7ff70ff8e` is
 // the same id `main` carried while `replay-embedded-bash` was red, so "green at

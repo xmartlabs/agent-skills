@@ -150,7 +150,7 @@ cat <<PLAN
   binary     $PIN
   tag        $TAG
   branch     $BRANCH -> $REMOTE
-  harness    $("$ROOT/bin/tribunal-engine" run -- harness-version --short)
+  harness    $(node "$ROOT/rust/scripts/release.mjs" --harness-id)
 PLAN
 
 if [ -n "$DRY" ]; then
@@ -248,7 +248,7 @@ read -r ans; [ "$ans" = "y" ] || die "aborted before commit — nothing was push
 git commit -m "chore(tribunal): freeze $TAG"
 
 step "4/5  Tagging"
-git tag -a "$TAG" -m "tribunal $SEMVER: offline battery green at $("$ROOT/bin/tribunal-engine" run -- harness-version --short)"
+git tag -a "$TAG" -m "tribunal $SEMVER: offline battery green at $(node "$ROOT/rust/scripts/release.mjs" --harness-id)"
 echo "   $TAG -> $(git rev-parse --short "$TAG")"
 
 step "5/5  Pushing (branch and tag are two separate pushes)"
