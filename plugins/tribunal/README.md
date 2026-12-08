@@ -184,6 +184,13 @@ To report a vulnerability, see [SECURITY.md](../../SECURITY.md).
 6. **Report.** Writes the run as JSON and the report as Markdown, appends a row
    to `metrics.jsonl`, and posts only when asked.
 
+![Tribunal at a glance: each step marked as a model call or deterministic code, and what the run writes to disk](docs/architecture-rust-overview.svg)
+
+Every step, one box each, is in [docs/architecture-rust.svg](docs/architecture-rust.svg).
+The interactive versions ([overview](docs/architecture-rust-overview.html),
+[every step](docs/architecture-rust.html)) are standalone HTML files: GitHub shows
+their source, so download one and open it in a browser.
+
 ## Reading the report
 
 Findings have one of three severities:
