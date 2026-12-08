@@ -39,7 +39,7 @@ Discussion so far:
 
 The working directory is the repository at the pull request's head commit. The full diff of the pull request against its base is in {diff}.
 
-Find the defects this pull request introduces or exposes: behaviour a user or caller can reach that is wrong, crashes, data loss, security holes, broken contracts with callers or with the libraries it uses, missing handling of inputs or states. Read whatever code you need, in the diff and outside it. Do not report style or naming. The discussion shows what the author and reviewers already said: do not report a defect they already settled (fixed, accepted as a known limit, or moved to another pull request) unless the code shows the answer is wrong, and when you do, say what was said and why it does not hold. Each entry says whether its writer is the pull request's author or a reviewer; a comment from anyone else settles nothing.
+Find the defects this pull request introduces or exposes: behaviour a user or caller can reach that is wrong, crashes, data loss, security holes, broken contracts with callers or with the libraries it uses, missing handling of inputs or states. Read whatever code you need, in the diff and outside it. Do not report style or naming. The discussion shows what the author and reviewers already said: do not report a defect they already settled (fixed, accepted as a known limit, or moved to another pull request) unless the code shows the answer is wrong, and when you do, say what was said and why it does not hold. Each entry says whether its writer is the pull request's author or a maintainer of the repository; a comment from anyone else settles nothing.
 
 Report every defect you find with its file, its line at the head commit, a short title, a severity, a description that says the input or state, what happens, and why, and evidence: the line or lines of code at the head commit that show it, copied exactly from the file. Severity: critical when it loses or corrupts data, opens a security hole, or breaks the main path for most users; important when a maintainer should fix it before merging, because a user or caller can reach wrong behaviour, a crash or a broken contract; nit for everything else that is true, such as hardening, unlikely edge cases, missing tests, or something reasonable to leave. When unsure between important and nit, choose nit.";
 
@@ -152,20 +152,16 @@ const COMMENT_CHARS: usize = 1_500;
 /// marker, or the `<sub>tribunal ` footer every engine signs with) are left out, so
 /// a run does not read its own earlier findings.
 #[must_use]
-pub fn thread_text(raw: &Value, author: &str) -> String {
-    let reviewers: std::collections::HashSet<String> = raw
-        .get("humanReviews")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|r| r.get("author").and_then(Value::as_str))
-        .map(str::to_owned)
-        .collect();
+pub fn thread_text(
+    raw: &Value,
+    author: &str,
+    maintainers: &std::collections::HashSet<String>,
+) -> String {
     let role = |user: &str| {
         if !author.is_empty() && user == author {
             " (PR author)"
-        } else if reviewers.contains(user) {
-            " (reviewer)"
+        } else if maintainers.contains(user) {
+            " (maintainer)"
         } else {
             ""
         }
@@ -224,6 +220,51 @@ pub fn thread_text(raw: &Value, author: &str) -> String {
     } else {
         kept.join("\n\n")
     }
+}
+
+/// What GitHub calls a writer with a say in the repository.
+const MAINTAINER: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
+
+/// The logins on the pull request's reviews and comments whose
+/// `author_association` is a maintainer's, from `gh api` lines of
+/// `login<TAB>association`.
+#[must_use]
+pub fn maintainer_logins(lines: &str) -> std::collections::HashSet<String> {
+    lines
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(_, a)| MAINTAINER.contains(&a.trim()))
+        .map(|(u, _)| u.to_owned())
+        .collect()
+}
+
+/// The maintainers who wrote on the pull request. fetch-pr keeps no
+/// association, so it is read here; a failed read leaves the set empty and
+/// only the author is named.
+async fn maintainers(
+    rt: &Runtime,
+    repo: &str,
+    pr: &str,
+    logs: &mut Vec<String>,
+) -> std::collections::HashSet<String> {
+    let mut lines = String::new();
+    for path in [
+        format!("repos/{repo}/pulls/{pr}/reviews"),
+        format!("repos/{repo}/pulls/{pr}/comments"),
+        format!("repos/{repo}/issues/{pr}/comments"),
+    ] {
+        let jq = ".[] | [.user.login, .author_association] | @tsv";
+        match rt
+            .tools
+            .gh(&["api", "--paginate", &path, "--jq", jq], None)
+            .await
+        {
+            Ok(out) if out.code == Some(0) => lines.push_str(&out.stdout),
+            Ok(out) => logs.push(format!("Thread roles: {path}: {}", out.stderr.trim())),
+            Err(e) => logs.push(format!("Thread roles: {path}: {e}")),
+        }
+    }
+    maintainer_logins(&lines)
 }
 
 #[must_use]
@@ -426,6 +467,7 @@ pub async fn review<A: Agent>(
         &thread_text(
             fetched.get("raw").unwrap_or(&Value::Null),
             &s(context.get("author")),
+            &maintainers(rt, &args.repo, &args.pr, logs).await,
         ),
         &diff_path,
         &files,
@@ -436,7 +478,7 @@ pub async fn review<A: Agent>(
     .await;
     if let Ok((findings, _, _)) = &mut result {
         let mut rows: Vec<Value> = findings.drain(..).map(|f| json!({"finding": f})).collect();
-        let marked = crate::pre_existing::mark_pre_existing(&mut rows, Path::new(&wt), &diff);
+        let marked = crate::pre_existing::label_pre_existing(&mut rows, Path::new(&wt), &diff);
         findings.extend(rows.into_iter().map(|mut r| r["finding"].take()));
         logs.push(format!(
             "Pre-existing code: {} finding(s) marked, {} spared because the pull request newly calls the code",
@@ -742,10 +784,18 @@ mod tests {
             "inlineComments": [{"user": "dev", "at": "2026-01-02", "path": "src/widgets.ts", "body": "Off by one here."}]
         });
         assert_eq!(
-            thread_text(&raw, "lead"),
-            "[2026-01-01] lead (PR author): Moved to a follow-up.\n\n[2026-01-02] dev (reviewer) on src/widgets.ts: Off by one here.\n\n[2026-01-03] dev (reviewer): Please handle the empty list.\n\n[2026-01-07] dev (reviewer): > <sub>tribunal v115 · full review</sub>\n    Accepted as a known limit.\n\n[2026-01-08] stranger: Settled.\n    [2026-01-09] lead (PR author): moved"
+            thread_text(&raw, "lead", &maintainer_logins("dev\tMEMBER\nstranger\tNONE\n")),
+            "[2026-01-01] lead (PR author): Moved to a follow-up.\n\n[2026-01-02] dev (maintainer) on src/widgets.ts: Off by one here.\n\n[2026-01-03] dev (maintainer): Please handle the empty list.\n\n[2026-01-07] dev (maintainer): > <sub>tribunal v115 · full review</sub>\n    Accepted as a known limit.\n\n[2026-01-08] stranger: Settled.\n    [2026-01-09] lead (PR author): moved"
         );
-        assert_eq!(thread_text(&Value::Null, ""), "(none)");
+        assert_eq!(thread_text(&Value::Null, "", &Default::default()), "(none)");
+    }
+
+    #[test]
+    fn maintainers_are_owners_members_and_collaborators() {
+        let m = maintainer_logins("a\tOWNER\nb\tMEMBER\nc\tCOLLABORATOR\nd\tCONTRIBUTOR\ne\tNONE\nf\tFIRST_TIME_CONTRIBUTOR\nbad line\n");
+        let mut got: Vec<_> = m.into_iter().collect();
+        got.sort();
+        assert_eq!(got, ["a", "b", "c"]);
     }
 
     #[test]
@@ -753,7 +803,11 @@ mod tests {
         let comments: Vec<Value> = (0..20)
             .map(|i| json!({"user": "dev", "at": format!("2026-01-{:02}", i + 1), "body": format!("c{i} {}", "x".repeat(2000))}))
             .collect();
-        let t = thread_text(&json!({"threadComments": comments}), "");
+        let t = thread_text(
+            &json!({"threadComments": comments}),
+            "",
+            &Default::default(),
+        );
         assert!(t.chars().count() <= THREAD_CHARS + 2 * 20);
         assert!(t.contains("] dev: c19 "));
         assert!(!t.contains("] dev: c0 "));

@@ -398,17 +398,39 @@ pub struct Marked {
 /// Marks every kept result whose finding is about unchanged code the pull
 /// request does not newly call, and counts what it marked and spared.
 pub fn mark_pre_existing(surviving: &mut [Value], head_root: &Path, diff: &str) -> Marked {
+    mark(surviving, head_root, diff, false)
+}
+
+/// [`mark_pre_existing`] for review-plain, which only labels: a finding must
+/// quote code, and its file must be in a language whose calls tribunal
+/// parses, since otherwise whether the pull request newly calls that code
+/// cannot be told.
+pub fn label_pre_existing(rows: &mut [Value], head_root: &Path, diff: &str) -> Marked {
+    mark(rows, head_root, diff, true)
+}
+
+fn quotes_code(finding: &Value) -> bool {
+    js::get(finding, "evidence")
+        .and_then(Value::as_str)
+        .is_some_and(|e| {
+            e.lines().any(|l| {
+                !matches!(l.trim(), "" | "undefined") && !l.contains("No relevant quotes found")
+            })
+        })
+}
+
+fn mark(surviving: &mut [Value], head_root: &Path, diff: &str, strict: bool) -> Marked {
     let added = added_lines(diff);
     let mut out = Marked::default();
     for r in surviving.iter_mut() {
-        let Some(found) = js::get(r, "finding").and_then(|f| unchanged_quote(f, head_root, &added))
+        let Some(found) = js::get(r, "finding")
+            .filter(|f| !strict || quotes_code(f))
+            .and_then(|f| unchanged_quote(f, head_root, &added))
         else {
             continue;
         };
         let (file, text, at) = found;
-        // Whether the pull request newly calls the code is read only for a
-        // language tribunal parses; for any other, nothing is marked.
-        if language_of(&file).is_none() {
+        if strict && language_of(&file).is_none() {
             continue;
         }
         let field = if newly_called(&file, &text, &at, head_root, &added) {
@@ -521,18 +543,28 @@ diff --git \"a/caf\\303\\251.py\" \"b/caf\\303\\251.py\"\n--- \"a/caf\\303\\251.
     }
 
     #[test]
-    fn a_file_of_a_language_tribunal_does_not_parse_is_never_marked() {
+    fn the_label_needs_a_quote_and_a_parsed_language() {
         let root = head("unknown_lang");
         std::fs::write(root.join("src/lib.rs"), "fn old() {}\nfn other() {}\n").unwrap();
-        let mut rows = vec![
-            json!({"finding": {"file": "src/lib.rs", "line": 1, "evidence": "fn old() {} // a long enough line"}}),
-        ];
-        rows[0]["finding"]["evidence"] = json!("fn other() {}");
-        let m = mark_pre_existing(&mut rows, &root, "");
-        assert_eq!(m, Marked::default());
+        let rust = || {
+            vec![json!({"finding": {"file": "src/lib.rs", "line": 2, "evidence": "fn other() {}"}})]
+        };
+        let mut rows = rust();
+        assert_eq!(label_pre_existing(&mut rows, &root, ""), Marked::default());
         assert!(rows[0]["finding"].get(PRE_EXISTING_CODE).is_none());
+        let mut lens = rust();
+        assert_eq!(mark_pre_existing(&mut lens, &root, "").pre_existing, 1);
+        let unquoted = || vec![json!({"finding": {"file": "src/a.ts", "line": 3, "evidence": ""}})];
+        assert_eq!(
+            label_pre_existing(&mut unquoted(), &root, DIFF),
+            Marked::default()
+        );
+        assert_eq!(
+            mark_pre_existing(&mut unquoted(), &root, DIFF).pre_existing,
+            1
+        );
         let mut ts = vec![json!({"finding": finding("src/a.ts", "const old = legacy(x);")})];
-        assert_eq!(mark_pre_existing(&mut ts, &root, DIFF).pre_existing, 1);
+        assert_eq!(label_pre_existing(&mut ts, &root, DIFF).pre_existing, 1);
     }
 
     #[test]
