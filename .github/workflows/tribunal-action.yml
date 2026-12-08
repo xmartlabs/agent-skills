@@ -10,8 +10,6 @@ on:
       - plugins/tribunal/agents/**
       - plugins/tribunal/methodology/**
       - plugins/tribunal/rust/release.json
-      - plugins/tribunal/templates/review-profile.*.json
-      - plugins/homosapiens/skills/**
       - .github/workflows/tribunal-action.yml
   push:
     branches: [main]
@@ -21,8 +19,6 @@ on:
       - plugins/tribunal/agents/**
       - plugins/tribunal/methodology/**
       - plugins/tribunal/rust/release.json
-      - plugins/tribunal/templates/review-profile.*.json
-      - plugins/homosapiens/skills/**
       - .github/workflows/tribunal-action.yml
 
 permissions:
