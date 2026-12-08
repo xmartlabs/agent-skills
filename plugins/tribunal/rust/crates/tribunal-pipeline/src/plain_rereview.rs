@@ -20,7 +20,7 @@ use tribunal_agent::{Agent, DispatchRequest};
 
 use crate::context::Runtime;
 
-const MARKER_OPEN: &str = "<!-- tribunal-plain-prior ";
+pub const MARKER_OPEN: &str = "<!-- tribunal-plain-prior ";
 const MARKER_CLOSE: &str = " -->";
 /// How much of a description the marker keeps: a review body is capped at
 /// 65,536 characters, and the report already holds the full text.
