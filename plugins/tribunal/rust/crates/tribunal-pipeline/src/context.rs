@@ -969,12 +969,8 @@ pub async fn context_phase<A: Agent>(
     logs: &mut Vec<String>,
 ) -> Result<ContextOutcome, String> {
     let repo = prepared.repo.as_str();
-    let deploy: Vec<String> = js::get(&prepared.profile, "deployBranches")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|b| to_js_string(Some(b)))
-        .collect();
+    // A pull request into a deploy branch is reviewed like any other, so the
+    // profile's `deployBranches` is not passed on: nothing is a deployment PR.
     let fetched = fetch_pr_context(
         &rt.tools,
         &FetchOptions {
@@ -984,7 +980,7 @@ pub async fn context_phase<A: Agent>(
             thread_before: args.thread_before.clone(),
             with_bot_comments: args.bot_comments,
             with_diff_text: false,
-            deploy_branches: deploy,
+            deploy_branches: Vec::new(),
             tmpdir: rt.tmpdir.clone(),
         },
     )
@@ -1022,13 +1018,6 @@ pub async fn context_phase<A: Agent>(
         json!({"inThreadDecisions": [], "priorReviewSummaries": []})
     };
     let mut pr_context = build_pr_context(&data, &answer)?;
-    if js::truthy(js::get(&pr_context, "isDeploymentPR")) {
-        logs.push("Deployment PR — skipping review".into());
-        return Ok(ContextOutcome::Skipped {
-            reason: "deployment PR".into(),
-        });
-    }
-    // After the deployment skip, which never reads the files.
     if let Some(error) = empty_file_list_error(&pr_context, &args.pr)
         .or_else(|| failed_file_list_error(&pr_context, js::get(&data, "errors"), &args.pr))
     {
@@ -1059,12 +1048,6 @@ pub async fn context_phase<A: Agent>(
     let started = if args.preflight || args.panel_only {
         Value::Null
     } else {
-        let deploy: Vec<String> = js::get(&prepared.profile, "deployBranches")
-            .and_then(Value::as_array)
-            .map_or(&[][..], Vec::as_slice)
-            .iter()
-            .map(|b| to_js_string(Some(b)))
-            .collect();
         let pr_number = args.pr.parse::<u64>().unwrap_or(0);
         append_started(
             &rt.data_dir,
@@ -1073,7 +1056,7 @@ pub async fn context_phase<A: Agent>(
             Some(head_sha.as_str()).filter(|h| !h.is_empty() && *h != "undefined"),
             args.batch_panels == Some(true),
             &to_js_string(js::get(&pr_context, "baseRefName")),
-            &deploy,
+            &[],
             epoch_now(),
         )
         .map_or(Value::Null, |e| json!(e))

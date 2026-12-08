@@ -42,7 +42,7 @@ that live in that repo, not in the plugin:
    | `repo` | `owner/name` of the repo being reviewed |
    | `reviewer` | `backend`, `frontend`, `e2e` or `python` |
    | `baseBranch` | The branch PRs merge into |
-   | `deployBranches` | Branches whose PRs are deployments (staging, production). Tribunal refuses those. `[]` if there are none |
+   | `deployBranches` | Kept for older profiles; tribunal reviews a pull request into any branch. `[]` is fine |
    | `foci` | One sentence per lens. Required: `correctness`, `dataContract`, `security`, `performance`, `errorHandling`. Optional: `migration`. Keep the sentences different from each other, and do not add other keys |
    | `highRiskSurface` | One sentence naming what counts as high risk here |
    | `riskPaths` | `{focus, pattern}` pairs. A changed path matching `pattern` (case-insensitive regular expression) forces that focus: `migration`, `security` or `dataContract`. Without it no path is high risk |

@@ -174,14 +174,18 @@ async fn a_normal_pr_still_plans() {
 }
 
 #[tokio::test]
-async fn a_deployment_pr_with_an_empty_file_list_is_still_skipped() {
-    // A deployment PR is skipped before anything reads its files, so a
-    // transient empty list must not turn that skip into an error.
-    let out = preflight_on("deploy", &[], 120, DIFF, &["main"]).await;
-    assert!(
-        matches!(&out, Ok(ContextOutcome::Skipped { reason }) if reason == "deployment PR"),
-        "{out:?}"
-    );
+async fn a_pr_into_a_deploy_branch_is_reviewed_like_any_other() {
+    // The PR's base, `main`, is in the profile's deployBranches.
+    let Ok(ContextOutcome::Preflight { summary }) =
+        preflight_on("deploy", &["src/a.rs"], 1, DIFF, &["main"]).await
+    else {
+        panic!("a PR into a deploy branch must reach the plan");
+    };
+    assert_eq!(summary["filesInScope"], 1);
+    let err = preflight_on("deploy-empty", &[], 120, DIFF, &["main"])
+        .await
+        .expect_err("an empty file list with changes stops it too");
+    assert!(err.contains("file list came back empty"), "{err}");
 }
 
 #[tokio::test]

@@ -555,7 +555,7 @@ step, and pass the directory as `typecheck-dir`:
 | Nothing happens when you add the label | The workflow is not on the pull request's branch yet, or the pull request has merge conflicts (GitHub does not run `pull_request` workflows then) | Merge the workflow first; resolve the conflicts; add the label again |
 | "Tribunal pending … NOT POSTED: …" | The post was held, for example because someone pushed during the review (the head moved) | Add the label again |
 | "Tribunal pending … the action's setup failed before the review started" | Downloading the binary or installing the tools failed | Open the run log linked in the comment |
-| "Tribunal skipped this pull request: …" | Tribunal chose not to review it, for example a deployment branch in the profile | Nothing to retry |
+| "Tribunal skipped this pull request: …" | Tribunal could not read the pull request, for example a failed fetch | Add the label again |
 | No comment at all, the run shows as cancelled | A newer label request replaced it, or the job hit `timeout-minutes` | Check the newer run, or raise the timeout for very large pull requests |
 | "The typecheck did not run" (`DEGRADED_WRONG_REPO`) in every review | The job has no checkout of the repository with its dependencies | See [Optional typecheck](#optional-typecheck) |
 | The run is skipped | A fork pull request, or no Claude credential reached the job | Use a branch of the repository; check the secret's name and access |
