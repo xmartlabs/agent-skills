@@ -46,7 +46,7 @@ This repository is also a Claude Code plugin marketplace named `xmartlabs`.
 
 | Plugin | What it does |
 | --- | --- |
-| [`tribunal`](plugins/tribunal) | PR review. The diff is split into parts, a plain reviewer reads each one with the PR's discussion and the repository's rules, and a later review re-checks what the earlier one raised. See its [README](plugins/tribunal/README.md) for setup and security. |
+| [`tribunal`](plugins/tribunal) | PR review. The diff is split into parts, a reviewer reads each one with the PR's description and discussion, and a later review re-checks what the earlier one raised. See its [README](plugins/tribunal/README.md) for setup and security. |
 | [`homosapiens`](plugins/homosapiens) | Rewrites text so it does not read as AI-generated, without changing what it says. |
 
 Tribunal requires `gh` (authenticated), `git` and `claude`.
