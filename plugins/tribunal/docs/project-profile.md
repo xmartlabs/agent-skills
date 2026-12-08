@@ -2,8 +2,9 @@
 
 Back to the [Tribunal README](../README.md).
 
-A repository can give tribunal's reviewers its own review rules. The profile,
-`.claude/review-profile.json` in the reviewed repository, says where they are:
+A repository can give tribunal's reviewers its own review rules in
+`.claude/review-rules.md`. The profile, `.claude/review-profile.json`, is
+optional: it can put the rules in another file,
 
 ```json
 {
@@ -11,16 +12,16 @@ A repository can give tribunal's reviewers its own review rules. The profile,
 }
 ```
 
-The engine reads two fields: `projectRules` and, when present, `riskPaths`
-(see [Needs a person](#needs-a-person)). Any other field is accepted and
+and it can list `riskPaths` (see [Needs a person](#needs-a-person)). The
+engine reads those two fields. Any other field is accepted and
 ignored, so a profile written for an earlier version still works.
 
 ## How the rules are read
 
 - Both files are read at the pull request's base branch, through `gh`, so a
-  pull request cannot change the rules it is reviewed under. A branch that has
-  no profile, or a profile that names no rules file, means a review with no
-  rules.
+  pull request cannot change the rules it is reviewed under. Without a profile,
+  or with one that names no rules file, the engine reads
+  `.claude/review-rules.md`; when that is missing too, the review has no rules.
 - `projectRules` must be a path inside the repository: not empty, no leading
   `/`, no `\`, and no empty or `..` segment. Any other value is ignored.
 - A missing or unreadable rules file means no rules, not a failed review.

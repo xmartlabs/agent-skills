@@ -94,33 +94,60 @@ async fn the_rules_the_profile_names_are_read_at_the_base_branch() {
 }
 
 #[tokio::test]
-async fn no_profile_or_no_rules_means_no_rules() {
+async fn no_profile_and_no_default_file_means_no_rules() {
     let (text, logs) = rules(
         "none",
-        vec![contents(".claude/review-profile.json", "", 1)],
+        vec![
+            contents(".claude/review-profile.json", "", 1),
+            contents(".claude/review-rules.md", "", 1),
+        ],
         "main",
     )
     .await;
     assert_eq!(text, "");
     assert_eq!(
         logs,
-        ["Review profile: no .claude/review-profile.json at the base branch"]
+        [
+            "Review profile: no .claude/review-profile.json at the base branch",
+            "Review rules: no projectRules in a profile and no .claude/review-rules.md at main",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn without_projectrules_the_default_file_is_read_at_the_base_branch() {
+    let (text, logs) = rules(
+        "default",
+        vec![
+            contents(".claude/review-profile.json", "", 1),
+            contents(".claude/review-rules.md", "Never log a token.\n", 0),
+        ],
+        "main",
+    )
+    .await;
+    assert_eq!(text, "Never log a token.\n");
+    assert_eq!(
+        logs,
+        [
+            "Review profile: no .claude/review-profile.json at the base branch",
+            "Review rules: .claude/review-rules.md at main",
+        ]
     );
     let (text, logs) = rules(
         "unnamed",
-        vec![contents(
-            ".claude/review-profile.json",
-            r#"{"reviewer": "backend"}"#,
-            0,
-        )],
+        vec![
+            contents(
+                ".claude/review-profile.json",
+                r#"{"riskPaths": ["auth"]}"#,
+                0,
+            ),
+            contents(".claude/review-rules.md", "Use tabs.", 0),
+        ],
         "main",
     )
     .await;
-    assert_eq!(text, "");
-    assert_eq!(
-        logs,
-        ["Review rules: the profile names no projectRules file"]
-    );
+    assert_eq!(text, "Use tabs.");
+    assert_eq!(logs, ["Review rules: .claude/review-rules.md at main"]);
 }
 
 #[tokio::test]
@@ -146,11 +173,16 @@ async fn a_rules_path_outside_the_repository_is_not_read() {
 async fn a_profile_that_cannot_be_read_is_not_called_missing() {
     let mut failing = contents(".claude/review-profile.json", "", 1);
     failing["stderr"] = json!("gh: API rate limit exceeded (HTTP 403)");
-    let (text, logs) = rules("unreadable", vec![failing], "main").await;
+    let (text, logs) = rules(
+        "unreadable",
+        vec![failing, contents(".claude/review-rules.md", "", 1)],
+        "main",
+    )
+    .await;
     assert_eq!(text, "");
     assert_eq!(
-        logs,
-        ["Review profile: cannot read .claude/review-profile.json at main: gh: API rate limit exceeded (HTTP 403)"]
+        logs[0],
+        "Review profile: cannot read .claude/review-profile.json at main: gh: API rate limit exceeded (HTTP 403)"
     );
 }
 

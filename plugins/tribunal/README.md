@@ -63,15 +63,15 @@ plugin downloads on first use, which needs nothing else.
 /reload-plugins
 ```
 
-**2. Optional: give it your project's rules.** Commit two files to the base
-branch of the repository you want reviewed:
+**2. Optional: give it your project's rules.** Commit
+`.claude/review-rules.md` to the base branch of the repository you want
+reviewed, starting from [`review-rules.md`](templates/review-rules.md): what
+your reviewers should hold a change to. A `.claude/review-profile.json`
+([template](templates/review-profile.json)) is only needed to keep the rules
+somewhere else (`projectRules`) or to name the paths where a person should
+look (`riskPaths`).
 
-| File | Start from |
-|---|---|
-| `.claude/review-profile.json` | [`review-profile.json`](templates/review-profile.json): `projectRules`, naming the rules file, and optionally `riskPaths` |
-| `.claude/review-rules.md` | [`review-rules.md`](templates/review-rules.md): what your reviewers should hold a change to |
-
-Without them the review runs with no project rules. [templates/README.md](templates/README.md)
+Without a rules file the review runs with no project rules. [templates/README.md](templates/README.md)
 has the details.
 
 **3. Run a first review that posts nothing:**
@@ -170,13 +170,14 @@ important findings, which the next re-review reads.
 
 ## Project rules
 
-The engine reads one field of `.claude/review-profile.json`: `projectRules`, the
-path of a Markdown file in the repository. Both files are read at the pull
-request's base branch, so a pull request cannot change the rules it is reviewed
-under. The whole file, up to 40,000 characters, is added to every reviewer's
-prompt, and reviewers are asked to name the rule a finding rests on. The rest of
-the profile is ignored, except `riskPaths`: the changed paths where a person
-should look, which the report then names under the verdict. `--rules <file>`
+The rules are `.claude/review-rules.md`, or the Markdown file that
+`projectRules` in `.claude/review-profile.json` names. Both are read at the
+pull request's base branch, so a pull request cannot change the rules it is
+reviewed under. The whole file, up to 40,000 characters, is added to every
+reviewer's prompt, and reviewers are asked to name the rule a finding rests on.
+Of the profile the engine also reads `riskPaths`: the changed paths where a
+person should look, which the report then names under the verdict. The rest is
+ignored. `--rules <file>`
 reads the rules from a local file instead, to try them before they land. [docs/project-profile.md](docs/project-profile.md)
 has the details.
 

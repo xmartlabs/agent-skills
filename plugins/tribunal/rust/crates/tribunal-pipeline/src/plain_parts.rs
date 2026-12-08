@@ -414,6 +414,9 @@ async fn raw_file(rt: &Runtime, repo: &str, path: &str, git_ref: &str) -> Result
 /// The rules file the repository's review profile names, read at the base
 /// branch so a pull request cannot change the rules it is reviewed under.
 /// Anything missing or unreadable means no rules, with a log line.
+/// The rules file read when no profile names one.
+pub const DEFAULT_RULES: &str = ".claude/review-rules.md";
+
 pub async fn repo_profile(
     rt: &Runtime,
     repo: &str,
@@ -449,8 +452,8 @@ pub async fn repo_profile(
     }
 }
 
-/// The text of the rules file the profile names in `projectRules`, read at
-/// `base`; empty when there is none.
+/// The rules file's text, read at `base`: the file the profile names in
+/// `projectRules`, else [`DEFAULT_RULES`]; empty when there is none.
 pub async fn repo_rules(
     rt: &Runtime,
     repo: &str,
@@ -458,16 +461,32 @@ pub async fn repo_rules(
     profile: Option<&Value>,
     logs: &mut Vec<String>,
 ) -> String {
-    let Some(profile) = profile else {
+    if base.is_empty() {
         return String::new();
-    };
-    let path = profile
-        .get("projectRules")
+    }
+    let named = profile
+        .and_then(|p| p.get("projectRules"))
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let Some(path) = path else {
-        logs.push("Review rules: the profile names no projectRules file".to_owned());
-        return String::new();
+    let Some(path) = named else {
+        return match raw_file(rt, repo, DEFAULT_RULES, base).await {
+            Ok(text) => {
+                logs.push(format!("Review rules: {DEFAULT_RULES} at {base}"));
+                text
+            }
+            Err(e) if e.contains("HTTP 404") => {
+                logs.push(format!(
+                    "Review rules: no projectRules in a profile and no {DEFAULT_RULES} at {base}"
+                ));
+                String::new()
+            }
+            Err(e) => {
+                logs.push(format!(
+                    "Review rules: cannot read {DEFAULT_RULES} at {base}: {e}"
+                ));
+                String::new()
+            }
+        };
     };
     if !safe_repo_path(&path) {
         logs.push(format!(

@@ -179,11 +179,15 @@ def event():
     return read(os.environ["GITHUB_EVENT_PATH"])["pull_request"]
 
 
-def profile(job):
-    """The repository's `projectRules` file, read where its review profile is.
+DEFAULT_RULES = ".claude/review-rules.md"
 
-    The engine reads nothing else of the profile. A repository without a profile, or a profile
-    without `projectRules`, is reviewed with no rules.
+
+def profile(job):
+    """The repository's rules file, passed to the engine with `--rules`.
+
+    It is the file the profile names in `projectRules`, read where the profile is. Without a
+    profile, or without `projectRules`, it is `.claude/review-rules.md`, tried at the same refs;
+    when that is missing too the review has no rules.
     """
     pr = event()
     repo = os.environ["GITHUB_REPOSITORY"]
@@ -216,6 +220,16 @@ def profile(job):
                 raise ValueError(f"could not load projectRules file {rule_path} {where}")
             (job / "review-rules.md").write_bytes(result.stdout)
             args = ["--rules", str(job / "review-rules.md")]
+    if not args:
+        for ref in (base, None, head):
+            query = "" if ref is None else "?ref=" + urllib.parse.quote(ref, safe="")
+            result = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw", f"repos/{repo}/contents/{DEFAULT_RULES}{query}"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if result.returncode == 0:
+                (job / "review-rules.md").write_bytes(result.stdout)
+                args = ["--rules", str(job / "review-rules.md")]
+                break
+            if b"HTTP 404" not in result.stderr:
+                raise ValueError(f"could not load {DEFAULT_RULES}")
     (job / "profile-args").write_text("".join(a + "\n" for a in args))
 
 

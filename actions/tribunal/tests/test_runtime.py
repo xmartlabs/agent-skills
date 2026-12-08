@@ -137,19 +137,29 @@ class RuntimeTests(unittest.TestCase):
         with patch.dict(os.environ, {"INPUT_TRIBUNAL_VERSION": "115.3.0"}), patch.object(runtime, "api_json", side_effect=ValueError("missing freeze")), self.assertRaisesRegex(ValueError, "missing freeze"):
             runtime.resolve(self.job, Path(__file__).resolve().parents[1])
 
-    def test_profile_without_rules_passes_nothing(self):
+    def test_profile_without_rules_and_no_default_file_passes_nothing(self):
+        missing = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"gh: Not Found (HTTP 404)")
         for body in (b"{}", json.dumps({"reviewer": "backend"}).encode()):
             with self.subTest(body=body):
                 profile = subprocess.CompletedProcess([], 0, stdout=body, stderr=b"")
-                with patch.object(runtime.subprocess, "run", return_value=profile):
+                with patch.object(runtime.subprocess, "run", side_effect=[profile, missing, missing, missing]):
                     runtime.profile(self.job)
                 self.assertEqual("", (self.job / "profile-args").read_text())
+
+    def test_without_project_rules_the_default_file_is_passed(self):
+        missing = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"gh: Not Found (HTTP 404)")
+        rules = subprocess.CompletedProcess([], 0, stdout=b"Never log a token.", stderr=b"")
+        with patch.object(runtime.subprocess, "run", side_effect=[missing, missing, missing, rules]) as run:
+            runtime.profile(self.job)
+        self.assertTrue(run.call_args_list[3].args[0][-1].endswith("contents/.claude/review-rules.md?ref=" + "b" * 40))
+        self.assertEqual(b"Never log a token.", (self.job / "review-rules.md").read_bytes())
+        self.assertEqual(f"--rules\n{self.job / 'review-rules.md'}\n", (self.job / "profile-args").read_text())
 
     def test_no_profile_anywhere_means_no_rules(self):
         missing = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"gh: Not Found (HTTP 404)")
         with patch.dict(os.environ, {"INPUT_REVIEWER": "mobile"}), patch.object(runtime.subprocess, "run", return_value=missing) as run:
             runtime.profile(self.job)
-        self.assertEqual(3, run.call_count, "base, default branch and head are all tried")
+        self.assertEqual(6, run.call_count, "base, default branch and head are tried for the profile and for the default rules file")
         self.assertEqual("", (self.job / "profile-args").read_text())
         self.assertFalse((self.job / "review-rules.md").exists())
 

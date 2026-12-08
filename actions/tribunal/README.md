@@ -85,13 +85,13 @@ tab shows a summary: posted (with a link) or not posted and why, then the report
 
 ### Optional: give it your project's rules
 
-To give the reviewers your project's rules, add `.claude/review-profile.json` with a `projectRules`
-key naming a markdown file in the repository, for example `.claude/review-rules.md` (start from the
-plugin's [templates](../../plugins/tribunal/templates)). The engine reads only that rules file; the
-rest of the profile is ignored. The profile and the rules are read at the pull request's base
+To give the reviewers your project's rules, add `.claude/review-rules.md` (start from the plugin's
+[templates](../../plugins/tribunal/templates)). A `.claude/review-profile.json` is only needed to
+keep them in another file (`projectRules`) or to list `riskPaths` (see
+[Needs a person](#needs-a-person)). The profile and the rules are read at the pull request's base
 branch, then the default branch, so a pull request cannot change the rules it is reviewed under;
-the pull request that adds the profile is reviewed with its own copy. Without a profile, or with
-one that names no rules file, the review runs without project rules.
+the pull request that adds them is reviewed with its own copy. Without either file the review runs
+without project rules.
 
 ### Self-hosted runners
 
