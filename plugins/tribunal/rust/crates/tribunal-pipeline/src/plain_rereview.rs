@@ -37,12 +37,17 @@ pub struct Prior {
     pub findings: Vec<Value>,
 }
 
+fn is_top_severity(f: &Value) -> bool {
+    matches!(
+        f.get("severity").and_then(Value::as_str),
+        Some("critical" | "important")
+    )
+}
+
+/// A finding the marker carries: critical or important, and not about code
+/// the pull request did not change.
 fn is_top(f: &Value) -> bool {
-    !crate::plain_report::is_pre_existing(f)
-        && matches!(
-            f.get("severity").and_then(Value::as_str),
-            Some("critical" | "important")
-        )
+    is_top_severity(f) && !crate::plain_report::is_pre_existing(f)
 }
 
 /// The hidden line a posted review carries so the next run can find its
@@ -230,7 +235,9 @@ pub fn settle(
         let again = current
             .iter()
             .find(|x| tribunal_core::report::carry_forward::cf_same_finding(p, x));
-        let note = if again.is_some_and(is_top) {
+        // Raised again at the same severity, even on code the pull request
+        // did not change: this run's finding decides whether it blocks.
+        let note = if again.is_some_and(is_top_severity) {
             RAISED_AGAIN
         } else {
             "raised again by this run, as a nit"
@@ -562,6 +569,10 @@ mod tests {
         let as_top = vec![f("a.ts", 11, "Missing await on save call", "important")];
         let (settled, _) = settle(&prior, &scope(&files, &touched, &[]), &as_top).unwrap();
         assert!(!still_blocks(&settled[0]));
+        let mut on_old_code = f("a.ts", 11, "Missing await on save call", "important");
+        on_old_code["preExistingCode"] = json!(true);
+        let (settled, _) = settle(&prior, &scope(&files, &touched, &[]), &[on_old_code]).unwrap();
+        assert!(!still_blocks(&settled[0]), "{}", settled[0]);
     }
 
     #[test]

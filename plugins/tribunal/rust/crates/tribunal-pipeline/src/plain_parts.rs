@@ -148,7 +148,8 @@ const COMMENT_CHARS: usize = 1_500;
 
 /// The pull request's discussion as plain lines, oldest first: reviews,
 /// conversation comments and inline comments that fetch-pr kept (no bots,
-/// nothing after `--thread-before`). Reviews tribunal posted are left out, so
+/// nothing after `--thread-before`). Reviews tribunal posted (the plain
+/// marker, or the `<sub>tribunal ` footer every engine signs with) are left out, so
 /// a run does not read its own earlier findings.
 #[must_use]
 pub fn thread_text(raw: &Value) -> String {
@@ -162,7 +163,7 @@ pub fn thread_text(raw: &Value) -> String {
                 let body = c.get("body").and_then(Value::as_str)?.trim();
                 if body.is_empty()
                     || body.contains(crate::plain_rereview::MARKER_OPEN)
-                    || body.contains("tribunal-meta")
+                    || body.contains("<sub>tribunal ")
                 {
                     return None;
                 }
@@ -699,7 +700,7 @@ mod tests {
             "humanReviews": [
                 {"author": "dev", "at": "2026-01-03", "body": "Please handle the empty list."},
                 {"author": "bot", "at": "2026-01-04", "body": own},
-                {"author": "bot", "at": "2026-01-05", "body": "<!-- tribunal-meta --> findings"},
+                {"author": "bot", "at": "2026-01-05", "body": "findings\n<sub>tribunal v115 · full review · 7 agents</sub>"},
                 {"author": "dev", "at": "2026-01-06", "body": "   "}
             ],
             "threadComments": [{"user": "lead", "at": "2026-01-01", "body": "Moved to a follow-up."}],

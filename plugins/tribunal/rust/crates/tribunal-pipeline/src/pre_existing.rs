@@ -61,6 +61,41 @@ fn without_lens_tag(line: &str) -> &str {
     t
 }
 
+/// The head path a `+++ ` line names: git ends it with a tab when the path
+/// holds a space, and quotes it when the path holds other special bytes.
+fn plus_path(path: &str) -> Option<String> {
+    let path = path.trim_end_matches(['\t', '\r']);
+    if path.starts_with('"') {
+        return crate::split::header_paths(&format!("diff --git {path} {path}")).pop();
+    }
+    path.strip_prefix("b/").map(str::to_owned)
+}
+
+/// The finding's path relative to the checkout: `./` dropped, and an
+/// absolute path inside `head_root` made relative. A path that cannot be made
+/// relative gives `None`.
+fn relative_path(file: &str, head_root: &Path) -> Option<String> {
+    let p = Path::new(file);
+    let rel = if p.is_absolute() {
+        let root = head_root
+            .canonicalize()
+            .unwrap_or_else(|_| head_root.to_path_buf());
+        let full = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        full.strip_prefix(&root)
+            .or_else(|_| p.strip_prefix(head_root))
+            .ok()?
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        let mut f = file;
+        while let Some(rest) = f.strip_prefix("./") {
+            f = rest;
+        }
+        f.to_owned()
+    };
+    (!rel.is_empty() && !rel.starts_with("../")).then_some(rel)
+}
+
 /// The lines each file gains in a unified diff, by their number at the head.
 #[must_use]
 pub fn added_lines(diff: &str) -> HashMap<String, HashSet<u64>> {
@@ -69,7 +104,7 @@ pub fn added_lines(diff: &str) -> HashMap<String, HashSet<u64>> {
     let mut next: Option<u64> = None;
     for line in diff.lines() {
         if let Some(path) = line.strip_prefix("+++ ") {
-            file = path.strip_prefix("b/").map(str::to_owned);
+            file = plus_path(path);
             next = None;
             continue;
         }
@@ -117,7 +152,8 @@ fn unchanged_quote(
     head_root: &Path,
     added: &HashMap<String, HashSet<u64>>,
 ) -> Option<(String, String, Vec<u64>)> {
-    let file = js::get(finding, "file").and_then(Value::as_str)?;
+    let file = relative_path(js::get(finding, "file").and_then(Value::as_str)?, head_root)?;
+    let file = file.as_str();
     // A merged finding keeps each source's quote apart. Only its joined
     // `evidence` carries `[lens] ` tags, read when a row predates the field.
     let lines: Vec<&str> =
@@ -357,6 +393,11 @@ pub fn mark_pre_existing(surviving: &mut [Value], head_root: &Path, diff: &str) 
             continue;
         };
         let (file, text, at) = found;
+        // Whether the pull request newly calls the code is read only for a
+        // language tribunal parses; for any other, nothing is marked.
+        if language_of(&file).is_none() {
+            continue;
+        }
         let field = if newly_called(&file, &text, &at, head_root, &added) {
             out.newly_called += 1;
             NEWLY_CALLED_CODE
@@ -416,6 +457,52 @@ mod tests {
             &root,
             &a
         ));
+    }
+
+    #[test]
+    fn added_lines_read_paths_with_a_space_or_quoted() {
+        let d = "diff --git a/My App/v.ts b/My App/v.ts\n--- a/My App/v.ts\t\n+++ b/My App/v.ts\t\n@@ -1 +1,2 @@\n a\n+b\n\
+diff --git \"a/caf\\303\\251.py\" \"b/caf\\303\\251.py\"\n--- \"a/caf\\303\\251.py\"\n+++ \"b/caf\\303\\251.py\"\n@@ -0,0 +1 @@\n+x = 1\n";
+        let a = added_lines(d);
+        assert_eq!(a["My App/v.ts"], HashSet::from([2]));
+        assert_eq!(a["caf\u{e9}.py"], HashSet::from([1]));
+    }
+
+    #[test]
+    fn a_path_with_a_dot_slash_or_the_checkout_prefix_is_the_diff_path() {
+        let a = added_lines(DIFF);
+        let root = head("rel_path");
+        let abs = root.join("src/a.ts").to_string_lossy().into_owned();
+        for file in ["./src/a.ts", abs.as_str()] {
+            assert!(
+                !is_pre_existing_code(&finding(file, "const added = compute(x);"), &root, &a),
+                "{file}"
+            );
+            assert!(
+                is_pre_existing_code(&finding(file, "const old = legacy(x);"), &root, &a),
+                "{file}"
+            );
+        }
+        assert!(!is_pre_existing_code(
+            &finding("/elsewhere/src/a.ts", "const old = legacy(x);"),
+            &root,
+            &a
+        ));
+    }
+
+    #[test]
+    fn a_file_of_a_language_tribunal_does_not_parse_is_never_marked() {
+        let root = head("unknown_lang");
+        std::fs::write(root.join("src/lib.rs"), "fn old() {}\nfn other() {}\n").unwrap();
+        let mut rows = vec![
+            json!({"finding": {"file": "src/lib.rs", "line": 1, "evidence": "fn old() {} // a long enough line"}}),
+        ];
+        rows[0]["finding"]["evidence"] = json!("fn other() {}");
+        let m = mark_pre_existing(&mut rows, &root, "");
+        assert_eq!(m, Marked::default());
+        assert!(rows[0]["finding"].get(PRE_EXISTING_CODE).is_none());
+        let mut ts = vec![json!({"finding": finding("src/a.ts", "const old = legacy(x);")})];
+        assert_eq!(mark_pre_existing(&mut ts, &root, DIFF).pre_existing, 1);
     }
 
     #[test]
