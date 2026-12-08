@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import json
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -42,15 +43,21 @@ class RuntimeTests(unittest.TestCase):
         return run
 
     def test_latest_ignores_other_tools_legacy_and_prereleases(self):
-        refs = [{"ref": "refs/tags/" + x} for x in ("tribunal/v115", "tribunal/v115.1.0", "tribunal/v115.2.0", "tribunal/v115.10.0", "tribunal/v116.0.0-rc.1", "tribunal-rust-v999.0.0", "other/v999.0.0")]
-        self.assertEqual("115.10.0", runtime.select_latest(refs))
+        refs = [{"ref": "refs/tags/" + x} for x in ("tribunal/v116", "tribunal/v115.13.0", "tribunal/v116.0.0", "tribunal/v116.10.0", "tribunal/v117.0.0-rc.1", "tribunal-rust-v999.0.0", "other/v999.0.0")]
+        self.assertEqual("116.10.0", runtime.select_latest(refs))
 
     def test_latest_requires_supported_freeze(self):
         with self.assertRaises(ValueError):
             runtime.select_latest([{"ref": "refs/tags/tribunal/v114.0.0"}])
 
+    def test_a_115_version_points_to_the_last_115_action(self):
+        for version in ("115.13.0", "115.2.0"):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, r"tribunal-version " + re.escape(version) + r" is not supported: this action runs Tribunal 116\.0\.0 or later\. To keep Tribunal 115\.x, use tribunal-action-v1\.5\.7"):
+                runtime.semver(version)
+        self.assertEqual((116, 0, 0), runtime.semver("116.0.0"))
+
     def test_exact_version_cannot_be_shell_argument(self):
-        for version in ("115.2.0;echo x", "../main", "115.2.0-rc.1", "v115.2.0", "115.02.0"):
+        for version in ("116.0.0;echo x", "../main", "116.0.0-rc.1", "v116.0.0", "116.00.0"):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 runtime.semver(version)
 
@@ -74,11 +81,11 @@ class RuntimeTests(unittest.TestCase):
                 runtime.unpack_plugin(buf.getvalue(), self.job / "source")
 
     def test_latest_manifest_must_match_selected_tag(self):
-        with patch.dict(os.environ, {"INPUT_TRIBUNAL_VERSION": "latest"}), patch.object(runtime, "pages", return_value=[{"ref": "refs/tags/tribunal/v115.3.0"}]), patch.object(runtime, "api_json", return_value={"object": {"type": "commit", "sha": "e" * 40}}), patch.object(runtime, "api", return_value=b"archive"), patch.object(runtime, "unpack_plugin"), patch.object(runtime, "read", return_value={"version": "115.2.0"}):
+        with patch.dict(os.environ, {"INPUT_TRIBUNAL_VERSION": "latest"}), patch.object(runtime, "pages", return_value=[{"ref": "refs/tags/tribunal/v116.3.0"}]), patch.object(runtime, "api_json", return_value={"object": {"type": "commit", "sha": "e" * 40}}), patch.object(runtime, "api", return_value=b"archive"), patch.object(runtime, "unpack_plugin"), patch.object(runtime, "read", return_value={"version": "116.0.0"}):
             with self.assertRaisesRegex(ValueError, "requested plugin version"):
                 runtime.resolve(self.job, Path(__file__).resolve().parents[1])
 
-    def plugin_archive(self, version="115.3.0"):
+    def plugin_archive(self, version="116.3.0"):
         files = {
             "plugins/tribunal/.claude-plugin/plugin.json": json.dumps({"version": version}),
             "plugins/tribunal/rust/release.json": json.dumps({"tag": "tribunal-rust-v" + version}),
@@ -96,25 +103,25 @@ class RuntimeTests(unittest.TestCase):
         return buf.getvalue()
 
     def test_exact_and_latest_archives_bind_every_asset_to_commit(self):
-        for requested in ("115.3.0", "latest"):
+        for requested in ("116.3.0", "latest"):
             with self.subTest(requested=requested):
                 action = Path(self.temp.name) / "no-git/actions/tribunal"
                 archive = self.plugin_archive()
-                with patch.dict(os.environ, {"INPUT_TRIBUNAL_VERSION": requested, "ACTION_REF": "tribunal-action-v1"}), patch.object(runtime, "pages", return_value=[{"ref": "refs/tags/tribunal/v115.3.0"}]), patch.object(runtime, "api_json", return_value={"sha": "e" * 40, "object": {"type": "commit", "sha": "e" * 40}}), patch.object(runtime, "api", return_value=archive) as api:
+                with patch.dict(os.environ, {"INPUT_TRIBUNAL_VERSION": requested, "ACTION_REF": "tribunal-action-v1"}), patch.object(runtime, "pages", return_value=[{"ref": "refs/tags/tribunal/v116.3.0"}]), patch.object(runtime, "api_json", return_value={"sha": "e" * 40, "object": {"type": "commit", "sha": "e" * 40}}), patch.object(runtime, "api", return_value=archive) as api:
                     runtime.resolve(self.job, action)
                 api.assert_called_once_with("repos/xmartlabs/agent-skills/tarball/" + "e" * 40, binary=True)
                 selection = runtime.read(self.job / "selection.json")
-                self.assertEqual("115.3.0", selection["version"])
+                self.assertEqual("116.3.0", selection["version"])
                 self.assertEqual("e" * 40, selection["commit"])
-                self.assertEqual("tribunal-rust-v115.3.0", selection["binary"])
+                self.assertEqual("tribunal-rust-v116.3.0", selection["binary"])
                 self.assertIn("selected commit", (Path(selection["plugin"]) / "agents/lens.md").read_text())
                 self.assertNotIn("homosapiens", selection)
                 self.assertFalse((self.job / "source/plugins/homosapiens").exists())
 
     def bundled_checkout(self, root):
         for name, body in {
-            "plugins/tribunal/.claude-plugin/plugin.json": json.dumps({"version": "115.2.0"}),
-            "plugins/tribunal/rust/release.json": json.dumps({"tag": "tribunal-rust-v115.2.0"}),
+            "plugins/tribunal/.claude-plugin/plugin.json": json.dumps({"version": "116.0.0"}),
+            "plugins/tribunal/rust/release.json": json.dumps({"tag": "tribunal-rust-v116.0.0"}),
             "plugins/tribunal/agents/lens.md": "Local lens",
             "plugins/tribunal/methodology/review.md": "Local methodology",
         }.items():
@@ -130,11 +137,11 @@ class RuntimeTests(unittest.TestCase):
                     runtime.resolve(self.job, action)
                 selection = runtime.read(self.job / "selection.json")
                 self.assertEqual(commit, selection["commit"])
-                self.assertEqual("tribunal-rust-v115.2.0", selection["binary"])
+                self.assertEqual("tribunal-rust-v116.0.0", selection["binary"])
                 self.assertEqual(str(action.parent.parent / "plugins/tribunal"), selection["plugin"])
 
     def test_missing_freeze_never_falls_back_to_bundled(self):
-        with patch.dict(os.environ, {"INPUT_TRIBUNAL_VERSION": "115.3.0"}), patch.object(runtime, "api_json", side_effect=ValueError("missing freeze")), self.assertRaisesRegex(ValueError, "missing freeze"):
+        with patch.dict(os.environ, {"INPUT_TRIBUNAL_VERSION": "116.3.0"}), patch.object(runtime, "api_json", side_effect=ValueError("missing freeze")), self.assertRaisesRegex(ValueError, "missing freeze"):
             runtime.resolve(self.job, Path(__file__).resolve().parents[1])
 
     def test_structured_arguments_keep_values_separate(self):

@@ -15,7 +15,7 @@ import tarfile
 import urllib.parse
 
 SOURCE_REPO = "xmartlabs/agent-skills"
-MIN_VERSION = (115, 2, 0)
+MIN_VERSION = (116, 0, 0)
 CHECK_NAME = "Tribunal findings"
 # The engine's `plain_rereview::RAISED_AGAIN`: an earlier finding this run reported again, so it is
 # already counted among this run's findings.
@@ -39,7 +39,7 @@ def semver(value):
         raise ValueError("Tribunal version must be bundled, latest, or a stable x.y.z version")
     version = tuple(map(int, value.split(".")))
     if version < MIN_VERSION:
-        raise ValueError("Tribunal versions before 115.2.0 are not supported by this action")
+        raise ValueError(f"tribunal-version {value} is not supported: this action runs Tribunal 116.0.0 or later. To keep Tribunal 115.x, use tribunal-action-v1.5.7")
     return version
 
 
