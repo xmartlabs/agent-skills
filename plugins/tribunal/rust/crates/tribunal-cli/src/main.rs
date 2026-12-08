@@ -13,7 +13,7 @@ use tribunal_pipeline::context::Runtime;
 
 fn usage() -> ExitCode {
     eprintln!("usage: tribunal --version");
-    eprintln!("usage: tribunal review --pr <n> [--repo <owner/name>] [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post|--no-post]");
+    eprintln!("usage: tribunal review --pr <n> [--repo <owner/name>] [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--no-dependency-sources] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post|--no-post]");
     eprintln!("usage: tribunal post --from <run.json> [--verdict request-changes|comment|approve]");
     eprintln!("usage: tribunal compare --a <file.json> --b <file.json> [--resamples <n>] [--seed <n>] [--json]");
     eprintln!("usage: tribunal corpus collect --repo <owner/name> --checkout <dir> --out <dir> [--source <name>[,<name>...]] [--reviewer <login>] [--marker <text>] [--since <iso date>] [--max-comments <n>] [--json]");
@@ -598,7 +598,7 @@ fn append_plain_row(
 }
 
 async fn review_plain_main(argv: &[String]) -> ExitCode {
-    const USAGE: &str = "usage: tribunal review --pr <n> [--repo <owner/name>] [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post|--no-post]";
+    const USAGE: &str = "usage: tribunal review --pr <n> [--repo <owner/name>] [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--no-dependency-sources] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post|--no-post]";
     let mut args = tribunal_pipeline::plain_parts::PlainArgs {
         pr: String::new(),
         repo: String::new(),
@@ -608,6 +608,7 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         effort: tribunal_pipeline::plain_parts::EFFORT.to_owned(),
         concurrency: 4,
         node_modules: None,
+        dependency_sources: true,
         prior: None,
     };
     let mut out = None;
@@ -622,6 +623,10 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         }
         if a == "--no-post" {
             post = false;
+            continue;
+        }
+        if a == "--no-dependency-sources" {
+            args.dependency_sources = false;
             continue;
         }
         if a == "--preflight" {
@@ -657,7 +662,7 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
                 );
             }
             "--profile" => {
-                eprintln!("tribunal: --profile is not read: the review reads only riskPaths from the repository's profile");
+                eprintln!("tribunal: --profile is not read: the review reads riskPaths and dependencySources from the repository's profile at the base branch");
             }
             flag if LEGACY_VALUED.contains(&flag) => {
                 eprintln!("tribunal: {flag} belongs to the retired lens pipeline; ignored");

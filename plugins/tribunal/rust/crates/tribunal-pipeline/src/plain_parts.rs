@@ -347,6 +347,8 @@ pub struct PlainArgs {
     pub concurrency: usize,
     /// A directory holding an installed `node_modules` to lend the reviewers.
     pub node_modules: Option<std::path::PathBuf>,
+    /// Fetch the source of the Python packages the pull request imports.
+    pub dependency_sources: bool,
     /// The previous review, for a re-review.
     pub prior: Option<crate::plain_rereview::Prior>,
 }
@@ -482,6 +484,90 @@ pub(crate) fn dispatch_row(r: &DispatchResult, label: &str) -> Value {
 /// # Errors
 /// When the pull request cannot be fetched, the pinned checkout cannot be
 /// built, or a reviewer returns no findings.
+/// The Python packages whose source the reviewers can read: those the
+/// profile's `dependencySources` names, or else, from a `uv.lock` or
+/// `requirements.txt` at the root, those the changed Python files import.
+/// Returns the run's row and the note for the prompt; `None` when nothing
+/// applies.
+#[allow(clippy::too_many_arguments)]
+pub async fn dependency_sources(
+    rt: &Runtime,
+    args: &PlainArgs,
+    profile: Option<&Value>,
+    base: &str,
+    files: &[FileDiff],
+    wt: &Path,
+    logs: &mut Vec<String>,
+) -> Option<(Value, String)> {
+    use tribunal_context::dependency_sources as ds;
+    if !args.dependency_sources {
+        return None;
+    }
+    let configured = profile.and_then(|p| p.get("dependencySources"));
+    if let Some(deps) = configured {
+        let problems = tribunal_core::profile::profile_lookup::dependency_sources_problems(deps);
+        if !problems.is_empty() {
+            logs.push(format!(
+                "dependencySources ignored, reviewing without it: {}",
+                problems.join("; ")
+            ));
+            return Some((json!({"invalid": problems}), String::new()));
+        }
+    }
+    let (lockfile, packages, auto) = if let Some((l, p)) = profile.and_then(ds::from_profile) {
+        (l, p, false)
+    } else {
+        let lockfile = ds::auto_lockfile(wt)?;
+        let lock = std::fs::read_to_string(wt.join(lockfile)).ok()?;
+        let names = if ds::is_requirements_file(lockfile) {
+            ds::requirement_names(&lock)
+        } else {
+            ds::lock_names(&lock)
+        };
+        let modules: Vec<String> = files
+            .iter()
+            .filter(|f| {
+                tribunal_core::lang::language_of(&f.path)
+                    .is_some_and(|l| std::ptr::eq(l, &tribunal_core::lang::python::PYTHON))
+            })
+            .filter_map(|f| std::fs::read_to_string(wt.join(&f.path)).ok())
+            .flat_map(|t| ds::imported_modules(&t))
+            .collect();
+        let packages = ds::imported_packages(&modules, &names);
+        if packages.is_empty() {
+            return None;
+        }
+        (lockfile.to_owned(), packages, true)
+    };
+    let base_lock = raw_file(rt, &args.repo, &lockfile, base).await.ok();
+    if base_lock.is_none() {
+        logs.push(format!(
+            "Dependency sources: {lockfile} could not be read at the base branch, so no package is made readable"
+        ));
+    }
+    let (mut row, note) = ds::run(
+        &rt.tools,
+        wt,
+        &lockfile,
+        &packages,
+        &rt.data_dir.join("dependency-sources"),
+        base_lock.as_deref(),
+    )
+    .await;
+    row["auto"] = json!(auto);
+    logs.push(format!(
+        "Dependency sources ({}): {lockfile}, {} package(s) readable, {} skipped",
+        if auto {
+            "from the imports"
+        } else {
+            "from the profile"
+        },
+        row["fetched"].as_array().map_or(0, Vec::len),
+        row["skipped"].as_array().map_or(0, Vec::len)
+    ));
+    Some((row, note))
+}
+
 pub async fn review<A: Agent>(
     agent: &A,
     rt: &Runtime,
@@ -557,6 +643,17 @@ pub async fn review<A: Agent>(
     let base = s(context.get("baseRefName"));
     let profile = repo_profile(rt, &args.repo, &base, logs).await;
     let risk_paths = crate::needs_human::risk_paths(profile.as_ref(), logs);
+    let deps = dependency_sources(
+        rt,
+        args,
+        profile.as_ref(),
+        &base,
+        &files,
+        Path::new(&wt),
+        logs,
+    )
+    .await;
+    let deps_note = deps.as_ref().map(|(_, n)| n.clone()).unwrap_or_default();
     let mut result = run_parts(
         agent,
         rt,
@@ -569,6 +666,7 @@ pub async fn review<A: Agent>(
             &maintainers(rt, &args.repo, &args.pr, logs).await,
         ),
         &diff_path,
+        &deps_note,
         &files,
         &parts,
         Path::new(&wt),
@@ -636,6 +734,7 @@ pub async fn review<A: Agent>(
         "leftOut": left_out(&files),
         "verdict": crate::plain_report::verdict(&findings, rereview.as_ref()),
         "needsHuman": needs_human,
+        "dependencySources": deps.map(|(row, _)| row),
         "report": crate::needs_human::with_note(
             &crate::plain_report::render(&args.pr, &title, &findings, rereview.as_ref()),
             &crate::needs_human::note(&needs_human),
@@ -657,12 +756,17 @@ async fn run_parts<A: Agent>(
     body: &str,
     thread: &str,
     diff_path: &str,
+    deps_note: &str,
     files: &[FileDiff],
     parts: &[Vec<String>],
     wt: &Path,
     logs: &mut Vec<String>,
 ) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>), String> {
     let mut prompt = reviewer_prompt(args, title, body, thread, diff_path);
+    if !deps_note.is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(deps_note);
+    }
     if let Some(nm) = &args.node_modules {
         let src = nm.join("node_modules").canonicalize().map_err(|e| {
             format!(
@@ -959,6 +1063,7 @@ mod tests {
             effort: EFFORT.into(),
             concurrency: 1,
             node_modules: None,
+            dependency_sources: true,
             prior: None,
         };
         let r = request(&args, "part:1".into(), "p".into(), Path::new("."));

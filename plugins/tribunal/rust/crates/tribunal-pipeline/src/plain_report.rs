@@ -323,6 +323,13 @@ pub fn metrics_row(run: &Value, posted: bool, at: &str) -> Value {
             "raised": n["raised"],
             "signals": n["reasons"].as_array().map(|rs| rs.iter().map(|r| r["signal"].clone()).collect::<Vec<_>>()),
         })),
+        "dependencySources": run.get("dependencySources").filter(|d| !d.is_null()).map(|d| serde_json::json!({
+            "auto": d["auto"],
+            "fetched": d["fetched"].as_array().map_or(0, Vec::len),
+            "skipped": d["skipped"].as_array().map_or(0, Vec::len),
+            "invalid": d.get("invalid").is_some(),
+            "seconds": d["seconds"],
+        })),
         "costUsd": run["costUsd"],
     })
 }
@@ -473,6 +480,17 @@ mod tests {
             json!({"raised": true, "signals": ["risk-path-touched"]})
         );
         assert!(!row.to_string().contains("secret/auth.ts"));
+        assert!(row["dependencySources"].is_null());
+        let mut deps = run.clone();
+        deps["dependencySources"] = json!({"lockfile": "uv.lock", "auto": true, "seconds": 1.5,
+            "fetched": [{"name": "boto3", "path": "/home/dev/.data/boto3"}],
+            "skipped": [{"name": "app", "reason": "no-wheel"}]});
+        let row = metrics_row(&deps, false, "t");
+        assert_eq!(
+            row["dependencySources"],
+            json!({"auto": true, "fetched": 1, "skipped": 1, "invalid": false, "seconds": 1.5})
+        );
+        assert!(!row.to_string().contains("/home/dev"));
     }
 
     #[test]
