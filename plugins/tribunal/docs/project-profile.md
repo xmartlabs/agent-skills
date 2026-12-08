@@ -69,3 +69,12 @@ findings, found no more important defects, and cost 18% more. The flag is
 accepted and ignored, so older callers keep working. The reviewer agents a
 person dispatches directly (`code-review-expert` and the others) still read a
 repository's `CLAUDE.md` and `.claude/review-rules.md` when they exist.
+
+## Dependency sources are not read
+
+Tribunal 115.13.0 could fetch the pure-Python wheels of the packages a
+profile's `dependencySources` named, at the versions its lockfile pinned, for
+the reviewers to read. Since 116.0.0 that field is ignored like every field
+other than `riskPaths`, and nothing is fetched. For Node projects,
+`--node-modules` lends the reviewers an installed `node_modules` (see the
+plugin README, "Use").

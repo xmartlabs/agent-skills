@@ -313,6 +313,22 @@ Flags of the earlier engine (`--lenses`, `--refuters`, `--codex` and the rest)
 are accepted and ignored with a warning, so an old workflow keeps running.
 `--preflight` is refused.
 
+**Library source with `--node-modules`.** The review runs on a fresh checkout
+of the pull request's head, with no dependencies installed, so by default a
+reviewer only knows a library from what the model remembers. Point
+`--node-modules` at a directory that holds an installed `node_modules` (your
+own checkout after `npm ci`, say) and tribunal links it into the checkout and
+tells the reviewers to read a library's source or types there when a defect
+depends on how the library behaves, without reviewing `node_modules` itself.
+The installed versions may differ from the ones the pull request pins. A
+directory with no `node_modules` stops the run before any model call; a pull
+request that commits its own `node_modules` keeps it, and the flag is not used.
+The GitHub Action does not offer it. On seven TypeScript pull requests the
+reviewers opened a file under `node_modules` in about 10 of 320 calls, and
+whether it finds more defects has not been measured. There is no equivalent
+for other languages: the Python wheels that 115.13 fetched through the
+profile's `dependencySources` are not fetched since 116.0.0.
+
 `tribunal post --from <run.json> [--verdict request-changes|comment|approve]`
 posts a finished run on the commit it reviewed, with its own verdict unless
 `--verdict` says otherwise. It refuses a run with failed parts, and a run
