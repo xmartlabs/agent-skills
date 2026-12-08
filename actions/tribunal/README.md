@@ -456,7 +456,7 @@ Security).
 | `once` | `true` | Skip a pull request the action already reviewed (a review of its own with tribunal's footer). |
 | `drafts` | `false` | Also review draft pull requests. |
 | `needs-human-label` | empty | Label to add while the review says a person should look at the pull request, and to remove when it does not. It only acts when the profile lists `riskPaths` (see [Needs a person](#needs-a-person)). Must differ from `label`. |
-| `tribunal-version` | `bundled` | Use the action's tested snapshot, `latest`, or a stable exact version starting at `115.2.0`. |
+| `tribunal-version` | `bundled` | Use the action's tested snapshot, `latest`, or a stable exact version starting at `116.0.0` (to keep 115.x, pin the last 1.5 tag in [the release notes](RELEASES.md)). |
 | `verdict` | `comment` | `comment`, `suggested` (the engine's verdict: request changes when a critical finding is open, else comment) or `no-approve` (the same, and dismisses the action's earlier change requests once a review no longer asks for changes). See [Verdicts](#verdicts). |
 | `model` | empty | Override the Claude model; empty inherits the engine's default. |
 | `effort` | empty | `low`, `medium`, `high`, or `max`; empty inherits the engine's default. |

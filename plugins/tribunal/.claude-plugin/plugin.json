@@ -2,7 +2,7 @@
   "name": "tribunal",
   "displayName": "Tribunal",
   "description": "Pull-request review: the diff is split into parts, each read by a plain reviewer with the PR's discussion and the repository's own rules, and a later review re-checks what the earlier one raised.",
-  "version": "115.13.0",
+  "version": "116.0.0",
   "author": {
     "name": "Xmartlabs",
     "url": "https://xmartlabs.com"
