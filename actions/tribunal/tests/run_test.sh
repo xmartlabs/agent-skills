@@ -343,9 +343,9 @@ assert_ok "a pending comment is posted" grep -qF "<!-- tribunal:pending -->" "$F
 assert_ok "it quotes why the post was held" grep -qF "NOT POSTED: duplicate-review gate is held" "$FX/posted-body.md"
 assert_ok "it links the run" grep -qF "https://github.com/acme/web-app/actions/runs/7" "$FX/posted-body.md"
 new_job labeled tribunal; touch "$FX/profile-base"; prepare
-echo '{"skipped":true,"reason":"deployment branch"}' > "$FX/run.json"; review
+echo '{"skipped":true,"reason":"fetch-pr failed"}' > "$FX/run.json"; review
 fallback
-assert_ok "a skipped run says why" grep -qF "**Tribunal skipped** this pull request: deployment branch." "$FX/posted-body.md"
+assert_ok "a skipped run says why" grep -qF "**Tribunal skipped** this pull request: fetch-pr failed." "$FX/posted-body.md"
 assert_fail "a deliberate skip does not ask to retry" grep -qF "label again" "$FX/posted-body.md"
 new_job labeled tribunal; mkdir -p "$(job)"; printf 'lens:1 ok\ntribunal: cannot clone acme/web-app\n' > "$(job)/review.log"
 fallback
@@ -439,9 +439,9 @@ assert_ok "it links the posted review" grep -qF "https://github.com/acme/web-app
 assert_ok "it includes the report" grep -qF "## Peer review: PR #12" "$TMP/summary.md"
 
 new_job labeled tribunal; mkdir -p "$(job)"
-echo '{"skipped":true,"reason":"deployment branch"}' > "$(job)/run.json"
+echo '{"skipped":true,"reason":"fetch-pr failed"}' > "$(job)/run.json"
 summary
-assert_ok "a skipped run is marked as skipped, with its reason" grep -qF "⏭️ skipped: deployment branch" "$TMP/summary.md"
+assert_ok "a skipped run is marked as skipped, with its reason" grep -qF "⏭️ skipped: fetch-pr failed" "$TMP/summary.md"
 
 new_job labeled tribunal; mkdir -p "$(job)"
 echo "NOT POSTED: duplicate-review gate is held" > "$(job)/post.log"
@@ -719,7 +719,7 @@ HRC=on ONSKIP=pending gate >/dev/null
 assert_eq "skip_status_not_posted_for_fork" "0" "$(posted_count)"
 assert_fail "a fork makes no API call" test -s "$FX/gh.log"
 
-new_job opened; mkdir -p "$(job)"; echo '{"skipped":true,"reason":"deployment pull request"}' > "$(job)/run.json"
+new_job opened; mkdir -p "$(job)"; echo '{"skipped":true,"reason":"fetch-pr failed"}' > "$(job)/run.json"
 INPUT_HUMAN_REVIEW_CHECK=on INPUT_HUMAN_REVIEW_ON_SKIP=pending bash "$RUN" human-review-skip > "$TMP/hs.txt" 2>&1; RC=$?
 assert_eq "skip_status_on_engine_skip: the state" "pending" "$(status_field "d['state']" 2>/dev/null)"
 assert_eq "skip_status_on_engine_skip: on the event head" "aaaa1111" "$(cat "$FX/status-sha" 2>/dev/null)"

@@ -328,7 +328,6 @@ review on a small PR, so it was removed.
 | Case | Use instead |
 |---|---|
 | Your own uncommitted working diff | Dispatch the `tribunal:code-review-expert` agent (backend), `tribunal:fe-code-review-expert` (frontend), `tribunal:py-code-review-expert` (Python) or `tribunal:e2e-code-review-expert` (end-to-end tests) |
-| Deployment PRs (base in the profile's `deployBranches`, such as `staging`/`uat`/`production`) | Nothing. Tribunal refuses these |
 
 Tribunal needs an open PR to review: it reads the diff through `gh`, and the
 refutation panel adjudicates findings against a base branch. Uncommitted work has

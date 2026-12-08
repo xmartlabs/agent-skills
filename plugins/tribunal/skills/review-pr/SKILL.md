@@ -2,7 +2,7 @@
 name: review-pr
 metadata:
   internal: true
-description: "Use when reviewing an open pull request in a repo that has a review profile — anyone's, including your own — e.g. \"review PR #1851\" or /tribunal:review-pr <number>. Not for reviewing your own uncommitted working diff (dispatch the `tribunal:code-review-expert`, `tribunal:fe-code-review-expert` or `tribunal:py-code-review-expert` agent for that) and not for deployment PRs (base staging/uat/production). Takes flags for posting, external refuter heads, backlog queueing and metrics — see the quick reference table inside."
+description: "Use when reviewing an open pull request in a repo that has a review profile — anyone's, including your own — e.g. \"review PR #1851\" or /tribunal:review-pr <number>. Not for reviewing your own uncommitted working diff (dispatch the `tribunal:code-review-expert`, `tribunal:fe-code-review-expert` or `tribunal:py-code-review-expert` agent for that). Takes flags for posting, external refuter heads, backlog queueing and metrics — see the quick reference table inside."
 ---
 
 # Tribunal: parallel PR review with adversarial verification
@@ -125,7 +125,7 @@ go on, the first step below reports the same reason.
 3. Read the `--out` file and check its shape before trusting it. It is one of
    exactly three:
 
-   - `{ skipped: true, reason: "..." }`: a deployment PR. Nothing to post or persist.
+   - `{ skipped: true, reason: "..." }`: tribunal could not fetch the pull request. Nothing to post or persist; say why.
    - `{ preflight: true, summary: <object> }`: a `--preflight` dry run. Print the summary and **stop**. If `summary.incrementalFallback` is non-null, say so plainly.
    - `{ report: <non-empty string>, metrics: <object with at least pr, repo and a findings array>, metricsRowVerified: <bool>, metricsRowDetail: <string|null> }`: a reviewed run.
 
