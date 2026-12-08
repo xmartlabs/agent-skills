@@ -1600,6 +1600,7 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         run["verdict"].as_str().unwrap_or("?")
     );
     let failed = run["failedParts"].as_array().map_or(0, Vec::len);
+    let mut posted = false;
     if post && failed == 0 {
         let footer_file = format!(
             "{}/tribunal-plain-footer-{}.md",
@@ -1631,12 +1632,27 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
             cwd: rt.operator.cwd.clone(),
             tmp_dir: PathBuf::from(&rt.tmpdir),
         };
-        let posted = tribunal_context::post_review::run(&post_argv, &rt.tools, &env).await;
-        if posted.code != 0 {
-            eprintln!("tribunal: posting failed: {}", posted.stderr.trim());
+        let out = tribunal_context::post_review::run(&post_argv, &rt.tools, &env).await;
+        if out.code != 0 {
+            eprintln!("tribunal: posting failed: {}", out.stderr.trim());
             return ExitCode::FAILURE;
         }
-        eprintln!("Posted: {}", posted.stdout.trim());
+        eprintln!("Posted: {}", out.stdout.trim());
+        posted = true;
+    }
+    let at = tribunal_context::post_footer::iso_timestamp(std::time::SystemTime::now());
+    let row = tribunal_pipeline::plain_report::metrics_row(&run, posted, &at);
+    let ledger = rt.data_dir.join("plain-metrics.jsonl");
+    let appended = std::fs::create_dir_all(&rt.data_dir).and_then(|()| {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&ledger)?;
+        writeln!(f, "{row}")
+    });
+    if let Err(e) = appended {
+        eprintln!("tribunal: cannot append to {}: {e}", ledger.display());
     }
     if failed > 0 {
         eprintln!("tribunal: {failed} part(s) returned no findings; see failedParts in {path}");

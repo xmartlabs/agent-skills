@@ -202,6 +202,35 @@ pub fn post_flag(verdict: &str) -> &'static str {
     }
 }
 
+/// The ledger row of a plain run: counts and cost, no finding text.
+#[must_use]
+pub fn metrics_row(run: &Value, posted: bool, at: &str) -> Value {
+    let findings = run["findings"].as_array().cloned().unwrap_or_default();
+    let count = |sev: &str| findings.iter().filter(|f| severity(f) == sev).count();
+    let items = prior_items(run.get("rereview"));
+    let status = |st: &str| items.iter().filter(|i| i["status"] == st).count();
+    serde_json::json!({
+        "at": at,
+        "engine": run["engine"],
+        "engineVersion": run["engineVersion"],
+        "repo": run["repo"],
+        "pr": run["pr"],
+        "headSha": run["headSha"],
+        "model": run["model"],
+        "verdict": run["verdict"],
+        "posted": posted,
+        "parts": run["parts"].as_array().map_or(0, Vec::len),
+        "changedLines": run["changedLines"],
+        "findings": {"critical": count("critical"), "important": count("important"), "nit": count("nit")},
+        "rereview": run.get("rereview").filter(|r| !r.is_null()).map(|r| serde_json::json!({
+            "priorSha": r["priorSha"], "fixed": status("fixed"), "stillOpen": status("still-open"),
+            "moot": status("moot"), "verified": r["dispatches"].as_array().map_or(0, Vec::len),
+        })),
+        "failedParts": run["failedParts"].as_array().map_or(0, Vec::len),
+        "costUsd": run["costUsd"],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,6 +309,21 @@ mod tests {
         let p = crate::plain_rereview::parse_marker(&footer(&run)).unwrap();
         assert_eq!(p.findings.len(), 1);
         assert_eq!(p.findings[0]["title"], "still bug");
+    }
+
+    #[test]
+    fn the_metrics_row_counts_without_text() {
+        let run = json!({"engine": "plain-parts", "pr": "7", "parts": [["a"]], "costUsd": 0.5,
+            "verdict": REQUEST_CHANGES, "findings": [f("critical", "secret title"), f("nit", "n")],
+            "failedParts": []});
+        let row = metrics_row(&run, true, "2026-12-07T00:00:00Z");
+        assert_eq!(
+            row["findings"],
+            json!({"critical": 1, "important": 0, "nit": 1})
+        );
+        assert_eq!(row["posted"], true);
+        assert!(row["rereview"].is_null());
+        assert!(!row.to_string().contains("secret title"));
     }
 
     #[test]
