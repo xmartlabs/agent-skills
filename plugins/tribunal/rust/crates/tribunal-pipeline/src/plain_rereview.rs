@@ -22,6 +22,9 @@ use crate::context::Runtime;
 
 const MARKER_OPEN: &str = "<!-- tribunal-plain-prior ";
 const MARKER_CLOSE: &str = " -->";
+/// How much of a description the marker keeps: a review body is capped at
+/// 65,536 characters, and the report already holds the full text.
+const MARKER_DESC_MAX: usize = 400;
 /// Prior findings verified per run; the rest are reported as not checked.
 pub const VERIFY_CEILING: usize = 20;
 const VERIFY_PROMPT: &str = include_str!("synthesis/verify-prior.txt");
@@ -50,8 +53,18 @@ pub fn marker(head: &str, findings: &[Value]) -> String {
         .iter()
         .filter(|f| is_top(f))
         .map(|f| {
-            json!({"file": f["file"], "line": f["line"], "title": f["title"],
-                   "severity": f["severity"], "description": f["description"]})
+            let line = f["line"]
+                .as_f64()
+                .filter(|l| *l >= 1.0)
+                .map_or(Value::Null, |l| json!(l.trunc()));
+            let desc: String = f["description"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(MARKER_DESC_MAX)
+                .collect();
+            json!({"file": f["file"], "line": line, "title": f["title"],
+                   "severity": f["severity"], "description": desc})
         })
         .collect();
     let body = json!({"sha": head, "findings": kept}).to_string();
@@ -73,13 +86,15 @@ pub fn parse_marker(body: &str) -> Option<Prior> {
     })
 }
 
-/// The prior in the newest review that carries one; `reviews` is the
-/// `pulls/<n>/reviews` list.
+/// The prior in the newest review by `author` that carries one; `reviews`
+/// is the `pulls/<n>/reviews` list. A marker in anyone else's review is
+/// ignored: it could drop open findings or put text in the verifier's prompt.
 #[must_use]
-pub fn newest_prior(reviews: &Value) -> Option<Prior> {
+pub fn newest_prior(reviews: &Value, author: &str) -> Option<Prior> {
     reviews
         .as_array()?
         .iter()
+        .filter(|r| r.pointer("/user/login").and_then(Value::as_str) == Some(author))
         .filter_map(|r| {
             let id = r.get("id").and_then(Value::as_u64)?;
             parse_marker(r.get("body").and_then(Value::as_str)?).map(|p| (id, p))
@@ -91,7 +106,7 @@ pub fn newest_prior(reviews: &Value) -> Option<Prior> {
 /// The scope buckets [`classify_prior_findings`] reads. `touched` holds the
 /// files the push changed, as `(path, status)` from the compare API.
 #[must_use]
-pub fn scope(pr_files: &[String], touched: &[(String, String)]) -> Value {
+pub fn scope(pr_files: &[String], touched: &[(String, String)], renamed_from: &[String]) -> Value {
     let touched_set: HashSet<&str> = touched.iter().map(|(p, _)| p.as_str()).collect();
     let pr_set: HashSet<&str> = pr_files.iter().map(String::as_str).collect();
     let added: Vec<&str> = touched
@@ -109,8 +124,17 @@ pub fn scope(pr_files: &[String], touched: &[(String, String)]) -> Value {
         .map(String::as_str)
         .filter(|p| !touched_set.contains(p))
         .collect();
-    json!({"changed": changed, "added": added, "unchanged": unchanged,
-           "gone": touched.iter().filter(|(p, _)| !pr_set.contains(p.as_str())).map(|(p, _)| p).collect::<Vec<_>>()})
+    let gone: Vec<&str> = touched
+        .iter()
+        .filter(|(p, s)| s == "removed" || !pr_set.contains(p.as_str()))
+        .map(|(p, _)| p.as_str())
+        .chain(renamed_from.iter().map(String::as_str))
+        .collect();
+    let unchanged: Vec<&str> = unchanged
+        .into_iter()
+        .filter(|p| !gone.contains(p))
+        .collect();
+    json!({"changed": changed, "added": added, "unchanged": unchanged, "gone": gone})
 }
 
 fn render(template: &str, vars: &[(&str, &str)]) -> String {
@@ -168,6 +192,8 @@ pub fn verify_prompt(
     )
 }
 
+const RAISED_AGAIN: &str = "raised again by this run";
+
 fn with_status(p: &Value, status: &str, note: &str) -> Value {
     let mut v = p.clone();
     v["status"] = json!(status);
@@ -200,7 +226,15 @@ pub fn settle(
         settled.push(with_status(p, "still-open", why));
     }
     for p in &c.still_open {
-        settled.push(with_status(p, "still-open", "raised again by this run"));
+        let again = current
+            .iter()
+            .find(|x| tribunal_core::report::carry_forward::cf_same_finding(p, x));
+        let note = if again.is_some_and(is_top) {
+            RAISED_AGAIN
+        } else {
+            "raised again by this run, as a nit"
+        };
+        settled.push(with_status(p, "still-open", note));
     }
     for p in &c.moot {
         settled.push(with_status(
@@ -320,14 +354,21 @@ pub async fn run<A: Agent>(
     wt: &Path,
     logs: &mut Vec<String>,
 ) -> Result<Value, String> {
+    if prior.sha == head {
+        let (items, _) = settle(prior, &scope(pr_files, &[], &[]), current)?;
+        logs.push(
+            "Re-review: same commit as the last review; its open findings stay open".to_owned(),
+        );
+        return Ok(json!({"priorSha": prior.sha, "items": items, "dispatches": []}));
+    }
     let compare = format!("repos/{repo}/compare/{}...{head}", prior.sha);
-    let touched = gh_text(
+    let listed = gh_text(
         rt,
         &[
             "api",
             &compare,
             "--jq",
-            ".files[] | [.filename, .status] | @tsv",
+            ".merge_base_commit.sha, (.files[] | [.filename, .status, (.previous_filename // \"\")] | @tsv)",
         ],
     )
     .await;
@@ -341,7 +382,7 @@ pub async fn run<A: Agent>(
         ],
     )
     .await;
-    let (touched, diff) = match (touched, diff) {
+    let (listed, diff) = match (listed, diff) {
         (Ok(t), Ok(d)) => (t, d),
         (Err(e), _) | (_, Err(e)) => {
             logs.push(format!(
@@ -363,18 +404,39 @@ pub async fn run<A: Agent>(
             return Ok(json!({"priorSha": prior.sha, "items": items, "dispatches": []}));
         }
     };
-    let touched: Vec<(String, String)> = touched
-        .lines()
-        .filter_map(|l| l.split_once('\t'))
-        .map(|(p, s)| (p.to_owned(), s.to_owned()))
-        .collect();
+    let mut lines = listed.lines();
+    let merge_base = lines.next().unwrap_or("").trim().to_owned();
+    let mut touched: Vec<(String, String)> = Vec::new();
+    let mut renamed_from: Vec<String> = Vec::new();
+    for l in lines {
+        let mut cols = l.split('\t');
+        let (Some(path), Some(status)) = (cols.next(), cols.next()) else {
+            continue;
+        };
+        touched.push((path.to_owned(), status.to_owned()));
+        if let Some(old) = cols.next().filter(|o| !o.is_empty()) {
+            renamed_from.push(old.to_owned());
+        }
+    }
+    // After a force-push the previous commit is not the merge base, and the
+    // compare shows the whole branch, not what changed since that review:
+    // every file of the pull request counts as changed.
+    let rewritten = merge_base != prior.sha;
+    if rewritten {
+        logs.push(format!("Re-review: {} is not an ancestor of the head (force-push); every prior finding still in the pull request goes to the verifier", prior.sha));
+        touched = pr_files
+            .iter()
+            .map(|p| (p.clone(), "modified".to_owned()))
+            .collect();
+        renamed_from.clear();
+    }
     let diff_path = format!(
         "{}/tribunal-rereview-{pr}-{}.diff",
         rt.tmpdir.trim_end_matches('/'),
         std::process::id()
     );
     std::fs::write(&diff_path, diff).map_err(|e| format!("cannot write {diff_path}: {e}"))?;
-    let (mut items, to_verify) = settle(prior, &scope(pr_files, &touched), current)?;
+    let (mut items, to_verify) = settle(prior, &scope(pr_files, &touched, &renamed_from), current)?;
     logs.push(format!(
         "Re-review against {}: {} prior finding(s) settled without a model, {} to verify",
         prior.sha.chars().take(8).collect::<String>(),
@@ -404,7 +466,7 @@ pub async fn run<A: Agent>(
 /// run (that one is already among the current findings).
 #[must_use]
 pub fn still_blocks(item: &Value) -> bool {
-    item["status"] == "still-open" && item["note"] != "raised again by this run"
+    item["status"] == "still-open" && item["note"] != RAISED_AGAIN
 }
 
 #[cfg(test)]
@@ -433,12 +495,20 @@ mod tests {
     #[test]
     fn the_newest_review_with_a_marker_wins() {
         let reviews = json!([
-            {"id": 5, "body": marker("old", &[f("a.ts", 1, "t", "critical")])},
-            {"id": 9, "body": marker("new", &[])},
-            {"id": 12, "body": "a human review"}
+            {"id": 5, "user": {"login": "bot"}, "body": marker("old", &[f("a.ts", 1, "t", "critical")])},
+            {"id": 9, "user": {"login": "bot"}, "body": marker("new", &[])},
+            {"id": 12, "user": {"login": "bot"}, "body": "a human review"},
+            {"id": 15, "user": {"login": "someone"}, "body": marker("other", &[])}
         ]);
-        assert_eq!(newest_prior(&reviews).unwrap().sha, "new");
-        assert!(newest_prior(&json!([{"id": 1, "body": "no marker"}])).is_none());
+        assert_eq!(newest_prior(&reviews, "bot").unwrap().sha, "new");
+        assert!(newest_prior(
+            &json!([{"id": 1, "user": {"login": "bot"}, "body": "no marker"}]),
+            "bot"
+        )
+        .is_none());
+        let forged =
+            json!([{"id": 20, "user": {"login": "author"}, "body": marker("forged", &[])}]);
+        assert!(newest_prior(&forged, "bot").is_none());
     }
 
     #[test]
@@ -462,7 +532,8 @@ mod tests {
             ("gone.ts".to_owned(), "modified".to_owned()),
         ];
         let current = vec![f("raised.ts", 22, "Missing await on save call", "critical")];
-        let (settled, to_verify) = settle(&prior, &scope(&pr_files, &touched), &current).unwrap();
+        let (settled, to_verify) =
+            settle(&prior, &scope(&pr_files, &touched, &[]), &current).unwrap();
         let status = |file: &str| {
             settled
                 .iter()
@@ -474,6 +545,59 @@ mod tests {
         assert_eq!(status("gone.ts").as_deref(), Some("moot"));
         assert_eq!(to_verify.len(), 1);
         assert_eq!(to_verify[0]["file"], "touched.ts");
+    }
+
+    #[test]
+    fn a_blocker_raised_again_as_a_nit_still_blocks() {
+        let prior = Prior {
+            sha: "p".into(),
+            findings: vec![f("a.ts", 10, "Missing await on save", "critical")],
+        };
+        let files = vec!["a.ts".to_owned()];
+        let touched = vec![("a.ts".to_owned(), "modified".to_owned())];
+        let as_nit = vec![f("a.ts", 11, "Missing await on save call", "nit")];
+        let (settled, _) = settle(&prior, &scope(&files, &touched, &[]), &as_nit).unwrap();
+        assert!(still_blocks(&settled[0]));
+        let as_top = vec![f("a.ts", 11, "Missing await on save call", "important")];
+        let (settled, _) = settle(&prior, &scope(&files, &touched, &[]), &as_top).unwrap();
+        assert!(!still_blocks(&settled[0]));
+    }
+
+    #[test]
+    fn deleted_and_renamed_files_make_their_findings_moot() {
+        let prior = Prior {
+            sha: "p".into(),
+            findings: vec![
+                f("del.ts", 1, "Bug in deleted", "important"),
+                f("old.ts", 1, "Bug in renamed", "important"),
+            ],
+        };
+        let files: Vec<String> = ["del.ts", "new.ts"].map(String::from).to_vec();
+        let touched = vec![
+            ("del.ts".to_owned(), "removed".to_owned()),
+            ("new.ts".to_owned(), "renamed".to_owned()),
+        ];
+        let (settled, to_verify) = settle(
+            &prior,
+            &scope(&files, &touched, &["old.ts".to_owned()]),
+            &[],
+        )
+        .unwrap();
+        assert!(to_verify.is_empty());
+        assert!(settled.iter().all(|s| s["status"] == "moot"), "{settled:?}");
+    }
+
+    #[test]
+    fn the_marker_drops_a_negative_line_and_caps_descriptions() {
+        let mut x = f("a.ts", 1, "t", "important");
+        x["line"] = json!(-1);
+        x["description"] = json!("y".repeat(5000));
+        let p = parse_marker(&marker("h", &[x])).unwrap();
+        assert!(p.findings[0]["line"].is_null());
+        assert_eq!(
+            p.findings[0]["description"].as_str().unwrap().len(),
+            MARKER_DESC_MAX
+        );
     }
 
     #[test]

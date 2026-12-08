@@ -329,7 +329,7 @@ pub async fn review<A: Agent>(
     )
     .await;
     let rereview = match (&args.prior, &result) {
-        (Some(prior), Ok((findings, _, failed))) if prior.sha != head && failed.is_empty() => {
+        (Some(prior), Ok((findings, _, failed))) if failed.is_empty() => {
             let pr_files: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
             Some(
                 crate::plain_rereview::run(

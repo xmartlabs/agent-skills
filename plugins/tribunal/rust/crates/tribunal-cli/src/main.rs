@@ -1410,8 +1410,30 @@ fn main() -> ExitCode {
 
 /// `tribunal review-plain`: the plain per-part reviewer. Writes the run as
 /// JSON and the report as markdown; `--post` puts the report on the PR.
+/// Appends a plain run's row to `plain-metrics.jsonl`; a failure is logged.
+fn append_plain_row(
+    rt: &tribunal_pipeline::context::Runtime,
+    run: &serde_json::Value,
+    posted: bool,
+) {
+    let at = tribunal_context::post_footer::iso_timestamp(std::time::SystemTime::now());
+    let row = tribunal_pipeline::plain_report::metrics_row(run, posted, &at);
+    let ledger = rt.data_dir.join("plain-metrics.jsonl");
+    let appended = std::fs::create_dir_all(&rt.data_dir).and_then(|()| {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&ledger)?;
+        writeln!(f, "{row}")
+    });
+    if let Err(e) = appended {
+        eprintln!("tribunal: cannot append to {}: {e}", ledger.display());
+    }
+}
+
 async fn review_plain_main(argv: &[String]) -> ExitCode {
-    const USAGE: &str = "usage: tribunal review-plain --pr <n> --repo <owner/name> [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--out <file>]";
+    const USAGE: &str = "usage: tribunal review-plain --pr <n> --repo <owner/name> [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post]";
     let mut args = tribunal_pipeline::plain_parts::PlainArgs {
         pr: String::new(),
         repo: String::new(),
@@ -1426,6 +1448,7 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
     let mut out = None;
     let mut post = false;
     let mut prior_from: Option<String> = None;
+    let mut prior_author: Option<String> = None;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
         if a == "--post" {
@@ -1452,6 +1475,7 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
             },
             "--node-modules" => args.node_modules = Some(PathBuf::from(v)),
             "--prior" => prior_from = Some(v.clone()),
+            "--prior-author" => prior_author = Some(v.clone()),
             "--out" => out = Some(v.clone()),
             _ => {
                 eprintln!("tribunal: unknown flag {a}\n{USAGE}");
@@ -1467,6 +1491,18 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
     match prior_from.as_deref() {
         None => {}
         Some("auto") => {
+            let author = match prior_author.clone() {
+                Some(a) => a,
+                None => match rt.tools.gh(&["api", "user", "--jq", ".login"], None).await {
+                    Ok(o) if o.code == Some(0) && !o.stdout.trim().is_empty() => {
+                        o.stdout.trim().to_owned()
+                    }
+                    _ => {
+                        eprintln!("tribunal: --prior auto needs the login that posts the reviews; pass --prior-author <login>");
+                        return ExitCode::FAILURE;
+                    }
+                },
+            };
             let path = format!("repos/{}/pulls/{}/reviews", args.repo, args.pr);
             match rt
                 .tools
@@ -1486,6 +1522,7 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
                         .collect();
                     args.prior = tribunal_pipeline::plain_rereview::newest_prior(
                         &serde_json::Value::Array(reviews),
+                        &author,
                     );
                     match &args.prior {
                         Some(p) => eprintln!(
@@ -1520,6 +1557,10 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            if run["failedParts"].as_array().is_some_and(|f| !f.is_empty()) {
+                eprintln!("tribunal: --prior {file} is a run with failed parts; use the last complete run");
+                return ExitCode::FAILURE;
+            }
             let Some(sha) = run["headSha"].as_str() else {
                 eprintln!("tribunal: --prior {file} has no headSha");
                 return ExitCode::FAILURE;
@@ -1610,6 +1651,7 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         if let Err(e) = std::fs::write(&footer_file, tribunal_pipeline::plain_report::footer(&run))
         {
             eprintln!("tribunal: cannot write {footer_file}: {e}");
+            append_plain_row(&rt, &run, false);
             return ExitCode::FAILURE;
         }
         let verdict = run["verdict"].as_str().unwrap_or("");
@@ -1635,25 +1677,13 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         let out = tribunal_context::post_review::run(&post_argv, &rt.tools, &env).await;
         if out.code != 0 {
             eprintln!("tribunal: posting failed: {}", out.stderr.trim());
+            append_plain_row(&rt, &run, false);
             return ExitCode::FAILURE;
         }
         eprintln!("Posted: {}", out.stdout.trim());
         posted = true;
     }
-    let at = tribunal_context::post_footer::iso_timestamp(std::time::SystemTime::now());
-    let row = tribunal_pipeline::plain_report::metrics_row(&run, posted, &at);
-    let ledger = rt.data_dir.join("plain-metrics.jsonl");
-    let appended = std::fs::create_dir_all(&rt.data_dir).and_then(|()| {
-        use std::io::Write as _;
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&ledger)?;
-        writeln!(f, "{row}")
-    });
-    if let Err(e) = appended {
-        eprintln!("tribunal: cannot append to {}: {e}", ledger.display());
-    }
+    append_plain_row(&rt, &run, posted);
     if failed > 0 {
         eprintln!("tribunal: {failed} part(s) returned no findings; see failedParts in {path}");
         return ExitCode::FAILURE;
