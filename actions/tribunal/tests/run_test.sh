@@ -554,7 +554,7 @@ new_job opened
 INPUT_NEEDS_HUMAN_LABEL="needs human" NEEDS_HUMAN=false bash "$RUN" needs-human-label >/dev/null 2>"$TMP/nh.err"
 assert_fail "removing a label that is not there does not warn" grep -q "::warning::" "$TMP/nh.err"
 new_job opened
-INPUT_NEEDS_HUMAN_LABEL="needs human" NEEDS_HUMAN= bash "$RUN" needs-human-label >/dev/null 2>&1
+INPUT_NEEDS_HUMAN_LABEL="needs human" NEEDS_HUMAN='' bash "$RUN" needs-human-label >/dev/null 2>&1
 assert_fail "an empty output leaves labels alone" grep -q "labels" "$FX/gh.log"
 new_job opened; touch "$FX/labels-forbidden"
 OUT="$(INPUT_NEEDS_HUMAN_LABEL="needs human" NEEDS_HUMAN=true bash "$RUN" needs-human-label 2>/dev/null)"; RC=$?

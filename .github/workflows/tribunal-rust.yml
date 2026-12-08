@@ -259,7 +259,7 @@ jobs:
       # stand-in `gh`. The test finds tribunal-test-gh next to its deps/
       # directory, and only tribunal-context's own tests make Cargo build it.
       - run: cargo build --target "$TARGET" -p tribunal-context --bin tribunal-test-gh --locked
-      - run: cargo test --target "$TARGET" -p tribunal-pipeline --test plain_rules_e2e --locked
+      - run: cargo test --target "$TARGET" -p tribunal-pipeline --test plain_profile_e2e --locked
       # Claude Code installed with npm is a claude.cmd launcher the binary
       # reads to find the claude.exe it starts (tribunal-agent's launch.rs).
       # The latest release on purpose: a change to how the package installs

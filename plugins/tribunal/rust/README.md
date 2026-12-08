@@ -47,7 +47,7 @@ ratchet's `EXTENSIONS`.
 | Test | What it covers |
 |---|---|
 | Unit tests in each crate's `src/` | Most behaviour, the review's included: partition, light files, prompt, rules path, thread text, report, verdict, marker, re-review states |
-| `tribunal-pipeline/tests/plain_rules_e2e.rs` | The rules read from the profile at the base branch, through the compiled stand-in `gh` |
+| `tribunal-pipeline/tests/plain_profile_e2e.rs` | The profile and its `riskPaths` read at the base branch, through the compiled stand-in `gh` |
 | `tribunal-pipeline/tests/corpus_read.rs` | `tribunal corpus read` with a scripted agent |
 | `tribunal-cli/tests/subcommands.rs` | `post`, `compare` and `corpus` end to end through the binary, and the retired subcommands refused |
 | `tribunal-agent/tests/claude_child.rs` | `ClaudeAgent` against a stand-in `claude`; `live_haiku_round_trip` calls the real CLI with `TRIBUNAL_LIVE=1` |
@@ -125,7 +125,7 @@ characters.
 
 The `windows` job, on every pull request that touches this directory, runs on
 GitHub's `windows-2025` runner: clippy, the unit tests,
-`tribunal-cli/tests/subcommands.rs`, `tribunal-pipeline/tests/plain_rules_e2e.rs`,
+`tribunal-cli/tests/subcommands.rs`, `tribunal-pipeline/tests/plain_profile_e2e.rs`,
 a Claude Code installed with npm that `launch.rs` has to start, the release
 build, and the launcher downloading the pinned release. The
 `linux-release-build` job runs `scripts/build-linux.sh` on GitHub's
