@@ -15,6 +15,7 @@
 //! `TRIBUNAL_REGEN_GOLDENS=1 cargo test -p tribunal-context --test diff_ledger`.
 
 mod posting;
+use posting::sha256_hex;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -24,7 +25,6 @@ use std::time::{Duration, Instant};
 use posting::*;
 use proptest::prelude::*;
 use serde_json::{json, Value};
-use tribunal_context::harness_version::sha256_hex;
 use tribunal_context::ledger::{self, LedgerEnv};
 
 const GOLDEN: &str = "locate-last-row.json";

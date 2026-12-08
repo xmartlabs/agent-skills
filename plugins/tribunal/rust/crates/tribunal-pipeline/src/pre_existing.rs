@@ -162,25 +162,24 @@ fn unchanged_quote(
     let file = file.as_str();
     // A merged finding keeps each source's quote apart. Only its joined
     // `evidence` carries `[lens] ` tags, read when a row predates the field.
-    let lines: Vec<&str> =
-        match js::get(finding, EVIDENCE_BY_SOURCE).and_then(Value::as_array) {
-            Some(sources) => sources
-                .iter()
-                .filter_map(|e| js::get(e, "evidence").and_then(Value::as_str))
-                .flat_map(str::lines)
-                .collect(),
-            None => {
-                let evidence = js::get(finding, "evidence")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .lines();
-                if js::get(finding, "mergedFrom").is_some() {
-                    evidence.map(without_lens_tag).collect()
-                } else {
-                    evidence.collect()
-                }
+    let lines: Vec<&str> = match js::get(finding, EVIDENCE_BY_SOURCE).and_then(Value::as_array) {
+        Some(sources) => sources
+            .iter()
+            .filter_map(|e| js::get(e, "evidence").and_then(Value::as_str))
+            .flat_map(str::lines)
+            .collect(),
+        None => {
+            let evidence = js::get(finding, "evidence")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .lines();
+            if js::get(finding, "mergedFrom").is_some() {
+                evidence.map(without_lens_tag).collect()
+            } else {
+                evidence.collect()
             }
-        };
+        }
+    };
     let changed = added.get(file);
     let near = js::get(finding, "line")
         .and_then(Value::as_u64)
@@ -697,9 +696,7 @@ diff --git \"a/caf\\303\\251.py\" \"b/caf\\303\\251.py\"\n--- \"a/caf\\303\\251.
         assert!(is_pre_existing_code(&f, &root, &a));
         // Without the field the tags cannot be told from code: the second
         // line loses `[first]` and its rest is also on the added line.
-        f.as_object_mut()
-            .unwrap()
-            .shift_remove(EVIDENCE_BY_SOURCE);
+        f.as_object_mut().unwrap().shift_remove(EVIDENCE_BY_SOURCE);
         assert!(!is_pre_existing_code(&f, &root, &a));
     }
 

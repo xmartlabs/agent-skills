@@ -35,7 +35,6 @@ use tribunal_context::ast_bindings::{self, PARSER};
 use tribunal_context::attention_facts::{self, Added};
 use tribunal_context::blast_radius;
 use tribunal_context::exec::Tools;
-use tribunal_context::harness_version::sha256_hex;
 use tribunal_context::typescript_fallback::{self, TypeScriptFallback};
 
 const BLAST: &str = "rust/crates/tribunal-context/src/js/blast-radius.mjs";

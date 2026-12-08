@@ -12,6 +12,6 @@ pub struct Runtime {
     pub tmpdir: String,
     pub tools: Tools,
     pub operator: OperatorEnv,
-    /// Where `metrics.jsonl` and `inflight-runs.jsonl` live.
+    /// Where `metrics.jsonl` lives.
     pub data_dir: PathBuf,
 }

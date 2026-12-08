@@ -545,7 +545,7 @@ const LEGACY_VALUED: [&str; 14] = [
 
 /// `tribunal review`: the plain per-part reviewer. Writes the run as
 /// JSON and the report as markdown; `--post` puts the report on the PR.
-/// Appends a plain run's row to `plain-metrics.jsonl`; a failure is logged.
+/// Appends a run's row to `metrics.jsonl`; a failure is logged.
 fn append_plain_row(
     rt: &tribunal_pipeline::context::Runtime,
     run: &serde_json::Value,
@@ -553,7 +553,7 @@ fn append_plain_row(
 ) {
     let at = tribunal_context::post_footer::iso_timestamp(std::time::SystemTime::now());
     let row = tribunal_pipeline::plain_report::metrics_row(run, posted, &at);
-    let ledger = rt.data_dir.join("plain-metrics.jsonl");
+    let ledger = rt.data_dir.join("metrics.jsonl");
     let appended = std::fs::create_dir_all(&rt.data_dir).and_then(|()| {
         use std::io::Write as _;
         let mut f = std::fs::OpenOptions::new()

@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 use tribunal_agent::{Agent, DispatchRequest, DispatchResult, Exit};
 use tribunal_context::fetch_pr_context::{fetch_pr_context, FetchOptions};
-use tribunal_context::grounded_typecheck::remove_tree;
+use tribunal_context::head_worktree::remove_tree;
 use tribunal_context::head_worktree::{parse_head_worktree, prepare_head_worktree};
 
 use crate::context::Runtime;

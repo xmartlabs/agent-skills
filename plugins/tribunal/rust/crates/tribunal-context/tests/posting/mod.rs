@@ -19,7 +19,6 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Value};
-use tribunal_context::harness_version::sha256_hex;
 
 use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::TestRunner;
@@ -534,3 +533,8 @@ pub fn run_from(v: &serde_json::Value) -> Run {
         stderr: v["stderr"].as_str().unwrap().to_owned(),
     }
 }
+
+#[path = "../sha256/mod.rs"]
+mod sha256;
+#[allow(unused_imports)]
+pub use sha256::sha256_hex;
