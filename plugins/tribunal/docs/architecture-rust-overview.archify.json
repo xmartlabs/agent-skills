@@ -10,22 +10,16 @@
       "mode": "auto",
       "entries": {
         "frontend": {
-          "label": "Model call: Sonnet"
+          "label": "Model call: Sonnet, through claude -p"
         },
         "backend": {
-          "label": "Deterministic: Rust, node, git, gh"
+          "label": "Deterministic: Rust, git, gh"
         },
         "database": {
-          "label": "Written to disk: what gets measured"
-        },
-        "cloud": {
-          "label": "Model call: Codex or Gemini"
+          "label": "Written to disk"
         },
         "external": {
           "label": "Session, repo or GitHub"
-        },
-        "messagebus": {
-          "label": "Model call: Haiku"
         }
       }
     }
@@ -35,8 +29,7 @@
       "id": "start",
       "type": "external",
       "label": "/tribunal:review-pr",
-      "sublabel": "MODEL · your Claude Code session",
-      "tag": "asks before posting",
+      "sublabel": "MODEL · your session, or the Action",
       "pos": [
         380,
         40
@@ -44,14 +37,14 @@
       "size": [
         300,
         76
-      ]
+      ],
+      "tag": "asks before posting"
     },
     {
       "id": "launch",
       "type": "backend",
       "label": "Find the binary",
       "sublabel": "DETERMINISTIC · bash + gh",
-      "tag": "pinned release, sha256 checked; stops when there is none",
       "pos": [
         380,
         170
@@ -59,14 +52,14 @@
       "size": [
         300,
         76
-      ]
+      ],
+      "tag": "pinned release, sha256 checked"
     },
     {
-      "id": "prepare",
+      "id": "read",
       "type": "backend",
-      "label": "Prepare",
-      "sublabel": "DETERMINISTIC · Rust, git, gh + one haiku call",
-      "tag": "profile, conventions, diff, worktree, callers; SDK source if listed",
+      "label": "Read the pull request",
+      "sublabel": "DETERMINISTIC · Rust, gh, git",
       "pos": [
         380,
         300
@@ -74,14 +67,14 @@
       "size": [
         300,
         76
-      ]
+      ],
+      "tag": "diff, description, discussion; a checkout of the head"
     },
     {
-      "id": "lenses",
-      "type": "frontend",
-      "label": "Lenses",
-      "sublabel": "MODEL · sonnet, N in parallel",
-      "tag": "backend, frontend, e2e or python; over 1,000 lines, 2 to 4 parts",
+      "id": "split",
+      "type": "backend",
+      "label": "Split the diff",
+      "sublabel": "DETERMINISTIC · Rust",
       "pos": [
         380,
         430
@@ -89,14 +82,14 @@
       "size": [
         300,
         76
-      ]
+      ],
+      "tag": "up to 4 parts; lock and generated files left out"
     },
     {
-      "id": "checks",
-      "type": "backend",
-      "label": "Mechanical checks",
-      "sublabel": "DETERMINISTIC · Rust, type check + one haiku call",
-      "tag": "in the diff? quote there? tsc, mypy or pyright? haiku merges repeats",
+      "id": "parts",
+      "type": "frontend",
+      "label": "One reviewer per part",
+      "sublabel": "MODEL · sonnet, in parallel",
       "pos": [
         380,
         560
@@ -104,14 +97,14 @@
       "size": [
         300,
         76
-      ]
+      ],
+      "tag": "reads only; critical, important or nit, each with a quote"
     },
     {
-      "id": "critic",
-      "type": "frontend",
-      "label": "Completeness critic",
-      "sublabel": "MODEL · sonnet",
-      "tag": "audits unnamed files, lens gaps and siblings of the change",
+      "id": "label",
+      "type": "backend",
+      "label": "Pre-existing label",
+      "sublabel": "DETERMINISTIC · Rust",
       "pos": [
         380,
         690
@@ -119,14 +112,14 @@
       "size": [
         300,
         76
-      ]
+      ],
+      "tag": "a finding quoting only lines the PR did not add"
     },
     {
-      "id": "panel",
+      "id": "rereview",
       "type": "frontend",
-      "label": "Refuter panel",
-      "sublabel": "MODEL · sonnet refuters, off by default",
-      "tag": "--refuters, --codex, --gemini or --runtime-confirm; each tries to kill one",
+      "label": "Re-check earlier findings",
+      "sublabel": "MODEL · sonnet, with --prior",
       "pos": [
         380,
         820
@@ -134,29 +127,14 @@
       "size": [
         300,
         76
-      ]
-    },
-    {
-      "id": "outside",
-      "type": "cloud",
-      "label": "Outside vote",
-      "sublabel": "MODEL · Codex or Gemini",
-      "tag": "a second model family",
-      "pos": [
-        40,
-        820
       ],
-      "size": [
-        260,
-        76
-      ]
+      "tag": "fixed, still open or moot, with a quote"
     },
     {
-      "id": "decide",
+      "id": "report",
       "type": "backend",
-      "label": "Tally and verdict",
+      "label": "Report and verdict",
       "sublabel": "DETERMINISTIC · Rust",
-      "tag": "blocks at worth 5; an unread risk path blocks APPROVE",
       "pos": [
         380,
         950
@@ -164,14 +142,14 @@
       "size": [
         300,
         76
-      ]
+      ],
+      "tag": "only critical blocks; important is Should fix"
     },
     {
-      "id": "report",
-      "type": "frontend",
-      "label": "Write the report",
-      "sublabel": "MODEL · sonnet",
-      "tag": "around a verdict it cannot change; flags when a person should look",
+      "id": "post",
+      "type": "backend",
+      "label": "Post",
+      "sublabel": "DETERMINISTIC · gh",
       "pos": [
         380,
         1080
@@ -179,37 +157,8 @@
       "size": [
         300,
         76
-      ]
-    },
-    {
-      "id": "persist",
-      "type": "backend",
-      "label": "Persist",
-      "sublabel": "DETERMINISTIC · Rust",
-      "tag": "self-audit, vote reconciliation",
-      "pos": [
-        380,
-        1210
       ],
-      "size": [
-        300,
-        76
-      ]
-    },
-    {
-      "id": "post",
-      "type": "frontend",
-      "label": "Post",
-      "sublabel": "MODEL · sonnet, then gh",
-      "tag": "composes the review, gh posts it",
-      "pos": [
-        380,
-        1340
-      ],
-      "size": [
-        300,
-        76
-      ]
+      "tag": "on the reviewed commit, with a marker for the next re-review"
     },
     {
       "id": "github",
@@ -218,116 +167,72 @@
       "sublabel": "on the PR",
       "pos": [
         380,
-        1470
+        1210
       ],
       "size": [
         300,
         64
-      ],
-      "tag": "the Action can add a needs-human label and status"
+      ]
     },
     {
-      "id": "m-start",
-      "type": "database",
-      "label": "start marker",
-      "sublabel": "inflight-runs.jsonl",
-      "tag": "a run that never finishes shows up",
+      "id": "rules",
+      "type": "external",
+      "label": "Repository rules",
+      "sublabel": "projectRules at the base branch",
       "pos": [
-        760,
-        300
+        40,
+        560
       ],
       "size": [
         260,
         76
-      ]
-    },
-    {
-      "id": "m-calls",
-      "type": "database",
-      "label": "every model call",
-      "sublabel": "transcript and token usage",
-      "tag": "lenses, questions, critic, refuters, report, post",
-      "pos": [
-        760,
-        430
       ],
-      "size": [
-        260,
-        76
-      ]
+      "tag": "or --rules <file>"
     },
     {
-      "id": "m-votes",
-      "type": "database",
-      "label": "outside vote files",
-      "sublabel": "the vote is read from the file",
+      "id": "prior",
+      "type": "external",
+      "label": "Earlier review",
+      "sublabel": "its hidden marker",
       "pos": [
-        760,
+        40,
         820
       ],
       "size": [
         260,
-        64
-      ]
+        76
+      ],
+      "tag": "the newest by --prior-author"
     },
     {
-      "id": "m-row",
+      "id": "run",
       "type": "database",
-      "label": "metrics row",
-      "sublabel": "metrics.jsonl, run JSON, report",
-      "tag": "cost per call and lens; stage seconds; each question; needsHuman",
+      "label": "run JSON",
+      "sublabel": "--out",
       "pos": [
         760,
-        1210
-      ],
-      "size": [
-        260,
-        76
-      ]
-    },
-    {
-      "id": "m-posted",
-      "type": "database",
-      "label": "row updated",
-      "sublabel": "posted and verdict",
-      "pos": [
-        760,
-        1340
-      ],
-      "size": [
-        260,
-        64
-      ]
-    },
-    {
-      "id": "questions",
-      "type": "messagebus",
-      "label": "Scenario questions",
-      "sublabel": "MODEL · sonnet writes, haiku answers",
-      "tag": "up to 36, each answered alone; --no-scenario-questions turns it off",
-      "pos": [
-        40,
-        430
-      ],
-      "size": [
-        260,
-        76
-      ]
-    },
-    {
-      "id": "rank",
-      "type": "frontend",
-      "label": "Rank findings",
-      "sublabel": "MODEL · sonnet",
-      "tag": "worth 1 to 5; blocks at 5, 4 is Should fix",
-      "pos": [
-        40,
         950
       ],
       "size": [
         260,
         76
-      ]
+      ],
+      "tag": "findings, files left out, failed parts, cost"
+    },
+    {
+      "id": "row",
+      "type": "database",
+      "label": "metrics row",
+      "sublabel": "metrics.jsonl",
+      "pos": [
+        760,
+        1080
+      ],
+      "size": [
+        260,
+        76
+      ],
+      "tag": "counts, re-review, cost; no finding text"
     }
   ],
   "boundaries": [
@@ -337,30 +242,24 @@
       "wraps": [
         "start",
         "launch",
-        "prepare",
-        "lenses",
-        "checks",
-        "critic",
-        "panel",
-        "outside",
-        "decide",
+        "read",
+        "split",
+        "parts",
+        "label",
+        "rereview",
         "report",
-        "persist",
         "post",
         "github",
-        "questions",
-        "rank"
+        "rules",
+        "prior"
       ]
     },
     {
       "kind": "region",
-      "label": "Measured along the way",
+      "label": "Written along the way",
       "wraps": [
-        "m-start",
-        "m-calls",
-        "m-votes",
-        "m-row",
-        "m-posted"
+        "run",
+        "row"
       ]
     }
   ],
@@ -371,62 +270,44 @@
       "to": "launch"
     },
     {
-      "id": "launch-prepare",
+      "id": "launch-read",
       "from": "launch",
-      "to": "prepare"
+      "to": "read"
     },
     {
-      "id": "prepare-lenses",
-      "from": "prepare",
-      "to": "lenses"
+      "id": "read-split",
+      "from": "read",
+      "to": "split"
     },
     {
-      "id": "lenses-checks",
-      "from": "lenses",
-      "to": "checks",
+      "id": "split-parts",
+      "from": "split",
+      "to": "parts",
+      "label": "parts"
+    },
+    {
+      "id": "parts-label",
+      "from": "parts",
+      "to": "label",
       "label": "findings"
     },
     {
-      "id": "checks-critic",
-      "from": "checks",
-      "to": "critic"
-    },
-    {
-      "id": "critic-panel",
-      "from": "critic",
-      "to": "panel",
-      "label": "when the panel runs",
+      "id": "label-rereview",
+      "from": "label",
+      "to": "rereview",
+      "label": "with --prior",
       "variant": "dashed"
     },
     {
-      "id": "outside-panel",
-      "from": "outside",
-      "to": "panel",
-      "label": "vote"
+      "id": "rereview-report",
+      "from": "rereview",
+      "to": "report"
     },
     {
-      "id": "panel-decide",
-      "from": "panel",
-      "to": "decide",
-      "label": "votes"
-    },
-    {
-      "id": "decide-report",
-      "from": "decide",
-      "to": "report",
-      "label": "verdict"
-    },
-    {
-      "id": "report-persist",
+      "id": "report-post",
       "from": "report",
-      "to": "persist"
-    },
-    {
-      "id": "persist-post",
-      "from": "persist",
       "to": "post",
-      "label": "you confirm",
-      "variant": "dashed"
+      "label": "after a yes, or --post"
     },
     {
       "id": "post-github",
@@ -434,56 +315,24 @@
       "to": "github"
     },
     {
-      "id": "prepare-mstart",
-      "from": "prepare",
-      "to": "m-start",
-      "label": "started"
+      "id": "rules-parts",
+      "from": "rules",
+      "to": "parts"
     },
     {
-      "id": "lenses-mcalls",
-      "from": "lenses",
-      "to": "m-calls",
-      "label": "each model call"
+      "id": "prior-rereview",
+      "from": "prior",
+      "to": "rereview"
     },
     {
-      "id": "panel-mvotes",
-      "from": "panel",
-      "to": "m-votes"
+      "id": "report-run",
+      "from": "report",
+      "to": "run"
     },
     {
-      "id": "persist-mrow",
-      "from": "persist",
-      "to": "m-row",
-      "label": "completed"
-    },
-    {
-      "id": "post-mposted",
-      "from": "post",
-      "to": "m-posted"
-    },
-    {
-      "id": "prepare-questions",
-      "from": "prepare",
-      "to": "questions",
-      "label": "beside the lenses"
-    },
-    {
-      "id": "questions-checks",
-      "from": "questions",
-      "to": "checks",
-      "label": "findings"
-    },
-    {
-      "id": "panel-rank",
-      "from": "panel",
-      "to": "rank",
-      "label": "kept findings"
-    },
-    {
-      "id": "rank-decide",
-      "from": "rank",
-      "to": "decide",
-      "label": "worth"
+      "id": "run-row",
+      "from": "run",
+      "to": "row"
     }
   ]
 }
