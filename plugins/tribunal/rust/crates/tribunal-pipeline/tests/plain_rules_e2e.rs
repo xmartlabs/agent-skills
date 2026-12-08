@@ -1,0 +1,133 @@
+//! review's rules come from the profile the repository holds at the base
+//! branch, read through the compiled `tribunal-test-gh`.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+use tribunal_context::exec::Tools;
+use tribunal_context::operator::OperatorEnv;
+use tribunal_pipeline::context::Runtime;
+use tribunal_pipeline::plain_parts::repo_rules;
+
+const REPO: &str = "acme/widgets";
+const RAW: &str = "Accept: application/vnd.github.raw";
+
+fn test_gh() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    exe.parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join(format!("tribunal-test-gh{}", std::env::consts::EXE_SUFFIX))
+}
+
+fn contents(path: &str, stdout: &str, code: i32) -> Value {
+    let api = format!("repos/{REPO}/contents/{path}?ref=main");
+    json!({"args": ["api", "-H", RAW, api], "stdout": stdout,
+           "stderr": if code == 0 { "" } else { "gh: Not Found (HTTP 404)" }, "code": code})
+}
+
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn rules(name: &str, calls: Vec<Value>, base: &str) -> (String, Vec<String>) {
+    let root = std::env::temp_dir().join(format!("tribunal-rules-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let _scratch = Scratch(root.clone());
+    let recordings = root.join("gh.json");
+    std::fs::write(&recordings, json!({ "calls": calls }).to_string()).unwrap();
+    let rt = Runtime {
+        plugin_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."),
+        tmpdir: root.to_string_lossy().into_owned(),
+        tools: Tools {
+            gh: test_gh().to_string_lossy().into_owned(),
+            env: vec![
+                (OsString::from("TRIBUNAL_TEST_GH"), OsString::new()),
+                (OsString::from("GH_RECORDINGS"), recordings.into_os_string()),
+            ],
+            ..Tools::default()
+        },
+        operator: OperatorEnv {
+            review_harness_config: None,
+            home: root.to_string_lossy().into_owned(),
+            cwd: root.clone(),
+        },
+        data_dir: root.join("data"),
+    };
+    let mut logs = Vec::new();
+    let text = repo_rules(&rt, REPO, base, &mut logs).await;
+    (text, logs)
+}
+
+#[tokio::test]
+async fn the_rules_the_profile_names_are_read_at_the_base_branch() {
+    let (text, logs) = rules(
+        "named",
+        vec![
+            contents(
+                ".claude/review-profile.json",
+                r#"{"projectRules": ".claude/review-rules.md"}"#,
+                0,
+            ),
+            contents(".claude/review-rules.md", "Never log a token.\n", 0),
+        ],
+        "main",
+    )
+    .await;
+    assert_eq!(text, "Never log a token.\n");
+    assert_eq!(logs, ["Review rules: .claude/review-rules.md at main"]);
+}
+
+#[tokio::test]
+async fn no_profile_or_no_rules_means_no_rules() {
+    let (text, logs) = rules(
+        "none",
+        vec![contents(".claude/review-profile.json", "", 1)],
+        "main",
+    )
+    .await;
+    assert_eq!(text, "");
+    assert_eq!(
+        logs,
+        ["Review rules: no .claude/review-profile.json at the base branch"]
+    );
+    let (text, logs) = rules(
+        "unnamed",
+        vec![contents(
+            ".claude/review-profile.json",
+            r#"{"reviewer": "backend"}"#,
+            0,
+        )],
+        "main",
+    )
+    .await;
+    assert_eq!(text, "");
+    assert_eq!(
+        logs,
+        ["Review rules: the profile names no projectRules file"]
+    );
+}
+
+#[tokio::test]
+async fn a_rules_path_outside_the_repository_is_not_read() {
+    let (text, logs) = rules(
+        "escape",
+        vec![contents(
+            ".claude/review-profile.json",
+            r#"{"projectRules": "../secrets.md"}"#,
+            0,
+        )],
+        "main",
+    )
+    .await;
+    assert_eq!(text, "");
+    assert_eq!(
+        logs,
+        ["Review rules: ../secrets.md is not a path inside the repository; ignored"]
+    );
+}

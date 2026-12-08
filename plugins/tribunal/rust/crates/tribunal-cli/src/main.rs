@@ -1408,7 +1408,45 @@ fn main() -> ExitCode {
     run()
 }
 
-/// `tribunal review-plain`: the plain per-part reviewer. Writes the run as
+/// Flags of the retired lens pipeline that `review` still accepts, so a
+/// workflow written for it keeps running; each is ignored with a warning.
+const LEGACY_SWITCHES: [&str; 17] = [
+    "--full",
+    "--no-split",
+    "--light-no-logic",
+    "--no-scenario-questions",
+    "--refuters",
+    "--no-refuters",
+    "--no-block-min-worth",
+    "--block-pre-existing",
+    "--bot-comments",
+    "--runtime-confirm",
+    "--codex",
+    "--no-codex",
+    "--gemini",
+    "--no-gemini",
+    "--batch-panels",
+    "--no-batch-panels",
+    "--include-bots",
+];
+const LEGACY_VALUED: [&str; 14] = [
+    "--since",
+    "--lenses",
+    "--lens-mode",
+    "--partition",
+    "--lens-samples",
+    "--scenario-questions",
+    "--question-model",
+    "--block-min-worth",
+    "--context",
+    "--max-panels",
+    "--prior-verify",
+    "--max-agents",
+    "--max-output-tokens",
+    "--findings",
+];
+
+/// `tribunal review`: the plain per-part reviewer. Writes the run as
 /// JSON and the report as markdown; `--post` puts the report on the PR.
 /// Appends a plain run's row to `plain-metrics.jsonl`; a failure is logged.
 fn append_plain_row(
@@ -1433,7 +1471,7 @@ fn append_plain_row(
 }
 
 async fn review_plain_main(argv: &[String]) -> ExitCode {
-    const USAGE: &str = "usage: tribunal review-plain --pr <n> --repo <owner/name> [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post]";
+    const USAGE: &str = "usage: tribunal review --pr <n> --repo <owner/name> [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--rules <file>] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post|--no-post]";
     let mut args = tribunal_pipeline::plain_parts::PlainArgs {
         pr: String::new(),
         repo: String::new(),
@@ -1444,6 +1482,7 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         concurrency: 4,
         node_modules: None,
         prior: None,
+        rules: None,
     };
     let mut out = None;
     let mut post = false;
@@ -1453,6 +1492,18 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
     while let Some(a) = it.next() {
         if a == "--post" {
             post = true;
+            continue;
+        }
+        if a == "--no-post" {
+            post = false;
+            continue;
+        }
+        if a == "--preflight" {
+            eprintln!("tribunal: --preflight belonged to the retired lens pipeline; a review has no dry run");
+            return ExitCode::FAILURE;
+        }
+        if LEGACY_SWITCHES.contains(&a.as_str()) {
+            eprintln!("tribunal: {a} belongs to the retired lens pipeline; ignored");
             continue;
         }
         let Some(v) = it.next() else {
@@ -1474,6 +1525,19 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
                 }
             },
             "--node-modules" => args.node_modules = Some(PathBuf::from(v)),
+            "--rules" => match std::fs::read_to_string(v) {
+                Ok(text) => args.rules = Some(text),
+                Err(e) => {
+                    eprintln!("tribunal: cannot read --rules {v}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            },
+            "--profile" => {
+                eprintln!("tribunal: --profile is not read: the review reads only the rules file the profile names");
+            }
+            flag if LEGACY_VALUED.contains(&flag) => {
+                eprintln!("tribunal: {flag} belongs to the retired lens pipeline; ignored");
+            }
             "--prior" => prior_from = Some(v.clone()),
             "--prior-author" => prior_author = Some(v.clone()),
             "--out" => out = Some(v.clone()),
@@ -1695,8 +1759,7 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
 async fn run() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {
-        Some("review") => {}
-        Some("review-plain") => return review_plain_main(&argv[1..]).await,
+        Some("review" | "review-plain") => return review_plain_main(&argv[1..]).await,
         Some("post") => return post_main(&argv[1..]).await,
         Some("panel") => return panel_main(&argv[1..]).await,
         Some("selfcheck") => return selfcheck_main(&argv[1..]).await,
