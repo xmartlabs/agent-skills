@@ -1,8 +1,9 @@
 //! The report and verdict of a plain review, built from the findings alone:
 //! no model reads or reorders them. Critical and important findings are listed
 //! in full; nits are folded, with their count in the summary line. A finding
-//! about code the pull request did not change (`preExistingCode`) never
-//! blocks and is folded in a section of its own.
+//! about code the pull request did not change (`preExistingCode`) is labelled
+//! so and counted apart, and blocks like any other: the mark reads lines, and
+//! a pull request can break old lines it did not touch.
 
 use serde_json::Value;
 
@@ -87,12 +88,12 @@ fn since_last(rereview: &Value) -> String {
     out
 }
 
-/// `REQUEST_CHANGES` when any finding on changed code is critical or
-/// important, or a prior one is still open, else
+/// `REQUEST_CHANGES` when any finding is critical or important, or a prior
+/// one is still open, else
 /// `COMMENT`: a review never approves on its own.
 #[must_use]
 pub fn verdict(findings: &[Value], rereview: Option<&Value>) -> &'static str {
-    if findings.iter().any(|f| rank(f) < 2 && !is_pre_existing(f))
+    if findings.iter().any(|f| rank(f) < 2)
         || prior_items(rereview)
             .iter()
             .any(crate::plain_rereview::still_blocks)
@@ -123,8 +124,13 @@ fn item(f: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
+    let old = if is_pre_existing(f) {
+        ", on code this pull request did not change"
+    } else {
+        ""
+    };
     format!(
-        "- **{title}** ({}), {}\n\n  {}\n",
+        "- **{title}** ({}), {}{old}\n\n  {}\n",
         severity(f),
         place(f),
         desc.replace('\n', "\n  ")
@@ -136,8 +142,6 @@ fn item(f: &Value) -> String {
 pub fn render(pr: &str, title: &str, findings: &[Value], rereview: Option<&Value>) -> String {
     let mut sorted: Vec<&Value> = findings.iter().collect();
     sorted.sort_by_key(|f| rank(f));
-    let (old, sorted): (Vec<&Value>, Vec<&Value>) =
-        sorted.into_iter().partition(|f| is_pre_existing(f));
     let (top, nits): (Vec<&Value>, Vec<&Value>) = sorted.into_iter().partition(|f| rank(f) < 2);
     let critical = top.iter().filter(|f| rank(f) == 0).count();
     let mut out = format!("## Review: PR #{pr}, {}\n\n", one_line(title));
@@ -151,13 +155,9 @@ pub fn render(pr: &str, title: &str, findings: &[Value], rereview: Option<&Value
         },
         top.len() - critical,
         nits.len(),
-        if old.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "; {} on code this pull request did not change, which does not block",
-                old.len()
-            )
+        match findings.iter().filter(|f| is_pre_existing(f)).count() {
+            0 => String::new(),
+            n => format!("; {n} of them on code this pull request did not change"),
         }
     ));
     if let Some(r) = rereview {
@@ -178,17 +178,6 @@ pub fn render(pr: &str, title: &str, findings: &[Value], rereview: Option<&Value
             nits.len()
         ));
         for f in &nits {
-            out.push_str(&item(f));
-            out.push('\n');
-        }
-        out.push_str("</details>\n");
-    }
-    if !old.is_empty() {
-        out.push_str(&format!(
-            "\n<details>\n<summary>{} finding(s) on code this pull request did not change</summary>\n\nThe quoted lines are all older than this pull request and it does not newly call them. They do not block; consider a separate ticket.\n\n",
-            old.len()
-        ));
-        for f in &old {
             out.push_str(&item(f));
             out.push('\n');
         }
@@ -237,12 +226,7 @@ pub fn post_flag(verdict: &str) -> &'static str {
 #[must_use]
 pub fn metrics_row(run: &Value, posted: bool, at: &str) -> Value {
     let findings = run["findings"].as_array().cloned().unwrap_or_default();
-    let count = |sev: &str| {
-        findings
-            .iter()
-            .filter(|f| severity(f) == sev && !is_pre_existing(f))
-            .count()
-    };
+    let count = |sev: &str| findings.iter().filter(|f| severity(f) == sev).count();
     let flagged = |field: &str| {
         findings
             .iter()
@@ -371,27 +355,26 @@ mod tests {
     }
 
     #[test]
-    fn pre_existing_findings_never_block_and_fold_apart() {
+    fn pre_existing_findings_are_labelled_and_still_block() {
         let mut old = f("critical", "old bug");
         old["preExistingCode"] = json!(true);
         let mut called = f("important", "newly called");
         called["newlyCalledCode"] = json!(true);
-        assert_eq!(verdict(&[old.clone(), f("nit", "n")], None), COMMENT);
         assert_eq!(
-            verdict(&[old.clone(), called.clone()], None),
+            verdict(&[old.clone(), f("nit", "n")], None),
             REQUEST_CHANGES
         );
         let r = render("7", "t", &[old.clone(), f("nit", "n")], None);
-        assert!(r.contains("**Verdict: nothing blocks.** 0 critical, 0 important, 1 nit; 1 on code this pull request did not change, which does not block."));
-        let section = r
-            .find("1 finding(s) on code this pull request did not change")
-            .unwrap();
-        assert!(r.find("old bug").unwrap() > section);
+        assert!(r.contains("**Verdict: request changes.** 1 critical, 0 important, 1 nit; 1 of them on code this pull request did not change."));
+        assert!(r.contains(
+            "- **old bug** (critical), `src/a.ts:12`, on code this pull request did not change"
+        ));
+        assert!(r.find("old bug").unwrap() < r.find("<details>").unwrap());
         let run = json!({"findings": [old.clone(), called, f("nit", "n")], "parts": []});
         let row = metrics_row(&run, false, "t");
         assert_eq!(
             row["findings"],
-            json!({"critical": 0, "important": 1, "nit": 1})
+            json!({"critical": 1, "important": 1, "nit": 1})
         );
         assert_eq!(row["preExisting"], 1);
         assert_eq!(row["newlyCalled"], 1);
@@ -399,7 +382,7 @@ mod tests {
             &json!({"headSha": "h", "findings": [old]}),
         ))
         .unwrap();
-        assert!(p.findings.is_empty());
+        assert_eq!(p.findings.len(), 1);
     }
 
     #[test]

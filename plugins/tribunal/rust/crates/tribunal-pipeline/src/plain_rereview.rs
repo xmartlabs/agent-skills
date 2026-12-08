@@ -37,17 +37,11 @@ pub struct Prior {
     pub findings: Vec<Value>,
 }
 
-fn is_top_severity(f: &Value) -> bool {
+fn is_top(f: &Value) -> bool {
     matches!(
         f.get("severity").and_then(Value::as_str),
         Some("critical" | "important")
     )
-}
-
-/// A finding the marker carries: critical or important, and not about code
-/// the pull request did not change.
-fn is_top(f: &Value) -> bool {
-    is_top_severity(f) && !crate::plain_report::is_pre_existing(f)
 }
 
 /// The hidden line a posted review carries so the next run can find its
@@ -235,15 +229,10 @@ pub fn settle(
         let again = current
             .iter()
             .find(|x| tribunal_core::report::carry_forward::cf_same_finding(p, x));
-        // Raised again as a blocker on changed code: this run's finding
-        // blocks instead. Raised again as a nit, or on code this pull request
-        // did not change, it does not block, so the prior keeps blocking.
-        let note = match again {
-            Some(a) if is_top(a) => RAISED_AGAIN,
-            Some(a) if is_top_severity(a) => {
-                "raised again by this run, on code this pull request did not change"
-            }
-            _ => "raised again by this run, as a nit",
+        let note = if again.is_some_and(is_top) {
+            RAISED_AGAIN
+        } else {
+            "raised again by this run, as a nit"
         };
         settled.push(with_status(p, "still-open", note));
     }
@@ -572,14 +561,6 @@ mod tests {
         let as_top = vec![f("a.ts", 11, "Missing await on save call", "important")];
         let (settled, _) = settle(&prior, &scope(&files, &touched, &[]), &as_top).unwrap();
         assert!(!still_blocks(&settled[0]));
-        let mut on_old_code = f("a.ts", 11, "Missing await on save call", "important");
-        on_old_code["preExistingCode"] = json!(true);
-        let (settled, _) = settle(&prior, &scope(&files, &touched, &[]), &[on_old_code]).unwrap();
-        assert!(still_blocks(&settled[0]), "{}", settled[0]);
-        assert_eq!(
-            settled[0]["note"],
-            "raised again by this run, on code this pull request did not change"
-        );
     }
 
     #[test]
