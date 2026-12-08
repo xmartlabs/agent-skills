@@ -1,5 +1,8 @@
 # Tribunal CI parity design
 
+> Historical: written for the retired lens engine. The current inputs and behaviour are in
+> [action.yml](../../action.yml) and the [README](../../README.md).
+
 ## Ownership
 
 Keep `run.sh` as the composite action's orchestration boundary. Use Python

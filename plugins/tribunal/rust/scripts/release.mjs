@@ -18,6 +18,7 @@
 //
 // Usage:
 //   node rust/scripts/release.mjs             # run the gate, print the verdict
+//   node rust/scripts/release.mjs --harness-id   # print the harness id and exit
 //   node rust/scripts/release.mjs --record --tag tribunal/v115.1.0 --notes-file <path>
 //
 // Exits non-zero if anything in the battery is red. `--record` on a red gate is
@@ -48,6 +49,30 @@ import { HARNESS_DATA, RELEASES_PATH } from "./gate-paths.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLAUDE = resolve(HERE, "..", "..");
+
+// The plugin's harness id: the first 12 hex digits of the SHA-256 of the
+// `path:sha` lines of every file that can change what a review does, sorted
+// as Array.prototype.sort sorts them. `--harness-id` prints it and exits
+// before any other check, so release.sh can name it on any machine.
+function harnessSurface() {
+  const files = [
+    ["skills/review-pr", ".md"],
+    ["agents", ".md"],
+    ["methodology", ".md"],
+  ].flatMap(([dir, ext]) => (existsSync(join(CLAUDE, dir)) ? walk(join(CLAUDE, dir)).filter((f) => f.endsWith(ext)) : []));
+  const list = files
+    .map((f) => ({
+      path: relative(CLAUDE, f).split(sep).join("/"),
+      sha: createHash("sha256").update(readFileSync(f)).digest("hex"),
+    }))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const manifest = list.map((e) => `${e.path}:${e.sha}`).join("\n");
+  return { id: `pr-harness-${createHash("sha256").update(manifest).digest("hex").slice(0, 12)}`, entries: list };
+}
+if (process.argv.includes("--harness-id")) {
+  console.log(harnessSurface().id);
+  process.exit(0);
+}
 const record = process.argv.includes("--record");
 const argValue = (name) => {
   const prefixed = process.argv.find((a) => a.startsWith(`--${name}=`));
@@ -239,17 +264,7 @@ function pinCheck() {
   }
 }
 
-// The plugin's harness id, from the binary's `harness-version --manifest`: the
-// id on the first line, then one `<sha>  <path>` line per file.
-const { id, entries } = (() => {
-  const [first, ...rest] = execFileSync("bash", [join(CLAUDE, "bin", "tribunal-engine"), "run", "--", "harness-version", "--manifest"], {
-    env: { ...process.env, TRIBUNAL_PLUGIN_ROOT: CLAUDE },
-    encoding: "utf8",
-  })
-    .trim()
-    .split("\n");
-  return { id: first.trim(), entries: rest.map((l) => ({ path: l.trim().split(/\s+/)[1] })) };
-})();
+const { id, entries } = harnessSurface();
 // The battery has its own id because the row's central claim is about the
 // battery, and the harness hash never covered it: `pr-harness-4af7ff70ff8e` is
 // the same id `main` carried while `replay-embedded-bash` was red, so "green at

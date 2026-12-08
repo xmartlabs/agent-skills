@@ -4,7 +4,7 @@ Back to the [Tribunal README](../README.md).
 
 ## What `tribunal compare` answers
 
-Candidate generation varies between identical runs, so one run per arm is not a
+Findings vary between identical runs, so one run per arm is not a
 measurement, and a difference between two small batches is often noise.
 `tribunal compare` takes the observations of two arms and says whether B did
 better than A outside that noise, or the difference is too small to tell. It
@@ -45,13 +45,13 @@ needs at least one of them. `health` is optional.
   reading the findings.
 - `cost` is the cost of one run, in any unit, zero or more. **Both arms must
   price their runs the same way.** The command cannot tell otherwise.
-- `health` says what went wrong in a run outside the model's judgement, from
-  its metrics row: `lensFailures` is how many lens dispatches returned no
-  answer (`lensFailures` in the row), `budgetGaps` how many surfaces a lens
-  left unread for budget (`lensNotReachedKinds.budget`). Both default to 0.
-  A run with a lens failure is left out of recall, because its misses are the
-  infrastructure's; its cost stays. Runs with budget gaps are kept and counted
-  in the notes, since a miss there may be a file no lens read.
+- `health` says what went wrong in a run outside the model's judgement:
+  `lensFailures` is how many reviewer dispatches returned no answer
+  (`failedParts` in a `tribunal review` row), `budgetGaps` how many files a run
+  left unread for budget (the plain engine records none). Both default to 0. A run with a reviewer
+  failure is left out of recall, because its misses are the infrastructure's;
+  its cost stays. Runs with budget gaps are kept and counted in the notes,
+  since a miss there may be a file no reviewer read.
 
 Only what both arms saw is compared: units present in both files, and within
 them the items present in both. What was left out is counted in the notes.
@@ -126,7 +126,8 @@ To start a corpus from your repository's history, see [Building a corpus](corpus
 
 Three of those tools would help anyone with a corpus of their own:
 
-- turning `metrics.jsonl` rows and a corpus into the two observation files;
+- turning the runs' JSON files (`--out`) and a corpus into the two observation
+  files;
 - checking, before paying for runs, that each labelled defect is in the code a
   pinned run reviews;
 - pass@k per defect, to see what a second or third run adds.

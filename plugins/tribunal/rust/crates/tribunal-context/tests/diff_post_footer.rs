@@ -18,6 +18,7 @@
 //! `TRIBUNAL_REGEN_GOLDENS=1 cargo test -p tribunal-context --test diff_post_footer`.
 
 mod posting;
+use posting::sha256_hex;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -28,7 +29,6 @@ use posting::*;
 use proptest::prelude::*;
 use regex::Regex;
 use serde_json::{json, Value};
-use tribunal_context::harness_version::sha256_hex;
 use tribunal_context::ledger::LedgerEnv;
 use tribunal_context::post_footer;
 

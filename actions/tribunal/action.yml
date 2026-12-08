@@ -1,8 +1,7 @@
 name: Tribunal review
 description: >-
-  Runs the tribunal adversarial review on a pull request and posts its report.
-  Independent reviewers read the diff, every serious finding faces a panel that tries to disprove
-  it, and only the survivors are reported.
+  Runs the tribunal review on a pull request and posts its report. The diff is split into parts,
+  each part gets its own reviewer, and a later review re-checks what the earlier one found.
 author: Xmartlabs
 
 inputs:
@@ -21,23 +20,11 @@ inputs:
       Token for reading the pull request and posting the review. The job needs
       `pull-requests: write` for it.
     default: ${{ github.token }}
-  conventions-token:
-    description: >-
-      Optional read-only token for the repos a profile's `conventionSources` and `crossRepoAnchors`
-      name. Fine-grained, with `Contents: read` on those repos. Empty reads them with `github-token`.
-      `github-token` keeps everything on the reviewed repo, including posting. Store it as a secret.
-    default: ''
   label:
     description: >-
       Adding this label forces a review, ignoring `drafts`, `paths` and `once`; another label skips.
       The action removes it when it ends, so adding it again starts a new review.
     default: tribunal
-  needs-human-label:
-    description: >-
-      Label to add while the review says a person should look at the pull request, and to remove
-      when it does not. Empty (default) leaves labels alone. Must differ from `label`. Needs
-      Tribunal 115.13.0 or later and `pull-requests: write`.
-    default: ''
   paths:
     description: >-
       Review only when a changed file matches one of these globs, one per line (`*` also crosses
@@ -51,35 +38,21 @@ inputs:
   drafts:
     description: Also review draft pull requests. The label reviews drafts either way.
     default: 'false'
-  reviewer:
+  needs-human-label:
     description: >-
-      `frontend`, `backend`, `python` or `e2e`: the reviewer kind used when the repository has no
-      `.claude/review-profile.json` of its own.
-    default: frontend
+      Label to add while the review says a person should look at the pull request, and to remove
+      when it does not. It only acts when the profile lists `riskPaths`. Empty (default) leaves
+      labels alone. Must differ from `label`.
+    default: ''
   tribunal-version:
     description: 'Tribunal freeze to run: bundled, latest stable Tribunal freeze, or an exact x.y.z version (115.2.0+).'
     default: 'bundled'
   verdict:
     description: >-
-      `comment` (default) always posts a comment; `suggested` posts the engine's verdict, approvals
-      included; `no-approve` posts a change request when the engine asks for one and a comment
-      otherwise, and dismisses the action's earlier change request once a review no longer asks for one.
+      `comment` (default) always posts a comment; `suggested` posts the engine's verdict (a change
+      request when a critical finding is open, a comment otherwise); `no-approve` does the same and
+      also dismisses the action's earlier change request once a review no longer asks for one.
     default: 'comment'
-  review-mode:
-    description: 'full (default), or incremental using a verified compatible baseline artifact.'
-    default: 'full'
-  codex:
-    description: 'Enable the optional Codex refuter. Requires openai-api-key.'
-    default: 'false'
-  openai-api-key:
-    description: 'OpenAI API key for Codex. Store as a secret; only used when codex is true.'
-    default: ''
-  codex-model:
-    description: 'Optional Codex refuter model; empty uses the engine default.'
-    default: ''
-  bot-comments:
-    description: 'Also vet existing bot comments; may increase review cost.'
-    default: 'false'
   model:
     description: 'Claude model override; empty uses the engine default.'
     default: ''
@@ -87,63 +60,38 @@ inputs:
     description: 'Reasoning effort override: low, medium, high or max; empty uses the engine default.'
     default: ''
   concurrency:
-    description: 'Positive maximum concurrent Claude dispatches; empty uses the engine default.'
-    default: ''
-  max-panels:
-    description: 'Positive panel budget; empty uses the engine default.'
-    default: ''
-  max-agents:
-    description: 'Positive agent budget; empty uses the engine default.'
-    default: ''
-  max-output-tokens:
-    description: 'Positive output-token budget; empty uses the engine default.'
-    default: ''
-  prior-verify:
-    description: 'Positive prior-finding verification limit; empty uses the engine default.'
-    default: ''
-  lens-samples:
-    description: >-
-      Independent samples per lens, 1 to 4; empty uses the engine default. The README's input
-      table has the measured cost of `2` and when to use it.
-    default: ''
-  typecheck-dir:
-    description: >-
-      A checkout of the reviewed repository with its dependencies installed (for TypeScript,
-      `node_modules`, plus a generated Prisma client where the repository uses Prisma), relative to
-      the workspace or absolute. The grounded typecheck takes the packages and the `tsconfig` from
-      it and types the pull request's head in a tree of its own. Empty skips the typecheck, and the
-      review says so.
+    description: 'Positive maximum of reviewers running at once; empty uses the engine default.'
     default: ''
   findings-check:
     description: >-
       `off` (default), `inform` or `enforce`. Other than `off`, a posted review also leaves a
       "Tribunal findings" commit status on the reviewed commit with the count of open blocking and
       should-fix findings: `inform` keeps it green and says the count is not enforced, `enforce`
-      marks it failed when any is open. Needs `statuses: write`; without it the review still posts
-      and the summary says the status is missing.
+      marks it failed when a blocking finding is open. Needs `statuses: write`; without it the
+      review still posts and the summary says the status is missing.
     default: 'off'
   human-review-check:
     description: >-
       `off` (default) or `on`. When `on`, a posted review also leaves a "Tribunal human review"
       commit status on the reviewed commit: pending while the review says a person should look at
-      the pull request, success when it does not. Needs Tribunal 115.13.0 or later and
+      the pull request, success when it does not or when the profile lists no `riskPaths`. Needs
       `statuses: write`; without it the review still posts and the job logs a warning. A commit
       the action does not review gets the status `human-review-on-skip` says.
     default: 'off'
   human-review-on-skip:
     description: >-
       The "Tribunal human review" status on a commit the action does not review (skipped by
-      `drafts`, `paths`, `once`, a missing Claude credential or the engine), when
-      `human-review-check` is `on`. `carry` (default) copies the status of the push's previous head
-      (force-pushes included), else of the commit the action last reviewed, else of the newest
-      earlier commit, or sets success when none has one; `success` marks it not reviewed;
-      `pending` asks for a person. Not set on fork pull requests or for a label change.
+      `drafts`, `paths`, `once` or a missing Claude credential), when `human-review-check` is
+      `on`. `carry` (default) copies the status of the push's previous head (force-pushes
+      included), else of the commit the action last reviewed, else of the newest earlier commit,
+      or sets success when none has one; `success` marks it not reviewed; `pending` asks for a
+      person. Not set on fork pull requests or for a label change.
     default: 'carry'
   upload-run:
     description: >-
-      Upload the run record, the report and the logs as a workflow artifact. Never on a public
-      repository (or one whose visibility the event does not state): they can quote code, and that
-      repository's artifacts can be downloaded by anyone signed in.
+      Upload the run record and the logs as a workflow artifact. Never on a public repository (or
+      one whose visibility the event does not state): they can quote code, and that repository's
+      artifacts can be downloaded by anyone signed in.
     default: 'true'
   upload-transcripts:
     description: >-
@@ -156,13 +104,13 @@ outputs:
     description: '`true` when the review was posted.'
     value: ${{ steps.post.outcome == 'success' }}
   blocking:
-    description: Open blocking findings after the review; empty when `findings-check` is `off` or they could not be counted.
+    description: Open blocking (critical) findings after the review; empty when `findings-check` is `off` or they could not be counted.
     value: ${{ steps.findings.outputs.blocking }}
   should-fix:
-    description: Open should-fix findings after the review; empty when `findings-check` is `off` or they could not be counted.
+    description: Open should-fix (important) findings after the review; empty when `findings-check` is `off` or they could not be counted.
     value: ${{ steps.findings.outputs.should-fix }}
   needs-human:
-    description: '`true` when the review raised needsHuman, `false` when it did not, empty when no review ran or the engine predates 115.13.0.'
+    description: '`true` when the review says a person should look at the pull request, `false` when it does not, empty when no review ran or the profile lists no `riskPaths`.'
     value: ${{ steps.needs-human.outputs.needs-human }}
   approval:
     description: >-
@@ -209,36 +157,17 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
-        HAS_CONVENTIONS_TOKEN: ${{ inputs.conventions-token != '' }}
-        INPUT_LABEL: ${{ inputs.label }}
-        INPUT_NEEDS_HUMAN_LABEL: ${{ inputs.needs-human-label }}
-        INPUT_REVIEWER: ${{ inputs.reviewer }}
         INPUT_TRIBUNAL_VERSION: ${{ inputs.tribunal-version }}
         INPUT_VERDICT: ${{ inputs.verdict }}
-        INPUT_REVIEW_MODE: ${{ inputs.review-mode }}
-        INPUT_CODEX: ${{ inputs.codex }}
-        INPUT_OPENAI_API_KEY: ${{ inputs.openai-api-key }}
-        INPUT_CODEX_MODEL: ${{ inputs.codex-model }}
-        INPUT_BOT_COMMENTS: ${{ inputs.bot-comments }}
         INPUT_FINDINGS_CHECK: ${{ inputs.findings-check }}
         INPUT_HUMAN_REVIEW_CHECK: ${{ inputs.human-review-check }}
         INPUT_HUMAN_REVIEW_ON_SKIP: ${{ inputs.human-review-on-skip }}
+        INPUT_LABEL: ${{ inputs.label }}
+        INPUT_NEEDS_HUMAN_LABEL: ${{ inputs.needs-human-label }}
         INPUT_MODEL: ${{ inputs.model }}
         INPUT_EFFORT: ${{ inputs.effort }}
         INPUT_CONCURRENCY: ${{ inputs.concurrency }}
-        INPUT_MAX_PANELS: ${{ inputs.max-panels }}
-        INPUT_MAX_AGENTS: ${{ inputs.max-agents }}
-        INPUT_MAX_OUTPUT_TOKENS: ${{ inputs.max-output-tokens }}
-        INPUT_PRIOR_VERIFY: ${{ inputs.prior-verify }}
-        INPUT_LENS_SAMPLES: ${{ inputs.lens-samples }}
       run: bash "$GITHUB_ACTION_PATH/run.sh" prepare
-
-    - id: restore
-      if: steps.gate.outputs.run == 'true'
-      shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.github-token }}
-      run: bash "$GITHUB_ACTION_PATH/run.sh" restore
 
     - id: review
       if: steps.gate.outputs.run == 'true'
@@ -247,8 +176,6 @@ runs:
         GH_TOKEN: ${{ inputs.github-token }}
         CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude-token }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
-        TRIBUNAL_CONVENTIONS_TOKEN: ${{ inputs.conventions-token }}
-        INPUT_TYPECHECK_DIR: ${{ inputs.typecheck-dir }}
       run: bash "$GITHUB_ACTION_PATH/run.sh" review
 
     - id: needs-human
@@ -261,8 +188,6 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
-        CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude-token }}
-        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
       run: bash "$GITHUB_ACTION_PATH/run.sh" post
 
     - id: findings
@@ -279,15 +204,6 @@ runs:
         GH_TOKEN: ${{ inputs.github-token }}
       run: bash "$GITHUB_ACTION_PATH/run.sh" human-review-check
 
-    # The engine skipped instead of reviewing: the commit still gets its human review status.
-    - if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && steps.review.outcome == 'success' && inputs.human-review-check == 'on' }}
-      shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.github-token }}
-        INPUT_HUMAN_REVIEW_CHECK: ${{ inputs.human-review-check }}
-        INPUT_HUMAN_REVIEW_ON_SKIP: ${{ inputs.human-review-on-skip }}
-      run: bash "$GITHUB_ACTION_PATH/run.sh" human-review-skip
-
     - if: steps.gate.outputs.run == 'true' && steps.post.outcome == 'success' && inputs.needs-human-label != '' && steps.needs-human.outputs.needs-human != ''
       shell: bash
       env:
@@ -295,21 +211,6 @@ runs:
         INPUT_NEEDS_HUMAN_LABEL: ${{ inputs.needs-human-label }}
         NEEDS_HUMAN: ${{ steps.needs-human.outputs.needs-human }}
       run: bash "$GITHUB_ACTION_PATH/run.sh" needs-human-label
-
-    - id: baseline
-      if: steps.gate.outputs.run == 'true' && steps.post.outcome == 'success' && inputs.review-mode == 'incremental'
-      shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.github-token }}
-      run: bash "$GITHUB_ACTION_PATH/run.sh" baseline
-
-    - if: steps.baseline.outputs.saved == 'true' && steps.gate.outputs.public == 'false'
-      uses: actions/upload-artifact@v7
-      with:
-        name: tribunal-baseline-pr-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}
-        path: ${{ runner.temp }}/tribunal/baseline/baseline.json
-        if-no-files-found: error
-        retention-days: 14
 
     # A cancelled run (a newer request, or by hand) stays silent; the newer run reports.
     - if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && steps.post.outcome != 'success' }}
@@ -330,7 +231,6 @@ runs:
         path: |
           ${{ runner.temp }}/tribunal/run.json
           ${{ runner.temp }}/tribunal/*.log
-          ${{ runner.temp }}/tribunal/tmp/tribunal-report-*
         if-no-files-found: ignore
         retention-days: 14
 

@@ -1,11 +1,12 @@
 # tribunal action
 
 Runs the [tribunal](../../plugins/tribunal) review on a pull request and posts it as a comment
-review by default. Independent reviewers read the diff, and the engine merges and checks
-what they find before reporting it. A refutation panel that tries to disprove each serious finding
-runs only when `codex` is on. A review that does not post leaves a "Tribunal pending" comment with
-the reason and a link to the run. Optionally, it also leaves a commit status with the count of
-findings still open (see [Findings check](#findings-check)).
+review by default. The engine splits the diff into parts and gives each part its own reviewer.
+Findings are critical, important or nits: only a critical finding blocks, an important one is
+listed under "Should fix (not blocking)", and nits are folded. A later review of the same pull
+request re-checks what the earlier one found and says which findings are fixed and which are
+still open (see [Re-reviews](#re-reviews)). Optionally, the action also leaves a commit status with
+the count of findings still open (see [Findings check](#findings-check)).
 
 ## Setup
 
@@ -65,7 +66,6 @@ jobs:
           # anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
           # paths: |            # review only pull requests that touch these files
           #   src/*
-          # reviewer: backend   # the generic profile to use when the repo has none
 ```
 
 The action is the only step: it decides by itself whether to review (see
@@ -81,16 +81,42 @@ Tribunal version it bundles, and the inputs it added. A plugin freeze does not m
 Open a pull request (or add the `tribunal` label to an open one). Within a few minutes the review
 appears as a comment review on the pull request, the label is removed if you added it, and the
 run's page in the **Actions**
-tab shows a summary: posted (with a link), skipped or held and why, then the report.
+tab shows a summary: posted (with a link) or not posted and why, then the report.
 
-### Optional: describe your repository
+### Optional: name the paths where a person should look
 
-Without anything else, tribunal uses a generic profile for the `reviewer` kind. To tell it your
-stack, high-risk paths and project rules, add `.claude/review-profile.json` and
-`.claude/review-rules.md` (start from the plugin's [templates](../../plugins/tribunal/templates)
-and check them with its `templates/check.sh`). The profile is read at the pull request's base
-branch, then the default branch, so a pull request cannot change the rules it is reviewed under;
-the pull request that adds the profile is reviewed with its own copy.
+The review needs no setup in the repository. To have the report say when a person should look at
+a pull request, commit a `.claude/review-profile.json` with `riskPaths` to the base branch:
+
+```json
+{
+  "riskPaths": [
+    {"focus": "payments", "pattern": "(^|/)(billing|payments?)/"},
+    {"focus": "migration", "pattern": "^prisma/migrations/"},
+    "(^|/)auth/"
+  ]
+}
+```
+
+Each entry is a regular expression matched against the path of every file the pull request
+changes, ignoring case. `focus` is optional: it names the area in the report. With this profile, a
+pull request that changes `src/billing/fees.ts` and `prisma/migrations/20261208_add_fee/migration.sql`
+gets this note under the verdict:
+
+> [!IMPORTANT]
+> **Needs a person.** This review cannot settle everything on its own:
+> - changes a payments path: `src/billing/fees.ts`
+> - changes a migration path: `prisma/migrations/20261208_add_fee/migration.sql`
+
+A pull request that touches none of them gets no note. The note also appears when a re-review
+could not verify an earlier critical or important finding. It never changes the verdict, and the
+reviewers do not see the profile, so it does not change what they find.
+
+The engine reads the profile at the pull request's base branch, so a pull request cannot change
+it. Keep the patterns to the few areas where a mistake is expensive: broad ones flag most pull
+requests. With `needs-human-label` or `human-review-check` the action turns the note into a label
+or a commit status ([Needs a person](#needs-a-person)). Tribunal no longer reads a rules file (`projectRules`,
+`.claude/review-rules.md`).
 
 ### Self-hosted runners
 
@@ -102,35 +128,6 @@ The action needs a Linux x64 runner. On a pool that mixes operating systems, sel
 
 Everything a run writes stays in the job's temporary directory, so runners that share a host do
 not see each other's files, and Node is set up when the runner has none.
-
-### Private conventions repo
-
-The default `github.token` only reaches the repository the workflow runs in. When a profile's
-`conventionSources` or `crossRepoAnchors` name other private repositories, give the action a
-separate read-only token for them, so reviews still post as `github-actions[bot]`:
-
-```yaml
-      - uses: xmartlabs/agent-skills/actions/tribunal@tribunal-action-v1
-        with:
-          claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          conventions-token: ${{ secrets.CONVENTIONS_REPO_TOKEN }}
-```
-
-Create a fine-grained personal access token, owned by the organization that owns those repositories,
-with access to only the conventions and anchor repositories and one permission: `Contents: read`.
-GitHub adds `Metadata: read` by itself. It needs nothing on the reviewed repository.
-
-| Read | Token |
-| --- | --- |
-| The pull request, its files, reviews and comments; posting; the pending comment; label removal | `github-token` |
-| A source with no `repo`, or one that names the reviewed repository | `github-token` |
-| A `submodule:<path>` source's pointer, which lives in the reviewed repository | `github-token` |
-| The docs of a source in another repository, and a `crossRepoAnchors` repository | `conventions-token` |
-
-Model calls do not get this token. The action reads the docs and shallow-clones each anchor repository
-into the job's temporary directory, and the reviewers read those files. When a read fails, the review
-goes on without that source or anchor, and the run log names the token that was used. The run does not
-retry with `github-token`.
 
 ### Skip bot pull requests
 
@@ -159,26 +156,30 @@ in order:
    is a draft and `drafts` is `false`; `paths` is set and no changed file matches it; or `once` is
    `true` and the action already reviewed the pull request. `paths` needs at least one include
    pattern: a list of only `!` exclusions matches nothing.
-5. With `human-review-check: on`, a `pull_request_review` event never reviews and sets no
-   skipped-commit status: the action checks whether the review clears the "Tribunal human review"
-   status (see [Ask for a human review](#ask-for-a-human-review)). With the check off, a review
-   event follows rules 1 to 4 like any other event.
+5. With `human-review-check: on`, a `pull_request_review` event never reviews: the action only
+   checks whether the review clears the "Tribunal human review" status (see
+   [Human review status](#human-review-status)). With the check off, a review event follows
+   rules 1 to 4 like any other event.
 
 "Already reviewed" means a review on the pull request, by one of the action's own identities, that
-carries tribunal's footer (`<sub>tribunal v…`). The action's identities are `github-actions[bot]`
-and the `github-token` user when that token can read its own user (a PAT or an App's user token).
+carries tribunal's footer (`<sub>tribunal …`, from any engine version). The action's identities
+are `github-actions[bot]` and the `github-token` user when that token can read its own user (a PAT
+or an App's user token).
 
 - One review per pull request at a time with the `concurrency` block above: a newer request
   cancels a running one. A cancelled run posts nothing, and neither does a job that hits its
   `timeout-minutes`.
 - A push during a review makes its post refuse (the head moved): add the label again.
-- Each run writes a job summary on its Actions page: whether the review was posted (with a link),
-  skipped or held and why, followed by the report itself.
+- Each run writes a job summary on its Actions page: whether the review was posted (with a link)
+  or not and why, followed by the report itself.
+- A review that does not post leaves a "Tribunal pending" comment on the pull request with the
+  reason, a link to the run and how to retry.
+- When a reviewer of one part fails, the report is incomplete: nothing is posted, the job fails
+  and the summary says how many parts failed. Add the label again to retry.
 - By default the review is a comment and the report's suggestion is in the body. Opt into
-  change requests without approvals with `verdict: no-approve`, or into both with
-  `verdict: suggested` (see [Optional verdicts and Codex](#optional-verdicts-and-codex)). Each
-  run posts a new review and never replaces an earlier one. A comment does not clear a previous
-  change request; only `no-approve` dismisses the action's own.
+  change requests with `verdict: suggested` or `verdict: no-approve` (see [Verdicts](#verdicts)).
+  Each run posts a new review and never replaces an earlier one. A comment does not clear a
+  previous change request; only `no-approve` dismisses the action's own.
 
 ### Decide in a separate job
 
@@ -217,8 +218,8 @@ jobs:
 ```
 
 With `human-review-check: on`, a commit the gate skips gets its "Tribunal human review" status
-from the gate job, so pass both human review inputs to the gate as well and give it `statuses:
-write` (see [Ask for a human review](#ask-for-a-human-review)).
+from the gate job, so pass both human review inputs to the gate as well and give it
+`statuses: write`.
 
 Pass the secret in each `with:` rather than in workflow `env:`, so only the steps that use it can
 read it. The review job's action checks again with the same rules, so both agree. On
@@ -242,14 +243,15 @@ steps:
 ```
 
 After a review posts, the action sets a "Tribunal findings" commit status on the reviewed commit.
-It counts the findings under "Blocking" and "Should fix (not blocking)"; nits and pre-existing
-findings do not count, and from Tribunal 115.6.2 the posted review leaves out questions to review. The status's description gives the counts, and its link opens
-the run, whose job summary lists each open finding.
+It counts the critical findings as blocking and the important ones as should fix; nits do not
+count. An earlier review's finding that this review re-checked and found still open counts too,
+with its own severity. The status's description gives the counts, and its link opens the run,
+whose job summary lists each open finding and whether it comes from this review or an earlier one.
 
-| | No finding open | Findings open | Findings could not be counted |
-| --- | --- | --- | --- |
-| `inform` | success | success, "… open (not enforced)" | error |
-| `enforce` | success | failure | error |
+| | No finding open | Only should-fix findings open | Blocking findings open | Findings could not be counted |
+| --- | --- | --- | --- | --- |
+| `inform` | success | success, "… open (not enforced)" | success, "… open (not enforced)" | error |
+| `enforce` | success | success, "… (should fix does not block)" | failure | error |
 
 A branch rule can require the status once you trust it, with `enforce`. It is never green without
 a count. The `blocking` and `should-fix` outputs carry the same counts for later steps.
@@ -258,79 +260,128 @@ It is a commit status rather than a check run because GitHub files a check run c
 job's token under whichever workflow it picks, so it shows on the pull request inside another
 workflow's group. A status shows under its own name.
 
-- With `review-mode: incremental`, the previous review's open findings stay open until a later
-  review finds them fixed. A finding on a file the new commits did not touch is carried forward
-  as it was, and the summary's table says where each finding's status comes from.
 - The status is on the commit the review read. A push makes a new head with no status until the
   next review.
 - Without `statuses: write` the review still posts, and the job summary names the missing
   permission. The job does not fail.
 - With `findings-check: off`, the default, the action sets no status and makes no extra calls.
 
-## Ask for a human review
+## Select a Tribunal version
 
-Some reviews should not end at the bot. When the review says a person should look at the pull
-request, the action can say so in three ways: a label, a commit status that can hold the merge, and
-a rule that keeps `verdict: suggested` from approving. All three require Tribunal 115.13.0 or later;
-with `needs-human-label` or `human-review-check` set, an older engine fails the run with a clear
-error.
-
-### What raises the flag
-
-The engine raises it from signals in the run: a lens that came back empty, a high-risk path the
-reviewers did not read, a typecheck that did not run, a cut panel, an unverified or borderline
-finding, and so on. Which signals count, and the severity each needs, are profile settings. See the
-`needsHuman` section of [the profile reference](../../plugins/tribunal/docs/project-profile.md).
-The posted report has a line naming each reason. The `needs-human` output carries the result.
-
-### The label
-
-Set `needs-human-label` to a label that exists in the repository. The review adds it while the flag
-is raised and removes it when it is not. It needs `pull-requests: write`. A run that cannot say
-(a skipped run, an older engine) leaves the label alone.
-
-### The status
-
-Set `human-review-check: on` and give the review job `statuses: write`. The review then sets a
-"Tribunal human review" commit status on the commit it read: pending while the flag is raised,
-success when it is not. If the head moved while the review ran, it sets nothing.
-
-Every new head needs a status, so the workflow must also listen to `synchronize` (a push) and
-`reopened`:
+The action version and Tribunal version are separate. By default `tribunal-version: bundled`
+uses the plugin snapshot tested with that action ref. To select another supported snapshot:
 
 ```yaml
-on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+with:
+  claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+  tribunal-version: latest # or an exact x.y.z version; bundled is the default
 ```
 
-`synchronize` fires on every push, and the review job's `concurrency` block would cancel a running
-review each time. Decide in a [separate job](#decide-in-a-separate-job) so a push the gate skips
-only starts the cheap gate job.
+[The release notes](RELEASES.md) say which Tribunal version each action tag bundles.
 
-A commit the action does not review (a draft, `paths`, `once`, a missing Claude credential, an
-engine skip) gets its status from `human-review-on-skip`:
+An exact version selects `tribunal/v<version>`. `latest` finds the highest supported stable
+Tribunal freeze, not the repository's global latest release, and excludes prereleases and other
+tools. The action resolves it once to a commit, loads Tribunal from that same snapshot, and
+verifies the binary against that snapshot's checksum. The summary identifies the
+plugin version, source commit, and binary tag. A missing or incompatible selection fails rather
+than silently using another version.
 
-- `carry` (the default) copies an existing status, so a push after a raised flag does not clear it.
-  It looks first at the push's previous head, then at the commit of the action's latest review
+Use `bundled` or an exact version for reproducibility. `latest` can change model behavior and
+cost without a workflow edit. `model`, `effort` and `concurrency` are optional: empty values
+inherit the selected engine's defaults. Invalid settings fail before model dispatch; no input is evaluated
+as a shell fragment.
+
+## Verdicts
+
+```yaml
+with:
+  claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+  verdict: suggested
+  # model: <Claude model available to your account>
+  # concurrency: '4'
+```
+
+The engine's verdict is a change request when a critical finding is open, and a comment
+otherwise. It never approves.
+
+- `comment` (the default) always posts a comment, so the action never changes the review state.
+- `suggested` posts the engine's verdict, so a critical finding holds the merge where your
+  branch rules require reviews to pass.
+- `no-approve` posts the engine's verdict too, and when a later review no longer asks for
+  changes, the action dismisses its own earlier change requests, so a fixed pull request is not
+  left blocked. A dismissal that fails is logged and the job goes on. A person's reviews are never
+  touched.
+
+## Re-reviews
+
+Every review looks for the newest earlier review the action posted on the pull request (one that
+carries the engine's hidden marker, so reviews from before the plain reviewer do not count). When
+it finds one, the new review re-checks the critical and important findings from it (up to 20; any beyond that
+are listed as not checked) against the new head and reports which are fixed and which are still open, next to the new findings. The action
+tells the engine which login posted that review: the `github-token` user when the token can read
+it, else `github-actions[bot]`.
+
+For automatic re-reviews, add `synchronize` to your workflow events and set `once: 'false'`. For
+workflows listening to `synchronize`, use [the separate gate job](#decide-in-a-separate-job) to
+avoid cancelling a running review for an event that would be skipped, and give both actions the
+same gate inputs. Keep `once: 'true'` if you prefer one automatic review per pull request and
+label-triggered re-reviews instead.
+
+The action checks the event's head before the review and the head the engine read afterwards. If
+someone pushes in between, the action refuses to post for the wrong commit.
+
+## Needs a person
+
+When the repository's `.claude/review-profile.json` (read at the base branch) lists `riskPaths`,
+each review also says whether a person should look at the pull request. It does when a changed
+file matches one of those patterns, or when a re-review could not verify an earlier critical or
+important finding. The reasons appear in the review under the verdict and in the job summary;
+the verdict does not change. `needs-human-label` keeps a label in step with it,
+`human-review-check` turns it into a commit status (see [Human review status](#human-review-status)),
+and the `needs-human` output carries it to later steps. Without `riskPaths` nothing is said and the label
+is left alone.
+
+```json
+{
+  "riskPaths": [
+    {"focus": "security", "pattern": "auth|session|permission"},
+    {"focus": "billing", "pattern": "(^|/)billing/"}
+  ]
+}
+```
+
+Patterns are regular expressions matched against the file path, ignoring case.
+
+### Human review status
+
+Set `human-review-check: on` and give the review job `statuses: write` to turn the same answer
+into a "Tribunal human review" commit status on the commit the review read: pending, "A person
+should review: <signals>", while a person should look, and success otherwise. Without `riskPaths`
+in the profile it is success, "No riskPaths in the profile; no human review asked". If the head
+moved while the review ran, or the review did not post, it sets nothing. Without
+`statuses: write` the review still posts and the job logs a warning.
+
+Every status ends with the pull request's number, for example "No reason for a human review
+(#12)", because a commit can be in two pull requests. A status with another number is never kept,
+carried or cleared by an approval.
+
+A commit the action does not review (a draft, `paths`, `once`, a missing Claude credential) gets
+its status from `human-review-on-skip`, so a required check never waits forever:
+
+- `carry` (the default) copies an existing status, so a push after a raised flag does not clear
+  it. It looks at the push's previous head, then at the commit of the action's latest review
   (pending if that commit has no status yet), then at earlier commits of the pull request, newest
-  first. If none has one, it sets success.
+  first. If none has one, it sets success. It sets pending when it meets another pull request's
+  status.
 - `success` sets success, "Not reviewed by Tribunal".
 - `pending` asks for a person.
 
-A commit's statuses belong to the commit, not to a pull request, and one commit can be in two pull
-requests. Every status the action posts ends with the pull request's number, for example
-"No reason for a human review (#12)". A status that ends with another number never keeps a head as
-it is, is never carried and is never cleared by an approval. When `carry` meets one, it sets
-pending, because this pull request's own status on that commit is gone.
+A head that already has this pull request's status keeps it. Label changes and review events set
+nothing, and fork pull requests get no status because their token is read-only.
 
-A head that already has this pull request's status keeps it. Label changes and review events set nothing. Fork pull
-requests get no status, because their token is read-only.
-
-### Approving clears it
-
-A person clears a pending status by approving the pull request. Add a workflow for it, in its own
-file so it never cancels a running review. It needs no Claude credential and runs no review.
+A person clears a pending status by approving the pull request's current head. Add a workflow for
+it in its own file, so it never cancels a running review. It needs no Claude credential and runs
+no review:
 
 ```yaml
 # .github/workflows/tribunal-approval.yml
@@ -351,218 +402,46 @@ jobs:
           human-review-check: on
 ```
 
-The action sets success, "Cleared by @<login>'s approval", only when all of these hold. Otherwise
-it logs why and changes nothing:
+The approval clears it, "Cleared by @<login>'s approval", only when it is a `submitted` approval
+of the head by a user (not a bot, and not the action's own identity) with `write`, `maintain` or
+`admin` access, and the head's status is pending. Otherwise the action logs why and changes
+nothing. An approval given while the review ran counts too: a review that raises the flag sets
+success when a person who passes the same checks already approved the head. The `approval` output
+is `true` when the action made that check.
 
-- the review is an approval, by a user rather than a bot;
-- the user is not the action's own identity, so a maintainer who puts their own PAT in
-  `github-token` cannot clear the status by approving;
-- it approves the pull request's current head commit;
-- the user has `write`, `maintain` or `admin` access (a permission that cannot be read counts as
-  none);
-- the head's status is pending;
-- the event is `submitted` (an `edited` or `dismissed` review event clears nothing).
-
-An approval given before the review finishes still counts: when the review raises the flag, it
-looks for an approval of the reviewed head that passes the same checks, and sets success, "Cleared
-by @<login>'s approval", instead of pending. Each person's latest approval, change request or
-dismissal is the one that counts. An approval does not clear a head with no status at all: a review
-that failed is never cleared blind.
-
-The permission check calls `GET /repos/{owner}/{repo}/collaborators/{user}/permission`, which needs
-read access to repository metadata. A job's `GITHUB_TOKEN` always has it, so the example above
-needs no extra line.
-
-The `approval` output is `true` when the action made that check. Use `types: [submitted]`: the
-action refuses every other review event.
-
-### Later commits
-
-A cleared status is carried to later commits the action does not review, for example with
-`once: true`. To make every push get a fresh look, either:
-
-- set `once: 'false'`, so each push is reviewed and sets its own status; or
-- turn on branch protection's "Dismiss stale pull request approvals when new commits are pushed",
-  together with required approvals.
-
-With `verdict: suggested`, a raised flag turns an approval into a comment, so the bot never approves
-a pull request it asked a person to look at.
-
-Give the workflow a `concurrency` group keyed on the pull request number with
-`cancel-in-progress: true`, as in [Setup](#4-add-the-workflow). Without it, a push that lands while
-a review runs could carry a status before that review posts its own.
-
-### Require it
-
-Make "Tribunal human review" a required check only after `human-review-check: on` runs in every job
-that handles pull request events, the [gate job](#decide-in-a-separate-job) included (it takes the
-input too, and needs `statuses: write`), and the workflow listens to `synchronize` and `reopened`
-(see [The status](#the-status)). With the Setup workflow's `types: [opened, ready_for_review,
-labeled]`, a push starts no run, the new head never gets a status, and every pull request blocks
-after its first push. Until then a commit with no status blocks the pull request for good. Fork
-pull requests never get one; add the people who may merge to the rule's bypass list (a ruleset's
-bypass list) as their override.
-
-The status guards against accidents, not a hostile writer: any workflow in the repository with
-`statuses: write` can post a "Tribunal human review" status. Pair the required check with required
-approvals or CODEOWNERS.
-
-Inputs and outputs: [`needs-human-label`](#inputs), `human-review-check`, `human-review-on-skip`,
-[`needs-human`, `approval`](#outputs).
-
-## Select a Tribunal version
-
-The action version and Tribunal version are separate. By default `tribunal-version: bundled`
-uses the plugin snapshot tested with that action ref. To select another supported snapshot:
+To require it in a branch rule or ruleset, first make sure `human-review-check: on` runs in every
+job that handles pull request events, the [gate job](#decide-in-a-separate-job) included (it takes
+both human review inputs and then needs `statuses: write` too), and that the workflow listens to
+`synchronize` and `reopened`:
 
 ```yaml
-with:
-  claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-  tribunal-version: latest # or an exact x.y.z version; bundled is the default
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
 ```
 
-[The release notes](RELEASES.md) say which Tribunal version each action tag bundles.
-
-An exact version selects `tribunal/v<version>`. `latest` finds the highest supported stable
-Tribunal freeze, not the repository's global latest release, and excludes prereleases and other
-tools. The action resolves it once to a commit, loads Tribunal and homosapiens from that same
-snapshot, and verifies the binary against that snapshot's checksum. The summary identifies the
-plugin version, source commit, and binary tag. A missing or incompatible selection fails rather
-than silently using another version.
-
-Use `bundled` or an exact version for reproducibility. `latest` can change model behavior and
-cost without a workflow edit. All numeric overrides are optional: empty values inherit the
-selected engine's defaults. Invalid settings fail before model dispatch; no input is evaluated
-as a shell fragment.
-
-## Optional verdicts and Codex
-
-```yaml
-with:
-  claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-  verdict: suggested
-  codex: 'true'
-  openai-api-key: ${{ secrets.OPENAI_API_KEY }}
-  # codex-model: <model available to your API project>
-  # model: <Claude model available to your account>
-  # concurrency: '4'
-  # max-panels: '20'
-```
-
-These features are independent: suggested verdicts do not require Codex. `verdict: suggested`
-allows approvals and requests for changes to affect GitHub's review state, subject to your
-repository's rules and token permissions. Posting retains the existing standing-review override;
-it does not dismiss earlier reviews or bypass head/fidelity checks.
-
-If only humans should approve but a blocking finding should still hold the merge, use
-`verdict: no-approve`. The action posts a change request when the engine's verdict is REQUEST
-CHANGES and a comment otherwise, an engine APPROVE included. When a later review no longer asks
-for changes, the action dismisses its own earlier change requests, so a fixed pull request is not
-left blocked; a dismissal that fails is logged and the job goes on. A person's reviews are never
-touched. Keep the default `comment` if the action should never change the review state.
-
-Codex is off by default. When enabled, the action installs a pinned CLI and requires an explicit
-API key; it does not borrow the runner's login. Authentication stays in the temporary job
-directory and is removed during cleanup, never uploaded. A missing key fails setup; a failed
-external vote during review remains visible as panel degradation, never agreement. Codex adds
-OpenAI usage and sends it review context. Do not put the key in workflow-level `env:`. See
-[OpenAI's automation credential guidance](https://learn.chatgpt.com/docs/non-interactive-mode).
-
-## Optional incremental re-reviews
-
-For automatic re-reviews, add `synchronize` to your workflow events, set `once: 'false'`, and
-allow artifact reads. In the existing review job:
-
-```yaml
-permissions:
-  contents: read
-  pull-requests: write
-  actions: read
-# Keep the per-PR concurrency block shown in Setup.
-steps:
-  - uses: xmartlabs/agent-skills/actions/tribunal@tribunal-action-v1
-    with:
-      claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-      once: 'false'
-      review-mode: incremental
-```
-
-For workflows listening to `synchronize`, use [the separate gate job](#decide-in-a-separate-job)
-to avoid cancelling a running review for an event that would be skipped. Give both actions the
-same gate inputs, including `once: 'false'`. The gate job does not need artifact-read permission.
-Adding the Tribunal label still forces another review with the normal defaults.
-
-With `review-mode: incremental`, a successful post saves a dedicated
-`tribunal-baseline-pr-<PR>-<run_id>-<attempt>` artifact for 14 days, even with
-`upload-run: 'false'`, except on a public repository (see Security). Full-mode runs save none. It contains posted metrics and provenance, not HOME,
-authentication files, or transcripts. Restoration looks only at the newest 30 runs of the same workflow on the PR branch, then checks the repository, PR, source workflow/run,
-Tribunal version, base commit, and profile/rules hashes, then verifies the posted review's
-identity and commit through GitHub.
-
-The first review is full. Missing, expired, inaccessible, malformed, or incompatible baselines
-also cause a full review, with the reason in the logs/summary. A clean prior row without findings
-is not a usable baseline for the current engine and likewise causes a full review. A rejected
-baseline is never replaced silently with a human-review baseline.
-
-The wrapper verifies the event HEAD before review and the engine's resolved HEAD afterward;
-the engine checks live HEAD again before posting. If someone pushes in between, the action
-refuses to post for the wrong commit. Keep `once: 'true'` if you prefer one automatic review per
-PR and label-triggered re-reviews instead.
-
-## Optional typecheck
-
-The engine can run the repository's own type checker over the pull request and use its errors to
-confirm findings. It needs a checkout of the repository with the dependencies installed, which the
-action does not make: the review runs from an empty directory. Without one, every review says
-"The typecheck did not run" (`DEGRADED_WRONG_REPO`) and carries on.
-
-To turn it on, check out the pull request's head, install the dependencies before the tribunal
-step, and pass the directory as `typecheck-dir`:
-
-```yaml
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          path: app
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: app/.nvmrc
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-      - run: npm ci --ignore-scripts
-        working-directory: app
-      - run: npx prisma generate # only in a repository that uses Prisma
-        working-directory: app
-      - uses: xmartlabs/agent-skills/actions/tribunal@tribunal-action-v1
-        with:
-          claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          typecheck-dir: app
-```
-
-- The engine takes `node_modules` and `tsconfig.json` from that directory and types the pull
-  request's head in a tree of its own, so the checkout only has to have the head's dependencies.
-- `--ignore-scripts` keeps the pull request's install scripts from running in the job; run the
-  generation steps you need (such as `prisma generate`) explicitly.
-- The install adds its own minutes to every run. The `npm` cache above keeps them short.
-- A `typecheck-dir` that does not exist is logged and the review runs without the typecheck.
+Otherwise a new head gets no status and the pull request stays blocked. `synchronize` fires on
+every push, so decide in the gate job to keep pushes cheap. A cleared status is carried to later
+commits the action does not review; set `once: 'false'` or turn on "Dismiss stale pull request
+approvals when new commits are pushed" if every push should get a fresh look. Fork pull requests
+never get a status, so add the people who may merge to the rule's bypass list. Any workflow with
+`statuses: write` can post this status, so pair the required check with required approvals or
+CODEOWNERS.
 
 ## Troubleshooting
 
 | What you see | Why | What to do |
 | --- | --- | --- |
 | Nothing happens when you add the label | The workflow is not on the pull request's branch yet, or the pull request has merge conflicts (GitHub does not run `pull_request` workflows then) | Merge the workflow first; resolve the conflicts; add the label again |
-| "Tribunal pending … NOT POSTED: …" | The post was held, for example because someone pushed during the review (the head moved) | Add the label again |
-| "Tribunal pending … the action's setup failed before the review started" | Downloading the binary or installing the tools failed | Open the run log linked in the comment |
-| "Tribunal skipped this pull request: …" | Tribunal could not read the pull request, for example a failed fetch | Add the label again |
-| No comment at all, the run shows as cancelled | A newer label request replaced it, or the job hit `timeout-minutes` | Check the newer run, or raise the timeout for very large pull requests |
-| "The typecheck did not run" (`DEGRADED_WRONG_REPO`) in every review | The job has no checkout of the repository with its dependencies | See [Optional typecheck](#optional-typecheck) |
+| The summary says "not posted: NOT POSTED: …" | The post was refused, for example because someone pushed during the review (the head moved) | Add the label again |
+| The summary says "part(s) failed" | A reviewer of one part returned nothing, so the report is incomplete | Add the label again |
+| The summary says "the action's setup failed before the review started" | Downloading the binary or installing the tools failed | Open the run log |
+| No review at all, the run shows as cancelled | A newer label request replaced it, or the job hit `timeout-minutes` | Check the newer run, or raise the timeout for very large pull requests |
 | The run is skipped | A fork pull request, or no Claude credential reached the job | Use a branch of the repository; check the secret's name and access |
 
-The run record, the report and the logs are attached to each run as the
-`tribunal-pr-<number>-<attempt>` artifact (`upload-transcripts: true` adds every model call's
-transcript). A public repository gets none of these, and its job log has no review output (see
+The run record (which holds the report) and the logs are attached to each run as the
+`tribunal-pr-<number>-<attempt>` artifact (`upload-transcripts: true` uploads every model call's
+transcript as a second artifact, `tribunal-pr-<number>-<attempt>-transcripts`). A public repository gets none of these, and its job log has no review output (see
 Security).
 
 ## Inputs
@@ -572,33 +451,20 @@ Security).
 | `claude-token` | empty | Claude Code OAuth token (subscription). This or `anthropic-api-key` is required. |
 | `anthropic-api-key` | empty | Anthropic API key (billed per use). Wins over `claude-token` when both are set. |
 | `github-token` | `github.token` | Reads the pull request and posts the review (`pull-requests: write`). |
-| `conventions-token` | empty | Read-only token for the repos in `conventionSources` and `crossRepoAnchors`. See [Private conventions repo](#private-conventions-repo). Needs Tribunal 115.4.0 or newer. |
 | `label` | `tribunal` | Adding this label forces a review (ignores `drafts`, `paths` and `once`); another label skips. It is removed at the end. |
 | `paths` | empty | Review only when a changed file matches one of these globs, one per line (`*` also crosses `/`, `!` excludes). Empty reviews any change. |
 | `once` | `true` | Skip a pull request the action already reviewed (a review of its own with tribunal's footer). |
 | `drafts` | `false` | Also review draft pull requests. |
-| `reviewer` | `frontend` | `frontend`, `backend`, `python`, or `e2e`: the generic profile used when the repository has none. |
+| `needs-human-label` | empty | Label to add while the review says a person should look at the pull request, and to remove when it does not. It only acts when the profile lists `riskPaths` (see [Needs a person](#needs-a-person)). Must differ from `label`. |
 | `tribunal-version` | `bundled` | Use the action's tested snapshot, `latest`, or a stable exact version starting at `115.2.0`. |
-| `verdict` | `comment` | `comment`, `suggested` (the engine's approve/request-changes/comment verdict) or `no-approve` (request changes or comment, never approve). |
-| `review-mode` | `full` | `full` or `incremental`; an unavailable/incompatible baseline causes an explicit full review. |
-| `codex` | `false` | Install and enable the optional second model family. Gemini has no input: when the panel runs (with `codex` on, or on Tribunal before 115.4.0) the engine adds a Gemini head on its own when the job environment has `GEMINI_API_KEY`, so leave it unset for Claude-only reviews. |
-| `openai-api-key` | empty | API key required when `codex: true`. Supply through a secret. |
-| `codex-model` | empty | Override the external model; empty inherits the engine's default. |
+| `verdict` | `comment` | `comment`, `suggested` (the engine's verdict: request changes when a critical finding is open, else comment) or `no-approve` (the same, and dismisses the action's earlier change requests once a review no longer asks for changes). See [Verdicts](#verdicts). |
 | `model` | empty | Override the Claude model; empty inherits the engine's default. |
 | `effort` | empty | `low`, `medium`, `high`, or `max`; empty inherits the engine's default. |
-| `concurrency` | empty | Positive integer: maximum simultaneous Claude dispatches. |
-| `max-panels` | empty | Positive integer: maximum findings sent to refutation panels. |
-| `max-agents` | empty | Positive integer: maximum agents dispatched. |
-| `max-output-tokens` | empty | Positive integer: output-token budget. |
-| `prior-verify` | empty | Positive integer: maximum prior findings verified on a re-review. |
-| `lens-samples` | empty | Integer 1–4: independent samples per lens; empty inherits the engine's default. On the maintainers' labelled corpus (November 2026) `'2'` cost 1.3x to 1.6x per review and found no more defects than one sample. Use it only on large or high-risk PRs, where paying more for an unmeasured gain is easier to justify. |
-| `bot-comments` | `false` | Also vet existing bot findings. |
-| `typecheck-dir` | empty | A checkout of the repository with its dependencies installed, for the typecheck. Empty skips it. See [Optional typecheck](#optional-typecheck). |
-| `needs-human-label` | empty | A label the action adds while the review says a person should look at the pull request and removes when it does not. Empty leaves labels alone. Must differ from `label`. Needs Tribunal 115.13.0 or later and `pull-requests: write`. |
-| `findings-check` | `off` | `off`, `inform` or `enforce`: set a "Tribunal findings" commit status with the count of open blocking and should-fix findings. Needs `statuses: write`. See [Findings check](#findings-check). |
-| `human-review-check` | `off` | `off` or `on`: set a "Tribunal human review" commit status on the reviewed commit, pending while the review says a person should look at the pull request and success when it does not. A commit the action does not review gets the status `human-review-on-skip` says. Needs Tribunal 115.13.0 or later and `statuses: write`, also in a separate gate job (the gate action takes this input too). |
-| `human-review-on-skip` | `carry` | The "Tribunal human review" status on a commit the action does not review (skipped by `drafts`, `paths`, `once`, a missing Claude credential or the engine) while `human-review-check` is `on`. `carry` copies the status of the push's previous head (still read after a force-push), else of the commit the action last reviewed (pending when that review's status is not posted yet), else of the newest earlier commit that has one ("Carried from …"), or sets success when none has one, so a push after a raised flag does not clear it; `success` sets success ("Not reviewed by Tribunal"); `pending` asks for a person. A head that already has this pull request's status keeps it; another pull request's status (its description ends with that one's `(#number)`) is replaced, and `carry` sets pending when it meets one. Fork pull requests and label changes get none. The gate action takes this input too. |
-| `upload-run` | `true` | Upload the run record, the report and the logs as an artifact (14 days). Never on a public repository (see Security). |
+| `concurrency` | empty | Positive integer: maximum reviewers running at once. |
+| `findings-check` | `off` | `off`, `inform` or `enforce`: set a "Tribunal findings" commit status with the count of open blocking (critical) and should-fix (important) findings; `enforce` fails it only on a blocking one. Needs `statuses: write`. See [Findings check](#findings-check). |
+| `human-review-check` | `off` | `off` or `on`: set a "Tribunal human review" commit status on the reviewed commit, pending while the review says a person should look at the pull request and success when it does not or the profile lists no `riskPaths`. A commit the action does not review gets the status `human-review-on-skip` says. Needs `statuses: write`, also in a separate gate job (the gate action takes this input too). See [Human review status](#human-review-status). |
+| `human-review-on-skip` | `carry` | The "Tribunal human review" status on a commit the action does not review (skipped by `drafts`, `paths`, `once` or a missing Claude credential) while `human-review-check` is `on`. `carry` copies the status of the push's previous head, else of the commit the action last reviewed (pending when that review's status is not posted yet), else of the newest earlier commit that has one, or sets success when none has one; `success` sets success ("Not reviewed by Tribunal"); `pending` asks for a person. Fork pull requests and label changes get none. The gate action takes this input too. |
+| `upload-run` | `true` | Upload the run record and the logs as an artifact (14 days). Never on a public repository (see Security). |
 | `upload-transcripts` | `false` | Also upload every model dispatch's transcript. Never on a public repository (see Security). |
 
 ## Outputs
@@ -606,9 +472,9 @@ Security).
 | Output | Meaning |
 | --- | --- |
 | `posted` | `true` when the review was posted. |
-| `blocking` | Open blocking findings after the review. Empty when `findings-check` is `off` or they could not be counted. |
-| `should-fix` | Open should-fix findings after the review. Empty in the same cases. |
-| `needs-human` | `true` when the review raised needsHuman, `false` when it did not, empty when no review ran or the engine predates 115.13.0. With `verdict: suggested`, a raised flag turns an approval into a comment. |
+| `blocking` | Open blocking (critical) findings after the review, earlier ones still open included. Empty when `findings-check` is `off` or they could not be counted. |
+| `should-fix` | Open should-fix (important) findings after the review. Empty in the same cases. |
+| `needs-human` | `true` when the review says a person should look at the pull request, `false` when it does not, empty when no review ran or the profile lists no `riskPaths`. |
 | `approval` | `true` on a `pull_request_review` event with `human-review-check: on`, when the action checked whether the approval clears the "Tribunal human review" status. Empty otherwise. The gate action has it too. |
 
 ## Runner requirements
@@ -626,8 +492,8 @@ self-hosted runners that share a host do not see each other's files.
 ## Cost
 
 Every model call is billed to the credential you give it. A small pull request takes a few
-minutes; a large one can take over an hour and millions of tokens. The post's footer shows the
-agent count, tokens and wall clock of each run.
+minutes; a large one can take over an hour. The post's footer shows how many reviewers ran and
+what the run cost.
 
 ## Security
 
@@ -639,30 +505,17 @@ off by default.
 
 On a public repository, or when the event does not say the repository is private, the action
 publishes nothing the review produced beyond the review it posts. It uploads no artifacts (run
-record, report, logs, transcripts or incremental baseline, whatever `upload-run` and
-`upload-transcripts` say), leaves the report and the findings table out of the job summary, and
-keeps the engine's output out of the job log. Anyone signed in can read a public repository's
-artifacts, summaries and logs, and the run record and report quote code, including code that
-`conventions-token` read from other private repositories. Incremental re-reviews therefore have no
-baseline on a public repository and run in full.
-
-With `codex: true`, the OpenAI key is stored as a Codex login in the job's temporary HOME, which
-those same model calls can read, so a pull request that steers them could expose it as it could
-the Claude credential. It is kept out of the environment of dependency installs and removed when
-the job ends. Enable Codex only where you already accept that boundary for the Claude credential,
-and prefer an OpenAI project key with a spending limit.
+record, report, logs or transcripts, whatever `upload-run` and `upload-transcripts` say), leaves
+the report and the findings table out of the job summary, and keeps the engine's output out of
+the job log. Anyone signed in can read a public repository's artifacts, summaries and logs, and
+the run record and report quote code.
 
 When neither the base nor the default branch has a profile, the pull request's own copy is used,
 so the pull request that adds it is reviewed under its own rules. Merge the profile first if that
-matters to you. With `conventions-token`, that copy also chooses which repositories the token reads.
-
-`conventions-token` stays out of the model calls' environment, so an ordinary `env` or a transcript
-does not show it. That is not a hard boundary: on Linux a model call runs as the same user as the
-processes that hold it, and a pull request that steers one could read it from a parent process.
-Keep the token read-only and limited to those repositories. What it reads reaches the model calls,
-and so transcripts, on purpose.
+matters to you.
 
 ## Maintaining this action
 
-The [CI-parity SDD documents](docs/ci-parity/proposal.md) describe the contract and trust
-boundaries. [Release notes](RELEASES.md) track preparation separately from publication.
+The [CI-parity SDD documents](docs/ci-parity/proposal.md) record how the action was first
+designed, for the retired lens engine. Only the version resolution, trust boundaries and head
+checks still apply; their inputs table, baselines, Codex, panels and generic profiles do not. [Release notes](RELEASES.md) track preparation separately from publication.

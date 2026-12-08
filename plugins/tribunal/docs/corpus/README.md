@@ -16,7 +16,7 @@ A person then accepts or rejects each proposal. Neither command turns a candidat
 
 You need:
 
-- the tribunal plugin, at a version whose release notes list `tribunal corpus`;
+- the tribunal plugin, v115.9.0 or later;
 - `git` and `gh`, logged in to an account that can read the repository;
 - the `claude` CLI, for step 3 only.
 
@@ -84,18 +84,6 @@ A candidate item looks like this once read:
   }
 }
 ```
-
-### Before a release ships it
-
-Until a released binary includes `tribunal corpus`, build it from this repository:
-
-```
-cd plugins/tribunal/rust
-cargo build --release -p tribunal-cli
-../../../target/release/tribunal corpus collect --repo acme/widgets --checkout ~/src/widgets --out ~/corpus/widgets
-```
-
-The workspace builds into `target/` at the repository's root (`rust/.cargo/config.toml`).
 
 ## Where candidates come from
 
@@ -247,6 +235,4 @@ The commands do not depend on the language of the reviewed code. Two tables in
 - Turning pinned runs into the observation files `tribunal compare` reads, and pass@k per defect.
 - A summary of a measurement that can be shared without sharing code.
 - Findings a review posts in its body rather than as inline comments, tribunal's own included.
-  `tribunal audit --candidates` lists tribunal's posted findings that a later commit touched; it is not
-  yet written in this format.
 - Bug reports closed by a later pull request, traced back to the change that introduced the bug.

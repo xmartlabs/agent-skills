@@ -34,25 +34,6 @@ assert_ok "there are action manifests to check" test "${#MANIFESTS[@]}" -gt 0
 assert_eq "no expression inside a description" "" "$(expressions_in_descriptions "${MANIFESTS[@]}")"
 assert_eq "no secrets or vars context in an action" "" "$(forbidden_contexts "${MANIFESTS[@]}")"
 
-# conventions-token: optional, and only the review step, the one that reads other repos, gets it.
-ACTION_YML="$HERE/../action.yml"
-token_steps() {
-  python3 - "$ACTION_YML" <<'PY'
-import re, sys
-token = False
-for line in open(sys.argv[1]):
-    m = re.search(r'run\.sh" (\S+)', line)
-    if m:
-        if token:
-            print(m[1])
-        token = False
-    elif "TRIBUNAL_CONVENTIONS_TOKEN:" in line:
-        token = True
-PY
-}
-assert_eq "only the review step gets the conventions token" "review" "$(token_steps)"
-assert_ok "the conventions token defaults to empty" grep -A5 '^  conventions-token:' "$ACTION_YML"
-
 # defaults FILE: "name=default" for each input of an action manifest, sorted by name.
 defaults() {
   python3 - "$1" <<'PY'
@@ -78,6 +59,8 @@ assert_eq "the gate takes the action's shared inputs, with the same defaults" "$
 assert_eq "paths defaults to any file" "paths=''" "$(printf '%s\n' "$SHARED" | grep '^paths=')"
 assert_eq "once defaults to true" "once='true'" "$(printf '%s\n' "$SHARED" | grep '^once=')"
 assert_eq "drafts defaults to false" "drafts='false'" "$(printf '%s\n' "$SHARED" | grep '^drafts=')"
+assert_eq "the human review check is off by default" "human-review-check='off'" "$(printf '%s\n' "$SHARED" | grep '^human-review-check=')"
+assert_eq "carry is the skipped-commit default" "human-review-on-skip='carry'" "$(printf '%s\n' "$SHARED" | grep '^human-review-on-skip=')"
 assert_ok "the gate outputs run" grep -qE '^  run:' "$GATE"
 assert_ok "the gate runs the action's own gate" grep -qF 'bash "$GITHUB_ACTION_PATH/../run.sh" gate' "$GATE"
 # gate_env FILE: the env lines of the step with `id: gate`, unindented.
@@ -86,7 +69,6 @@ gate_env() {
 }
 assert_eq "the gate computes the credential as the action does" \
   "$(gate_env "$ACTION" | grep '^HAS_CLAUDE_AUTH:')" "$(gate_env "$GATE" | grep '^HAS_CLAUDE_AUTH:')"
-assert_eq "carry is the skipped-commit default" "human-review-on-skip='carry'" "$(printf '%s\n' "$SHARED" | grep '^human-review-on-skip=')"
 for v in GH_TOKEN INPUT_LABEL INPUT_PATHS INPUT_ONCE INPUT_DRAFTS INPUT_HUMAN_REVIEW_CHECK INPUT_HUMAN_REVIEW_ON_SKIP; do
   assert_ok "the action's gate step gets $v" grep -q "^$v: \${{ inputs\." <(gate_env "$ACTION")
   assert_eq "the gate action passes $v as the action does" \
@@ -94,33 +76,41 @@ for v in GH_TOKEN INPUT_LABEL INPUT_PATHS INPUT_ONCE INPUT_DRAFTS INPUT_HUMAN_RE
 done
 
 # Structured settings are supplied only to trusted setup; review uses saved validated args.
-for input in tribunal-version verdict review-mode codex openai-api-key codex-model bot-comments findings-check human-review-check human-review-on-skip model effort concurrency max-panels max-agents max-output-tokens prior-verify lens-samples; do
+for input in tribunal-version verdict findings-check human-review-check human-review-on-skip model effort concurrency; do
   env_name="INPUT_$(printf '%s' "$input" | tr '[:lower:]-' '[:upper:]_')"
   assert_ok "the action declares $input" grep -q "^  $input:" "$ACTION"
   assert_ok "setup receives $input" grep -qF "$env_name: \${{ inputs.$input }}" "$ACTION"
 done
-assert_ok "baseline upload does not depend on diagnostic uploads" grep -qF "if: steps.baseline.outputs.saved == 'true'" "$ACTION"
-assert_ok "baseline filename includes run identity" grep -qF 'name: tribunal-baseline-pr-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}' "$ACTION"
-assert_ok "baseline upload names only its envelope" grep -qF 'path: ${{ runner.temp }}/tribunal/baseline/baseline.json' "$ACTION"
-assert_ok "baseline restore is wired" grep -qF 'run: bash "$GITHUB_ACTION_PATH/run.sh" restore' "$ACTION"
-assert_ok "baseline save follows successful incremental publication only" grep -qF "if: steps.gate.outputs.run == 'true' && steps.post.outcome == 'success' && inputs.review-mode == 'incremental'" "$ACTION"
-assert_fail "bundled needs no action ref lookup" grep -qF 'github.action_ref' "$ACTION"
+EXPECTED_INPUTS="anthropic-api-key claude-token concurrency drafts effort findings-check github-token human-review-check human-review-on-skip label model needs-human-label once paths tribunal-version upload-run upload-transcripts verdict"
+assert_eq "the action has exactly the kept inputs" "$EXPECTED_INPUTS" "$(defaults "$ACTION" | cut -d= -f1 | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "the action has exactly the kept outputs" "posted blocking should-fix needs-human approval" \
+  "$(awk '/^outputs:/ { o = 1; next } /^[^ ]/ { o = 0 } o && /^  [a-z-]+:$/ { sub(/^  /, ""); sub(/:$/, ""); printf "%s ", $0 }' "$ACTION" | sed 's/ $//')"
+assert_ok "a run that does not post leaves a pending comment" grep -qF 'run.sh" fallback' "$ACTION"
 assert_ok "cancelled runs do not post fallback comments" grep -qF '!cancelled()' "$ACTION"
-assert_eq "Codex remains opt-in" "codex='false'" "$(defaults "$ACTION" | grep '^codex=')"
+for step in restore baseline human-review-skip; do
+  assert_fail "the removed step $step is not wired" grep -qF "run.sh\" $step" "$ACTION"
+done
+assert_fail "no step reads the old pipeline's inputs" grep -qE 'inputs\.(reviewer|conventions-token|codex|openai-api-key|codex-model|bot-comments|max-panels|max-agents|max-output-tokens|prior-verify|lens-samples|typecheck-dir|review-mode)\b' "$ACTION"
+assert_fail "bundled needs no action ref lookup" grep -qF 'github.action_ref' "$ACTION"
 assert_eq "bundled is the version default" "tribunal-version='bundled'" "$(defaults "$ACTION" | grep '^tribunal-version=')"
 assert_eq "comment is the verdict default" "verdict='comment'" "$(defaults "$ACTION" | grep '^verdict=')"
-assert_eq "full is the review default" "review-mode='full'" "$(defaults "$ACTION" | grep '^review-mode=')"
-assert_eq "lens samples inherit the engine default" "lens-samples=''" "$(defaults "$ACTION" | grep '^lens-samples=')"
 # The findings check is opt-in, and only a posted review leaves one.
 assert_eq "the findings check is off by default" "findings-check='off'" "$(defaults "$ACTION" | grep '^findings-check=')"
 assert_ok "the findings check follows a successful post only, and not when off" \
   grep -qF "if: steps.gate.outputs.run == 'true' && steps.post.outcome == 'success' && inputs.findings-check != 'off'" "$ACTION"
-assert_ok "an engine skip gets the human review status, even after a failed post" \
-  grep -qF "if: \${{ !cancelled() && steps.gate.outputs.run == 'true' && steps.review.outcome == 'success' && inputs.human-review-check == 'on' }}" "$ACTION"
-assert_ok "the engine-skip status is wired" grep -qF 'run: bash "$GITHUB_ACTION_PATH/run.sh" human-review-skip' "$ACTION"
 assert_ok "the findings check is wired" grep -qF 'run: bash "$GITHUB_ACTION_PATH/run.sh" findings-check' "$ACTION"
 assert_ok "the action outputs the blocking count" grep -qF 'value: ${{ steps.findings.outputs.blocking }}' "$ACTION"
 assert_ok "the action outputs the should-fix count" grep -qF 'value: ${{ steps.findings.outputs.should-fix }}' "$ACTION"
+# The human review status: set after a posted review, and cleared by an approval on a review event.
+assert_ok "the human review status follows a successful post only, and only when on" \
+  grep -qF "if: steps.gate.outputs.run == 'true' && steps.post.outcome == 'success' && inputs.human-review-check == 'on'" "$ACTION"
+assert_ok "the human review status is wired" grep -qF 'run: bash "$GITHUB_ACTION_PATH/run.sh" human-review-check' "$ACTION"
+assert_ok "the approval step runs only when the gate says approval" grep -qF "if: steps.gate.outputs.approval == 'true'" "$ACTION"
+assert_ok "the approval step is wired" grep -qF 'run: bash "$GITHUB_ACTION_PATH/run.sh" human-review-approve' "$ACTION"
+assert_eq "the approval step comes right after the gate" "gate human-review-approve" \
+  "$(grep -oE 'run\.sh" [a-z-]+' "$ACTION" | sed 's/run\.sh" //' | head -2 | tr '\n' ' ' | sed 's/ $//')"
+assert_ok "the action outputs approval from the gate" grep -qF 'value: ${{ steps.gate.outputs.approval }}' "$ACTION"
+assert_ok "the gate outputs approval" grep -qF 'value: ${{ steps.gate.outputs.approval }}' "$GATE"
 
 # The README documents every input and output, and names no exact action tag: tags and the
 # Tribunal version each one bundles live in RELEASES.md, so a release does not leave the README stale.

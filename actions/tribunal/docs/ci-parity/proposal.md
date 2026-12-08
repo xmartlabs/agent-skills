@@ -1,5 +1,8 @@
 # Bring the Tribunal action up to date
 
+> Historical: written for the retired lens engine. The current inputs and behaviour are in
+> [action.yml](../../action.yml) and the [README](../../README.md).
+
 The action should expose the current review engine without making existing workflows
 approve PRs, use another model provider, or reuse prior reviews unexpectedly.
 

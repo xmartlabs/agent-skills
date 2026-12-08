@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 use tribunal_agent::{Agent, DispatchRequest, DispatchResult, Exit};
 use tribunal_context::fetch_pr_context::{fetch_pr_context, FetchOptions};
-use tribunal_context::grounded_typecheck::remove_tree;
+use tribunal_context::head_worktree::remove_tree;
 use tribunal_context::head_worktree::{parse_head_worktree, prepare_head_worktree};
 
 use crate::context::Runtime;
@@ -22,8 +22,18 @@ pub const EFFORT: &str = "high";
 pub const PART_LINES: usize = 1200;
 pub const MAX_PARTS: usize = 4;
 pub const BODY_CHARS: usize = 4000;
-pub const LIGHT_SUFFIXES: [&str; 7] = [".lock", ".snap", ".svg", ".png", ".jpg", ".min.js", ".map"];
-pub const LOCK_FILES: [&str; 3] = ["package-lock.json", "pnpm-lock.yaml", "npm-shrinkwrap.json"];
+pub const LIGHT_SUFFIXES: [&str; 11] = [
+    ".lock", ".snap", ".svg", ".png", ".jpg", ".min.js", ".min.css", ".map", ".pb.go", "_pb2.py",
+    "_pb2.pyi",
+];
+pub const LOCK_FILES: [&str; 4] = [
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "npm-shrinkwrap.json",
+    "go.sum",
+];
+/// Folders whose files are built or generated, not written by hand.
+pub const GENERATED_DIRS: [&str; 4] = ["dist", "generated", "__generated__", "node_modules"];
 
 pub const PROMPT: &str = "You are reviewing pull request #{pr} of {repo}.
 
@@ -74,7 +84,7 @@ pub fn parse_diff(diff: &str) -> Vec<FileDiff> {
     let mut in_hunk = false;
     for line in diff.split_inclusive('\n') {
         if line.starts_with("diff --git ") {
-            let path = crate::split::header_paths(line).pop().unwrap_or_default();
+            let path = crate::util::header_paths(line).pop().unwrap_or_default();
             out.push(FileDiff {
                 path,
                 changed: 0,
@@ -98,8 +108,13 @@ pub fn parse_diff(diff: &str) -> Vec<FileDiff> {
 
 #[must_use]
 pub fn is_light(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    LIGHT_SUFFIXES.iter().any(|s| name.ends_with(s)) || LOCK_FILES.contains(&name)
+    let lower = path.to_ascii_lowercase();
+    let mut segments: Vec<&str> = lower.split('/').collect();
+    let name = segments.pop().unwrap_or_default();
+    LIGHT_SUFFIXES.iter().any(|s| name.ends_with(s))
+        || LOCK_FILES.contains(&name)
+        || name.contains(".generated.")
+        || segments.iter().any(|d| GENERATED_DIRS.contains(d))
 }
 
 /// Files sorted by path, filled greedily into parts of up to
@@ -299,6 +314,19 @@ pub fn base_prompt(
     out
 }
 
+/// What every part's reviewer reads before its own part: the pull request
+/// and its discussion.
+#[must_use]
+pub fn reviewer_prompt(
+    args: &PlainArgs,
+    title: &str,
+    body: &str,
+    thread: &str,
+    diff_path: &str,
+) -> String {
+    base_prompt(&args.pr, &args.repo, title, body, thread, diff_path)
+}
+
 #[must_use]
 pub fn part_note(parts: usize, index: usize, diff_path: &str, files: &[String]) -> String {
     format!(
@@ -321,6 +349,74 @@ pub struct PlainArgs {
     pub node_modules: Option<std::path::PathBuf>,
     /// The previous review, for a re-review.
     pub prior: Option<crate::plain_rereview::Prior>,
+}
+
+/// `value` percent-encoded for a query string: a branch may hold `#`, `&`,
+/// `+` or `%`.
+fn query_value(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+async fn raw_file(rt: &Runtime, repo: &str, path: &str, git_ref: &str) -> Result<String, String> {
+    let api = format!("repos/{repo}/contents/{path}?ref={}", query_value(git_ref));
+    match rt
+        .tools
+        .gh(
+            &["api", "-H", "Accept: application/vnd.github.raw", &api],
+            None,
+        )
+        .await
+    {
+        Ok(o) if o.code == Some(0) => Ok(o.stdout),
+        Ok(o) => Err(o.stderr.trim().to_owned()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The rules file the repository's review profile names, read at the base
+/// branch so a pull request cannot change the rules it is reviewed under.
+/// Anything missing or unreadable means no rules, with a log line.
+pub async fn repo_profile(
+    rt: &Runtime,
+    repo: &str,
+    base: &str,
+    logs: &mut Vec<String>,
+) -> Option<Value> {
+    if base.is_empty() {
+        return None;
+    }
+    let text = match raw_file(rt, repo, ".claude/review-profile.json", base).await {
+        Ok(text) => text,
+        Err(e) if e.contains("HTTP 404") => {
+            logs.push(
+                "Review profile: no .claude/review-profile.json at the base branch".to_owned(),
+            );
+            return None;
+        }
+        Err(e) => {
+            logs.push(format!(
+                "Review profile: cannot read .claude/review-profile.json at {base}: {e}"
+            ));
+            return None;
+        }
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            logs.push(format!(
+                "Review profile: .claude/review-profile.json is not JSON ({e})"
+            ));
+            None
+        }
+    }
 }
 
 fn request(args: &PlainArgs, label: String, prompt: String, cwd: &Path) -> DispatchRequest {
@@ -458,6 +554,9 @@ pub async fn review<A: Agent>(
         .path
         .clone()
         .ok_or("the pinned checkout was not built")?;
+    let base = s(context.get("baseRefName"));
+    let profile = repo_profile(rt, &args.repo, &base, logs).await;
+    let risk_paths = crate::needs_human::risk_paths(profile.as_ref(), logs);
     let mut result = run_parts(
         agent,
         rt,
@@ -514,13 +613,18 @@ pub async fn review<A: Agent>(
     if let Some(r) = &rereview {
         dispatches.extend(r["dispatches"].as_array().cloned().unwrap_or_default());
     }
+    let needs_human = crate::needs_human::assess(
+        &risk_paths,
+        &files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+        rereview.as_ref(),
+    );
     let cost: f64 = dispatches
         .iter()
         .filter_map(|d| d["costUsd"].as_f64())
         .sum();
     Ok(json!({
         "engine": "plain-parts",
-        "engineVersion": crate::run_metrics::ENGINE_VERSION,
+        "engineVersion": crate::util::ENGINE_VERSION,
         "repo": args.repo,
         "pr": args.pr,
         "headSha": head,
@@ -531,7 +635,11 @@ pub async fn review<A: Agent>(
         "changedLines": files.iter().map(|f| f.changed).sum::<usize>(),
         "leftOut": left_out(&files),
         "verdict": crate::plain_report::verdict(&findings, rereview.as_ref()),
-        "report": crate::plain_report::render(&args.pr, &title, &findings, rereview.as_ref()),
+        "needsHuman": needs_human,
+        "report": crate::needs_human::with_note(
+            &crate::plain_report::render(&args.pr, &title, &findings, rereview.as_ref()),
+            &crate::needs_human::note(&needs_human),
+        ) + &crate::plain_report::left_out_note(&left_out(&files)),
         "rereview": rereview,
         "findings": findings,
         "failedParts": failed,
@@ -554,7 +662,7 @@ async fn run_parts<A: Agent>(
     wt: &Path,
     logs: &mut Vec<String>,
 ) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>), String> {
-    let mut prompt = base_prompt(&args.pr, &args.repo, title, body, thread, diff_path);
+    let mut prompt = reviewer_prompt(args, title, body, thread, diff_path);
     if let Some(nm) = &args.node_modules {
         let src = nm.join("node_modules").canonicalize().map_err(|e| {
             format!(
@@ -605,7 +713,7 @@ async fn run_parts<A: Agent>(
             agent.run(req).await
         }
     });
-    let results = crate::review::futures_join_all(runs).await;
+    let results = crate::util::join_all(runs).await;
     let mut findings = Vec::new();
     let mut dispatches = Vec::new();
     let mut failed = Vec::new();
@@ -752,6 +860,32 @@ mod tests {
         assert!(is_light("api/Cargo.lock"));
         assert!(!is_light("src/blocks/hero/block.json"));
         assert!(!is_light("config/clock.yaml"));
+    }
+
+    #[test]
+    fn generated_and_built_files_are_light() {
+        for p in [
+            "web/dist/app.js",
+            "src/generated/client.ts",
+            "src/__generated__/schema.ts",
+            "api/types.generated.ts",
+            "proto/user_pb2.py",
+            "proto/user.pb.go",
+            "static/site.min.css",
+            "go.sum",
+            "Web/DIST/App.js",
+        ] {
+            assert!(is_light(p), "{p}");
+        }
+        for p in [
+            "src/distance.ts",
+            "src/generator.ts",
+            "docs/generated.md",
+            "src/dist.ts",
+            "README.md",
+        ] {
+            assert!(!is_light(p), "{p}");
+        }
     }
 
     #[test]

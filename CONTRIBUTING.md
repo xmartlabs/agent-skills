@@ -8,7 +8,7 @@ of what follows depends on which one you touch.
 | Path | What it is | Tests |
 |---|---|---|
 | `skills/` | Standalone Agent Skills (`pr-evidence`, `release-notes`), installed with `npx skills add` | `bash tests/run-all.sh` |
-| `plugins/tribunal/` | Claude Code plugin for adversarial PR review, with a Rust engine in `rust/` | See below |
+| `plugins/tribunal/` | Claude Code plugin for PR review (one reviewer per part of the diff, re-reviews of earlier findings), with a Rust engine in `rust/` | See below |
 | `plugins/homosapiens/` | Claude Code plugin with one writing skill | None |
 
 ## Rules for every change
@@ -28,7 +28,6 @@ The Rust binary in `plugins/tribunal/rust` runs the review. What you can run:
 - `cargo test --workspace`, `cargo fmt --all --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` in
   `plugins/tribunal/rust`.
-- `bash plugins/tribunal/templates/check.sh` after changing a template.
 
 The release gate also scans the plugin for client names, which needs a
 test-data directory that is not public. A maintainer runs the full gate

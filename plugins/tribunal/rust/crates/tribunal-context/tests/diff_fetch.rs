@@ -41,7 +41,6 @@ use proptest::test_runner::TestRunner;
 use serde_json::{json, Value};
 use tribunal_context::exec::Tools;
 use tribunal_context::fetch_pr_context as fpc;
-use tribunal_context::harness_version::sha256_hex;
 use tribunal_context::head_worktree as hw;
 
 const SCRIPT: &str = "skills/review-pr/scripts/fetch-pr-context.mjs";

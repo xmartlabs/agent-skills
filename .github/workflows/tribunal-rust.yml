@@ -221,7 +221,7 @@ jobs:
 
   # The release's Windows target, x86_64-pc-windows-msvc, built and tested on
   # a real Windows machine: clippy, the unit tests, the subcommand tests, the
-  # panel test, the release build and the binary starting. It shows
+  # rules test, the release build and the binary starting. It shows
   # process-tree cleanup and PATHEXT resolution (finding a `.cmd`) as users get them. GitHub's Windows runners are free for a public repository. A merge to
   # main runs it too, to keep its cargo cache warm, as the linux job does.
   windows:
@@ -252,14 +252,14 @@ jobs:
           workspaces: plugins/tribunal/rust
       - run: cargo clippy --target "$TARGET" --workspace --lib --bins --locked -- -D warnings
       - run: cargo test --target "$TARGET" --workspace --lib --bins --locked
-      # The subcommands users run outside a review, such as the loaders
-      # templates/check.sh calls, end to end through the binary.
+      # The subcommands outside a review (post, compare, corpus), end to end
+      # through the binary.
       - run: cargo test --target "$TARGET" -p tribunal-cli --test subcommands --locked
-      # `tribunal panel` end to end over a local repo and the compiled stand-in
-      # `gh`. The test finds tribunal-test-gh next to its deps/ directory, and
-      # only tribunal-context's own tests make Cargo build it.
+      # The review's rules read from the base branch through the compiled
+      # stand-in `gh`. The test finds tribunal-test-gh next to its deps/
+      # directory, and only tribunal-context's own tests make Cargo build it.
       - run: cargo build --target "$TARGET" -p tribunal-context --bin tribunal-test-gh --locked
-      - run: cargo test --target "$TARGET" -p tribunal-pipeline --test panel_only --locked
+      - run: cargo test --target "$TARGET" -p tribunal-pipeline --test plain_profile_e2e --locked
       # Claude Code installed with npm is a claude.cmd launcher the binary
       # reads to find the claude.exe it starts (tribunal-agent's launch.rs).
       # The latest release on purpose: a change to how the package installs
@@ -277,8 +277,8 @@ jobs:
       # The launcher a review starts the binary with, in Git Bash as Claude
       # Code's Bash tool runs it: it downloads the pinned release into the
       # default data directory, checks its sha256, unpacks the .zip and starts
-      # it, then reuses the cache. The built binary then shows the plugin root
-      # reaches a native program in a form it can open.
+      # it, then reuses the cache. The launcher then starts the built binary
+      # that TRIBUNAL_BIN names.
       - name: the launcher starts the pinned binary
         env:
           GH_TOKEN: ${{ github.token }}
@@ -291,9 +291,8 @@ jobs:
           echo "$got"
           case "$got" in "tribunal $want "*) ;; *) exit 1 ;; esac
           case "$(../bin/tribunal-engine resolve)" in *'"source":"cache"'*) ;; *) exit 1 ;; esac
-          export TRIBUNAL_BIN="../../../target/$TARGET/release/tribunal.exe" TRIBUNAL_DATA_DIR="$RUNNER_TEMP\\tribunal-data"
-          ../bin/tribunal-engine run -- harness-version --short | grep -E '^pr-harness-[0-9a-f]{12}$'
-          [ -z "$(../bin/tribunal-engine run -- lost-runs --recent 7)" ]
+          export TRIBUNAL_BIN="../../../target/$TARGET/release/tribunal.exe"
+          ../bin/tribunal-engine run -- --version | grep -E '^tribunal [0-9]'
 
   # The jobs a tag runs build every release binary on GitHub's own runners,
   # each a fresh machine that builds no pull request's code: Linux on

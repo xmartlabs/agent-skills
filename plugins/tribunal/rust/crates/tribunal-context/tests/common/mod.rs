@@ -158,3 +158,8 @@ pub fn last_json(stdout: &str) -> Value {
         .unwrap_or("");
     serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"))
 }
+
+#[path = "../sha256/mod.rs"]
+mod sha256;
+#[allow(unused_imports)]
+pub use sha256::sha256_hex;

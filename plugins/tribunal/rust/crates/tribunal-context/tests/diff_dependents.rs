@@ -30,7 +30,6 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::{json, Value};
 use tribunal_context::blast_radius;
 use tribunal_context::exec::Tools;
-use tribunal_context::harness_version::sha256_hex;
 use tribunal_context::import_adjacency;
 
 const BLAST: &str = "rust/crates/tribunal-context/src/js/blast-radius.mjs";

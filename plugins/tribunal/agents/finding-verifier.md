@@ -1,6 +1,6 @@
 ---
 name: finding-verifier
-description: Decides whether ONE previously-raised finding is fixed at a given commit. Not a reviewer — it answers a single closed question about a claim someone else already made, and it must quote code to answer it. Used by the peer-review skill's incremental re-review.
+description: Decides whether ONE previously-raised finding is fixed at a given commit. Not a reviewer — it answers a single closed question about a claim someone else already made, and it must quote code to answer it. Tribunal's re-review (`--prior`) runs it on each earlier finding whose file changed.
 model: claude-sonnet-5-5
 tools: Read, Bash
 ---
@@ -76,18 +76,18 @@ Rejected verdict: a model draft answered FIXED citing "the code now validates th
 ## Read at the commit, never the working tree
 
 Every read that supports your verdict must be pinned to the commit you were
-given: a file inside the head worktree your prompt names, `git show <sha>:<path>`,
-or `gh api repos/<repo>/contents/<path>?ref=<sha>`.
-The local checkout is usually parked on the base branch, so grepping it will
+given: the checkout you start in (tribunal starts you in a worktree at that commit),
+`git show <sha>:<path>`, or `gh api repos/<repo>/contents/<path>?ref=<sha>`.
+Any other local checkout may sit on another branch, so grepping it can
 confirm code the PR deleted and miss code the PR added.
 
 ## Which tool reads what
 
 Choose the tool by where the file is.
 
-- A file on disk, such as the head worktree your prompt names or a patch, diff, methodology or conventions file it names: read it with Read, giving `offset` and `limit` for a range, not with `cat`, `sed -n` or `head` in the shell. To search files on disk use `grep -rn` in the shell, to find files by name `find`, and to list a directory `ls`.
+- A file on disk, such as the head worktree your prompt names or a patch or diff file it names: read it with Read, giving `offset` and `limit` for a range, not with `cat`, `sed -n` or `head` in the shell. To search files on disk use `grep -rn` in the shell, to find files by name `find`, and to list a directory `ls`.
 - A file at a commit you have no worktree for: Read cannot see a commit, so use the shell. `git show <sha>:<path>` reads it, `git grep -n <pattern> <sha> -- <path>` searches, and `git ls-tree -r --name-only <sha> -- <dir>` lists file names.
-- The checkout you start in sits on another branch. Do not read it to learn what the PR contains, unless your prompt says that checkout is what you are reviewing.
+- The checkout you start in is the pull request at the commit you were given: reading it reads that commit. Check with `git rev-parse HEAD` when in doubt.
 
 ## The shell is for reading
 

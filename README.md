@@ -46,26 +46,30 @@ This repository is also a Claude Code plugin marketplace named `xmartlabs`.
 
 | Plugin | What it does |
 | --- | --- |
-| [`tribunal`](plugins/tribunal) | Adversarial PR review. Independent lenses read the diff in parallel, then every serious finding faces a panel that tries to disprove it, and only the survivors are reported. See its [README](plugins/tribunal/README.md) for cost, limits and how to set up a repo. |
-| [`homosapiens`](plugins/homosapiens) | Rewrites text so it does not read as AI-generated, without changing what it says. Tribunal runs its report through it before posting. |
+| [`tribunal`](plugins/tribunal) | PR review. The diff is split into parts, a plain reviewer reads each one with the PR's discussion and the repository's rules, and a later review re-checks what the earlier one raised. See its [README](plugins/tribunal/README.md) for setup and security. |
+| [`homosapiens`](plugins/homosapiens) | Rewrites text so it does not read as AI-generated, without changing what it says. |
 
-Requires `gh` (authenticated) and `node`. Tribunal can also use the `codex` CLI
-as a second-opinion refuter.
+Tribunal requires `gh` (authenticated), `git` and `claude`.
 
 ```
 /plugin marketplace add xmartlabs/agent-skills
 /plugin install tribunal@xmartlabs
-/plugin install homosapiens@xmartlabs
 /reload-plugins
 ```
 
-To use tribunal on a repo, that repo also needs a review profile committed to
-its base branch. The three steps (install, add two files, first review) are in
-[tribunal's quick start](plugins/tribunal/README.md#quick-start). Tribunal is
-built for JavaScript and TypeScript; on other languages it runs with less
-context ([details](plugins/tribunal/README.md#which-stacks-it-works-on)). Its
-reviewers run shell commands while they read the PR and send the code to the
-model providers, so read [its Security section](plugins/tribunal/README.md#security)
+Tribunal needs no other plugin. To install homosapiens as well, run
+`/plugin install homosapiens@xmartlabs` before `/reload-plugins`.
+
+On seven pull requests of a private TypeScript codebase, judged blind by Claude
+Opus, tribunal found more than twice as many distinct important defects per run as
+Claude Code's `/code-review` on Sonnet, at 2.6 times its cost, and on Fable, at
+about two thirds of its cost. The numbers and their
+limits are in [its README](plugins/tribunal/README.md#how-it-compares-with-code-review).
+
+Tribunal reviews any repository without setup. A repository can give it its own
+review rules with two files on its base branch ([details](plugins/tribunal/templates/README.md)).
+Its reviewers run shell commands while they read the PR and send the code to
+the model provider, so read [its Security section](plugins/tribunal/README.md#security)
 before pointing it at a pull request from someone you do not trust.
 
 Third-party marketplaces have auto-update off by default. To turn it on:

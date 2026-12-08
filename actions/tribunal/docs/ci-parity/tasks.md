@@ -1,5 +1,8 @@
 # Tribunal CI parity implementation tasks
 
+> Historical: written for the retired lens engine. The current inputs and behaviour are in
+> [action.yml](../../action.yml) and the [README](../../README.md).
+
 Status is implementation evidence, not review-mode approval. Receipt-driven
 development remains disabled/unmanaged unless explicitly enabled by the user.
 

@@ -1,383 +1,251 @@
-//! Whether a person should review the PR, computed from facts the run already
-//! recorded. The engine never changes its verdict for this flag; the signals
-//! and floors come from the profile (`NeedsHumanConfig`).
+//! Whether a person should look at the pull request, from facts the run
+//! already has and without a model. It is on only when the repository's
+//! profile lists `riskPaths`, and it never changes the verdict.
+//!
+//! Signals:
+//! - `risk-path-touched`: a changed file matches a `riskPaths` pattern;
+//! - `prior-unverified`: on a re-review, an earlier critical or important
+//!   finding was neither settled by this run nor verified (the verifier could
+//!   not tell, or it was past the verification ceiling).
 
+use regex::{Regex, RegexBuilder};
 use serde_json::{json, Value};
-use tribunal_core::js;
-use tribunal_core::panel::panel_gates::T_KILL;
-use tribunal_core::profile::high_risk_surface::with_risk_path_surface;
-use tribunal_core::profile::needs_human::{NeedsHumanConfig, SeverityFloor, Signal};
-use tribunal_core::profile::profile_lookup::RiskRule;
-use tribunal_core::report::draft_comments_strip::strip_draft_comments_from_body;
 
-use crate::synthesize::Report;
-
-/// What the run knew when it finished. Every field is read-only.
-pub struct NeedsHumanFacts<'a> {
-    /// `review.lenses_unreturned`, items `{lens, files}`.
-    pub lenses_unreturned: &'a [Value],
-    /// `plan.lens_plan.len()`.
-    pub lens_count: usize,
-    pub unread_risk_files: &'a [String],
-    /// Files of the PR that match the profile's risk path rules.
-    pub touched_risk_files: &'a [String],
-    pub typecheck_applies: bool,
-    pub typecheck_text: Option<&'a str>,
-    pub panel_skipped_for_budget: &'a [Value],
-    pub cost_breaker_fired: Option<&'a Value>,
-    /// `verify.verdicts.results`, after the risk-path surface is applied.
-    pub results: &'a [Value],
-    pub critic_not_checked: &'a [String],
-    pub incremental_fallback: Option<&'a Value>,
+/// A compiled `riskPaths` entry.
+pub struct RiskPath {
+    pub focus: String,
+    pub re: Regex,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Reason {
-    pub signal: Signal,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct NeedsHuman {
-    pub raised: bool,
-    pub reasons: Vec<Reason>,
-}
-
-impl NeedsHuman {
-    #[must_use]
-    pub fn to_value(&self) -> Value {
-        json!({
-            "raised": self.raised,
-            "reasons": self.reasons.iter().map(|r| json!({
-                "signal": r.signal.as_str(),
-                "detail": r.detail,
-            })).collect::<Vec<_>>(),
-        })
-    }
-
-    /// The inverse of `to_value`. `None` when the shape is wrong or a signal
-    /// id is unknown.
-    #[must_use]
-    pub fn from_value(v: &Value) -> Option<NeedsHuman> {
-        let raised = v.get("raised")?.as_bool()?;
-        let reasons = v
-            .get("reasons")?
-            .as_array()?
-            .iter()
-            .map(|r| {
-                Some(Reason {
-                    signal: Signal::parse(r.get("signal")?.as_str()?)?,
-                    detail: r.get("detail")?.as_str()?.to_owned(),
-                })
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(NeedsHuman { raised, reasons })
-    }
-}
-
-/// The PR files that match a risk path rule, in PR order.
+/// The profile's `riskPaths`, compiled case-insensitively. An entry is a
+/// pattern string or `{"pattern": ..., "focus": ...}`; one that does not
+/// compile is skipped with a log line.
 #[must_use]
-pub fn touched_risk_files(files: &[String], rules: &[RiskRule]) -> Vec<String> {
-    files
-        .iter()
-        .filter(|f| rules.iter().any(|r| r.re.test(f)))
-        .cloned()
-        .collect()
-}
-
-/// `results` with each result's `finding` carrying `touchesHighRiskSurface`
-/// when its file is on a risk path, so killed and unverified findings are
-/// judged by the same floor as the ones that survived.
-#[must_use]
-pub fn results_with_risk_surface(results: &[Value], rules: &[RiskRule]) -> Vec<Value> {
-    results
-        .iter()
-        .map(|r| {
-            let Some(finding) = js::get(r, "finding") else {
-                return r.clone();
-            };
-            let raised = with_risk_path_surface(Some(std::slice::from_ref(finding)), Some(rules));
-            let mut out = r.clone();
-            if let (Some(obj), Some(f)) = (out.as_object_mut(), raised.into_iter().next()) {
-                obj.insert("finding".to_owned(), f);
-            }
-            out
-        })
-        .collect()
-}
-
-/// The line a person reads under the verdict; `None` when nothing is raised.
-#[must_use]
-pub fn needs_human_line(nh: &NeedsHuman) -> Option<String> {
-    if !nh.raised || nh.reasons.is_empty() {
-        return None;
-    }
-    let reasons: Vec<String> = nh
-        .reasons
-        .iter()
-        .map(|r| format!("{} ({})", r.detail, r.signal.as_str()))
-        .collect();
-    Some(format!(
-        "**A person should review this PR:** {}.",
-        reasons.join("; ")
-    ))
-}
-
-/// The report with the needs-human line on its own paragraph right under the
-/// verdict line, and the body as posted recomputed from it. Unchanged when
-/// nothing is raised or the report has no verdict line.
-#[must_use]
-pub fn with_needs_human_line(report: Report, nh: &NeedsHuman) -> Report {
-    let Some(line) = needs_human_line(nh) else {
-        return report;
+pub fn risk_paths(profile: Option<&Value>, logs: &mut Vec<String>) -> Vec<RiskPath> {
+    let Some(list) = profile.and_then(|p| p.get("riskPaths")) else {
+        return Vec::new();
     };
-    let mut lines: Vec<&str> = report.report.split('\n').collect();
-    let Some(at) = lines
-        .iter()
-        .position(|l| l.trim_start().starts_with("### Verdict suggestion:"))
-    else {
-        return report;
+    let Some(items) = list.as_array() else {
+        logs.push("Needs a person: riskPaths is not a list; ignored".to_owned());
+        return Vec::new();
     };
-    lines.insert(at + 1, "");
-    lines.insert(at + 2, &line);
-    let text = lines.join("\n");
-    Report {
-        as_posted: strip_draft_comments_from_body(&text),
-        report: text,
-        corrected: report.corrected,
-    }
-}
-
-fn flag(finding: &Value, key: &str) -> bool {
-    js::truthy(js::get(finding, key))
-}
-
-/// Whether `finding` is at least as severe as `floor`. `Blocking` is the
-/// verdict rule: critical, or important with a behavior, risk or ranking flag,
-/// and neither ranked below the blocking bar nor pre-existing code.
-#[must_use]
-pub fn meets_floor(finding: &Value, floor: SeverityFloor) -> bool {
-    let severity = js::get(finding, "severity").and_then(Value::as_str);
-    let critical = severity == Some("critical");
-    let important = severity == Some("important");
-    match floor {
-        SeverityFloor::Nit => true,
-        SeverityFloor::Important => critical || important,
-        SeverityFloor::Critical => critical,
-        SeverityFloor::Blocking => {
-            if flag(finding, crate::questions::RANKED_BELOW_BLOCKING)
-                || flag(finding, crate::pre_existing::PRE_EXISTING_CODE)
-            {
-                return false;
-            }
-            critical
-                || (important
-                    && (flag(finding, "isBehaviorChanging")
-                        || flag(finding, "touchesHighRiskSurface")
-                        || flag(finding, "rankedAtBlocking")))
-        }
-    }
-}
-
-fn len_of(result: &Value, key: &str) -> usize {
-    js::get(result, key)
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len)
-}
-
-fn is_true(result: &Value, key: &str) -> bool {
-    js::get(result, key) == Some(&Value::Bool(true))
-}
-
-/// The first `DEGRADED_*` code in the typecheck text.
-fn degraded_code(text: &str) -> Option<String> {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|l| l.starts_with("DEGRADED_"))?;
-    Some(
-        line.chars()
-            .take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_')
-            .collect(),
-    )
-}
-
-fn unverified_detail(facts: &NeedsHumanFacts, config: &NeedsHumanConfig) -> Option<String> {
-    let (mut none, mut few) = (0usize, 0usize);
-    for r in facts.results {
-        if !is_true(r, "survived")
-            || !is_true(r, "panelRan")
-            || !meets_floor(&r["finding"], config.unverified_min)
-        {
-            continue;
-        }
-        let counted = if is_true(r, "unverified") {
-            0
-        } else {
-            len_of(r, "votes").saturating_sub(len_of(r, "discardedVotes"))
+    let mut out = Vec::new();
+    for item in items {
+        let (pattern, focus) = match item {
+            Value::String(p) => (p.as_str(), ""),
+            Value::Object(_) => (
+                item.get("pattern").and_then(Value::as_str).unwrap_or(""),
+                item.get("focus").and_then(Value::as_str).unwrap_or(""),
+            ),
+            _ => ("", ""),
         };
-        if counted == 0 {
-            none += 1;
-        } else if counted < config.unverified_min_votes && len_of(r, "failedSlots") > 0 {
-            few += 1;
-        }
-    }
-    let mut parts = Vec::new();
-    if none > 0 {
-        parts.push(format!("{none} finding(s) survived without a counted vote"));
-    }
-    if few > 0 {
-        parts.push(format!(
-            "{few} finding(s) kept with fewer than {} counted vote(s) after refuters failed",
-            config.unverified_min_votes
-        ));
-    }
-    (!parts.is_empty()).then(|| parts.join("; "))
-}
-
-fn borderline_detail(facts: &NeedsHumanFacts, config: &NeedsHumanConfig) -> Option<String> {
-    let (mut close, mut killed) = (0usize, 0usize);
-    for r in facts.results {
-        if is_true(r, "unverified") || !meets_floor(&r["finding"], config.borderline_min) {
+        if pattern.is_empty() {
+            logs.push(format!(
+                "Needs a person: a riskPaths entry has no pattern: {item}"
+            ));
             continue;
         }
-        let Some(fraction) = js::get(r, "refuteFraction").and_then(Value::as_f64) else {
-            continue;
-        };
-        if (fraction - T_KILL).abs() <= config.borderline_band {
-            close += 1;
-            if !is_true(r, "survived") {
-                killed += 1;
-            }
-        }
-    }
-    (close > 0).then(|| format!("{close} finding(s) decided by a close vote ({killed} killed)"))
-}
-
-fn panel_cut_detail(facts: &NeedsHumanFacts) -> Option<String> {
-    let mut parts = Vec::new();
-    if !facts.panel_skipped_for_budget.is_empty() {
-        parts.push(format!(
-            "{} finding(s) skipped the panel for budget",
-            facts.panel_skipped_for_budget.len()
-        ));
-    }
-    if facts
-        .cost_breaker_fired
-        .is_some_and(|v| js::truthy(Some(v)))
-    {
-        parts.push("cost breaker fired".to_owned());
-    }
-    (!parts.is_empty()).then(|| parts.join("; "))
-}
-
-/// The most file names a detail lists before it counts the rest.
-const MAX_NAMED_FILES: usize = 5;
-
-/// `files` joined with commas, the first `MAX_NAMED_FILES` named and the rest
-/// counted: "a, b, c, d, e and 3 more".
-fn capped_files(files: &[String]) -> String {
-    let named = files[..files.len().min(MAX_NAMED_FILES)].join(", ");
-    match files.len().saturating_sub(MAX_NAMED_FILES) {
-        0 => named,
-        more => format!("{named} and {more} more"),
-    }
-}
-
-fn detail_for(
-    signal: Signal,
-    facts: &NeedsHumanFacts,
-    config: &NeedsHumanConfig,
-) -> Option<String> {
-    match signal {
-        Signal::LensEmpty => (!facts.lenses_unreturned.is_empty()).then(|| {
-            format!(
-                "{} of {} lens(es) returned nothing",
-                facts.lenses_unreturned.len(),
-                facts.lens_count
-            )
-        }),
-        Signal::RiskPathUnread => (!facts.unread_risk_files.is_empty())
-            .then(|| format!("no lens read {}", capped_files(facts.unread_risk_files))),
-        Signal::TypecheckNotRun => {
-            if facts.typecheck_applies {
-                facts.typecheck_text.and_then(degraded_code)
-            } else {
-                None
-            }
-        }
-        Signal::PanelCut => panel_cut_detail(facts),
-        Signal::RiskPathTouched => (!facts.touched_risk_files.is_empty())
-            .then(|| format!("changes {}", capped_files(facts.touched_risk_files))),
-        Signal::FindingUnverified => unverified_detail(facts, config),
-        Signal::FindingBorderline => borderline_detail(facts, config),
-        Signal::CriticNotChecked => (!facts.critic_not_checked.is_empty()).then(|| {
-            format!(
-                "the critic did not check {} item(s)",
-                facts.critic_not_checked.len()
-            )
-        }),
-        Signal::IncrementalFallback => facts
-            .incremental_fallback
-            .filter(|v| js::truthy(Some(v)))
-            .map(|v| {
-                js::get(v, "reason")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("incremental review fell back")
-                    .to_owned()
+        match RegexBuilder::new(pattern).case_insensitive(true).build() {
+            Ok(re) => out.push(RiskPath {
+                focus: focus.to_owned(),
+                re,
             }),
+            Err(e) => logs.push(format!(
+                "Needs a person: riskPaths pattern {pattern:?} does not compile ({e}); skipped"
+            )),
+        }
     }
+    out
 }
 
-/// The reasons a person should review this PR, in `Signal` order.
+fn unverified(item: &Value) -> bool {
+    item["status"] == "still-open"
+        && (item.pointer("/verification/verdict") == Some(&json!("CANNOT_TELL"))
+            || item["note"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("not checked")))
+}
+
+/// `null` when the profile lists no risk paths, else
+/// `{"raised", "reasons": [{"signal", "detail", "files"?}]}`.
 #[must_use]
-pub fn needs_human(facts: &NeedsHumanFacts, config: &NeedsHumanConfig) -> NeedsHuman {
-    let reasons: Vec<Reason> = Signal::ALL
-        .into_iter()
-        .filter(|s| config.signals.contains(s))
-        .filter_map(|signal| {
-            detail_for(signal, facts, config).map(|detail| Reason { signal, detail })
-        })
-        .collect();
-    NeedsHuman {
-        raised: !reasons.is_empty(),
-        reasons,
+pub fn assess(rules: &[RiskPath], files: &[String], rereview: Option<&Value>) -> Value {
+    if rules.is_empty() {
+        return Value::Null;
     }
+    let mut reasons = Vec::new();
+    let mut touched: Vec<(String, Vec<&str>)> = Vec::new();
+    for f in files {
+        if let Some(r) = rules.iter().find(|r| r.re.is_match(f)) {
+            match touched.iter_mut().find(|(focus, _)| *focus == r.focus) {
+                Some((_, list)) => list.push(f),
+                None => touched.push((r.focus.clone(), vec![f])),
+            }
+        }
+    }
+    for (focus, list) in &touched {
+        let shown: Vec<String> = list.iter().take(3).map(|f| format!("`{f}`")).collect();
+        let more = list.len().saturating_sub(3);
+        let area = if focus.is_empty() {
+            "a risk path".to_owned()
+        } else {
+            format!("a {focus} path")
+        };
+        reasons.push(json!({
+            "signal": "risk-path-touched",
+            "detail": format!(
+                "changes {area}: {}{}",
+                shown.join(", "),
+                if more > 0 { format!(" and {more} more") } else { String::new() }
+            ),
+            "files": list,
+        }));
+    }
+    let open: usize = rereview
+        .and_then(|r| r["items"].as_array())
+        .map_or(0, |items| items.iter().filter(|i| unverified(i)).count());
+    if open > 0 {
+        reasons.push(json!({
+            "signal": "prior-unverified",
+            "detail": format!("{open} finding(s) of the previous review could not be verified"),
+        }));
+    }
+    json!({"raised": !reasons.is_empty(), "reasons": reasons})
+}
+
+/// The alert a person reads under the verdict; empty when nothing is raised.
+#[must_use]
+pub fn note(nh: &Value) -> String {
+    if nh["raised"] != true {
+        return String::new();
+    }
+    let mut out =
+        "> [!IMPORTANT]\n> **Needs a person.** This review cannot settle everything on its own:\n"
+            .to_owned();
+    for r in nh["reasons"].as_array().into_iter().flatten() {
+        out.push_str(&format!("> - {}\n", r["detail"].as_str().unwrap_or("")));
+    }
+    out.push('\n');
+    out
+}
+
+/// `report` with `note` placed right after the verdict alert.
+#[must_use]
+pub fn with_note(report: &str, note: &str) -> String {
+    if note.is_empty() {
+        return report.to_owned();
+    }
+    let at = report
+        .find("> **Verdict")
+        .and_then(|i| report[i..].find("\n\n").map(|j| i + j + 2))
+        .unwrap_or(report.len());
+    format!("{}{note}{}", &report[..at], &report[at..])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tribunal_core::profile::profile_lookup::risk_path_rules;
 
-    fn rules() -> Vec<RiskRule> {
-        risk_path_rules(&json!({"riskPaths": [{"focus": "security", "pattern": "^db/"}]})).unwrap()
+    fn rules(v: Value) -> (Vec<RiskPath>, Vec<String>) {
+        let mut logs = Vec::new();
+        let r = risk_paths(Some(&json!({ "riskPaths": v })), &mut logs);
+        (r, logs)
     }
 
     #[test]
-    fn risk_files_are_the_pr_files_a_rule_matches() {
-        let files = [
-            "src/widgets.ts".to_owned(),
-            "db/migrations/001.sql".to_owned(),
-        ];
+    fn off_without_risk_paths() {
+        let mut logs = Vec::new();
+        assert!(risk_paths(Some(&json!({"projectRules": "x.md"})), &mut logs).is_empty());
+        assert!(risk_paths(None, &mut logs).is_empty());
+        assert_eq!(assess(&[], &["src/auth.ts".into()], None), Value::Null);
+        assert!(logs.is_empty());
+    }
+
+    #[test]
+    fn a_touched_risk_path_raises_it_by_focus() {
+        let (r, logs) = rules(json!([
+            {"focus": "security", "pattern": "auth|jwt"},
+            {"focus": "dataContract", "pattern": "(^|/)billing/"},
+            "^prisma/migrations/"
+        ]));
+        assert!(logs.is_empty());
+        let files: Vec<String> = [
+            "src/Auth/login.ts",
+            "src/billing/fees.ts",
+            "README.md",
+            "prisma/migrations/1/m.sql",
+        ]
+        .map(String::from)
+        .to_vec();
+        let nh = assess(&r, &files, None);
+        assert_eq!(nh["raised"], true);
+        let details: Vec<&str> = nh["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["detail"].as_str().unwrap())
+            .collect();
         assert_eq!(
-            touched_risk_files(&files, &rules()),
-            ["db/migrations/001.sql"]
+            details,
+            [
+                "changes a security path: `src/Auth/login.ts`",
+                "changes a dataContract path: `src/billing/fees.ts`",
+                "changes a risk path: `prisma/migrations/1/m.sql`",
+            ]
+        );
+        let calm = assess(&r, &["README.md".to_owned()], None);
+        assert_eq!(calm, json!({"raised": false, "reasons": []}));
+    }
+
+    #[test]
+    fn a_bad_pattern_is_skipped_with_a_log_line() {
+        let (r, logs) = rules(json!(["(unclosed", {"focus": "x"}, "auth"]));
+        assert_eq!(r.len(), 1);
+        assert_eq!(logs.len(), 2);
+        assert!(logs[0].contains("does not compile"));
+    }
+
+    #[test]
+    fn many_files_are_summarised() {
+        let (r, _) = rules(json!(["auth"]));
+        let files: Vec<String> = (0..5).map(|i| format!("auth/{i}.ts")).collect();
+        let nh = assess(&r, &files, None);
+        assert_eq!(
+            nh["reasons"][0]["detail"],
+            "changes a risk path: `auth/0.ts`, `auth/1.ts`, `auth/2.ts` and 2 more"
+        );
+        assert_eq!(nh["reasons"][0]["files"].as_array().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn unverified_prior_findings_raise_it() {
+        let (r, _) = rules(json!(["nothing-matches"]));
+        let rr = json!({"items": [
+            {"status": "still-open", "verification": {"verdict": "CANNOT_TELL"}},
+            {"status": "still-open", "note": "not checked: this run verifies at most 20 prior findings"},
+            {"status": "still-open", "note": "raised again by this run"},
+            {"status": "fixed", "verification": {"verdict": "FIXED"}}
+        ]});
+        let nh = assess(&r, &[], Some(&rr));
+        assert_eq!(nh["raised"], true);
+        assert_eq!(
+            nh["reasons"][0],
+            json!({"signal": "prior-unverified", "detail": "2 finding(s) of the previous review could not be verified"})
         );
     }
 
     #[test]
-    fn a_result_finding_on_a_risk_path_is_flagged() {
-        let results = [
-            json!({"finding": {"file": "db/a.sql", "severity": "important"}, "survived": false}),
-            json!({"finding": {"file": "src/widgets.ts", "severity": "important"}}),
-            json!({"survived": true}),
-        ];
-        let out = results_with_risk_surface(&results, &rules());
-        assert_eq!(out[0]["finding"]["touchesHighRiskSurface"], json!(true));
-        assert_eq!(out[0]["survived"], json!(false));
-        assert!(out[1]["finding"].get("touchesHighRiskSurface").is_none());
-        assert_eq!(out[2], results[2]);
+    fn the_note_sits_under_the_verdict() {
+        let report = "## Review: PR #7, t\n\n> [!WARNING]\n> **Verdict: nothing blocks.** 0 critical.\n\n**Should fix**\n";
+        let nh = json!({"raised": true, "reasons": [{"signal": "risk-path-touched", "detail": "changes a risk path: `a`"}]});
+        let out = with_note(report, &note(&nh));
+        assert_eq!(
+            out,
+            "## Review: PR #7, t\n\n> [!WARNING]\n> **Verdict: nothing blocks.** 0 critical.\n\n> [!IMPORTANT]\n> **Needs a person.** This review cannot settle everything on its own:\n> - changes a risk path: `a`\n\n**Should fix**\n"
+        );
+        assert_eq!(
+            with_note(report, &note(&json!({"raised": false, "reasons": []}))),
+            report
+        );
     }
 }

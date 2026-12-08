@@ -1,5 +1,8 @@
 # Tribunal CI parity specification
 
+> Historical: written for the retired lens engine. The current inputs and behaviour are in
+> [action.yml](../../action.yml) and the [README](../../README.md).
+
 ## Public contract
 
 | Input | Default | Behavior |
@@ -24,7 +27,7 @@ as separate values; input is never evaluated as shell code.
 
 `latest` discovers supported stable `tribunal/v<semver>` freezes; it is not the
 repository's global latest release and does not select prereleases or other tools.
-Resolve a freeze once, to one commit. Load Tribunal files, homosapiens, and the
+Resolve a freeze once, to one commit. Load the Tribunal files and the
 binary manifest from that commit. Download the manifest's exact binary tag and
 verify its SHA-256. Missing, malformed, unsupported, or incompatible versions fail
 explicitly without substituting another version. Show the plugin version, source
