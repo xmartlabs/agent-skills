@@ -24,9 +24,7 @@ use common::*;
 use proptest::prelude::*;
 use serde_json::{json, Map, Value};
 
-use tribunal_core::report::{
-    carry_forward as cf, draft_comments_strip, merged_locations_check, report_fidelity_checks,
-};
+use tribunal_core::report::{carry_forward as cf, draft_comments_strip};
 
 fn pick(values: Vec<Value>) -> impl Strategy<Value = Value> {
     prop::sample::select(values)
@@ -139,407 +137,9 @@ fn draft_comments_strip_matches_js() {
 
 // --- shared report text --------------------------------------------------------
 
-/// Fragments that hold both the JavaScript rendering of a value and the
-/// rendering a naive port would produce, so a wrong `String(x)` misses one and
-/// hits the other.
-fn report_text() -> impl Strategy<Value = String> {
-    let fragment = prop::sample::select(vec![
-        "a.ts:5",
-        "a.ts:12",
-        "a.ts:3",
-        "a.ts:3.0",
-        "a.ts:1e+21",
-        "a.ts:1000000000000000000000",
-        "a.ts:1e-7",
-        "a.ts:0.0000001",
-        "a.ts:0.5",
-        "a.ts:-4",
-        "b.sh:12",
-        "a.ts:true",
-        "a.ts:1,2",
-        "a,b:5",
-        "a.ts",
-        "b.sh",
-        "undefined",
-        "undefined:5",
-        "null",
-        "null:12",
-        "[object Object]",
-        "7",
-        "1e+21",
-        "true",
-        "a,b",
-        "killed: out-of-scope",
-        "uncategorized",
-        "not-triggered",
-        "(found by: lensA, lensB)",
-        "(found by:",
-        "lensA",
-        "lensB",
-        "TS2345: x",
-        "é",
-    ]);
-    prop::collection::vec(fragment, 0..5).prop_map(|f| f.join(" "))
-}
-
 // --- MERGED-LOCATIONS-CHECK --------------------------------------------------
 
-fn location() -> impl Strategy<Value = Value> {
-    let file = maybe(vec![
-        json!("a.ts"),
-        json!("a.ts"),
-        json!("b.sh"),
-        json!(""),
-        Value::Null,
-        json!(0),
-        json!(7),
-        json!(["a", "b"]),
-        json!({}),
-        json!(true),
-    ]);
-    let line = maybe(vec![
-        json!(0),
-        json!(5),
-        json!(12),
-        json!(3.0),
-        json!(1e21),
-        json!(1e-7),
-        json!(0.5),
-        json!(-4),
-        json!("12"),
-        json!(""),
-        json!(true),
-        json!([1, 2]),
-        json!([]),
-        json!({}),
-        Value::Null,
-    ]);
-    let object = (file, line).prop_map(|(f, l)| obj(vec![("file", f), ("line", l)]));
-    prop_oneof![
-        12 => object,
-        1 => Just(Value::Null),
-        1 => Just(json!("x")),
-        1 => Just(json!(5)),
-    ]
-}
-
-fn merged_locations() -> impl Strategy<Value = Value> {
-    prop_oneof![
-        12 => prop::collection::vec(location(), 0..5).prop_map(Value::Array),
-        1 => Just(Value::Null),
-        1 => Just(json!("")),
-        1 => Just(json!("abc")),
-        1 => Just(json!(5)),
-        1 => Just(json!({})),
-    ]
-}
-
-#[test]
-fn merged_locations_check_matches_js() {
-    let cases = sample((merged_locations(), report_text()));
-    let mut calls: Vec<Value> = vec![
-        json!({"fn": "mergedLocationsMissingFromReportText", "args": [[{"file": "a.sh", "line": 5}, {"file": "b.sh", "line": 12}], "also at: b.sh:12"]}),
-        json!({"fn": "mergedLocationsMissingFromReportText", "args": [[{"file": "a.sh", "line": 5}, {"file": "b.sh", "line": 12}, {"file": "c.sh", "line": 9}], "### Blocking\n1. dup exit-0 bug — a.sh:5 — also at: b.sh:12"]}),
-        json!({"fn": "mergedLocationsMissingFromReportText", "args": [[], "empty"]}),
-    ];
-    calls.extend(
-        cases
-            .iter()
-            .map(|(l, t)| json!({"fn": "mergedLocationsMissingFromReportText", "args": [l, t]})),
-    );
-    let rust = calls
-        .iter()
-        .map(|c| {
-            merged_locations_check::merged_locations_missing_from_report_text(
-                Some(&c["args"][0]),
-                c["args"][1].as_str().unwrap(),
-            )
-            .map(Value::Array)
-        })
-        .collect();
-    compare_raw(
-        "MERGED-LOCATIONS-CHECK",
-        &["mergedLocationsMissingFromReportText"],
-        &calls,
-        rust,
-    );
-}
-
 // --- REPORT-FIDELITY-CHECKS --------------------------------------------------
-
-fn kill_reason() -> impl Strategy<Value = Value> {
-    pick(vec![
-        Value::Null,
-        json!(""),
-        json!(0),
-        json!(false),
-        json!("out-of-scope"),
-        json!("out-of-scope"),
-        json!("uncategorized"),
-        json!("not-triggered"),
-        json!(7),
-        json!(1e21),
-        json!(true),
-        json!([]),
-        json!(["a", "b"]),
-        json!([null]),
-        json!({}),
-        json!("é"),
-    ])
-}
-
-fn merged_from() -> impl Strategy<Value = Value> {
-    let lens = pick(vec![
-        json!("lensA"),
-        json!("lensB"),
-        json!("lensC"),
-        Value::Null,
-        json!(7),
-        json!(["lensA"]),
-        json!({}),
-        json!(""),
-        json!(true),
-    ]);
-    prop_oneof![
-        8 => prop::collection::vec(lens, 0..4).prop_map(Value::Array),
-        1 => Just(Value::Null),
-        1 => Just(json!("lensA,lensB")),
-        1 => Just(json!({"0": "lensA", "1": "lensB", "length": 2})),
-    ]
-}
-
-fn grounded() -> impl Strategy<Value = Value> {
-    let verdict = maybe(vec![
-        json!("confirmed"),
-        json!("confirmed"),
-        json!("Confirmed"),
-        json!("refuted"),
-        Value::Null,
-        json!(true),
-    ]);
-    let diagnostic = maybe(vec![
-        json!("TS2345: x"),
-        json!("TS9999: y"),
-        json!(""),
-        Value::Null,
-        json!(0),
-        json!(7),
-        json!({}),
-        json!(["TS2345: x"]),
-        json!(1e21),
-    ]);
-    let object =
-        (verdict, diagnostic).prop_map(|(v, d)| obj(vec![("verdict", v), ("diagnostic", d)]));
-    prop_oneof![
-        8 => object,
-        1 => Just(Value::Null),
-        1 => Just(json!("confirmed")),
-        1 => Just(json!(["confirmed"])),
-        1 => Just(json!(0)),
-    ]
-}
-
-#[test]
-fn report_fidelity_checks_matches_js() {
-    let cases = sample((kill_reason(), merged_from(), grounded(), report_text()));
-    let mut calls = Vec::new();
-    let mut rust = Vec::new();
-    for (k, m, g, t) in &cases {
-        calls.push(json!({"fn": "killReasonMissingFromReportText", "args": [k, t]}));
-        rust.push(json!(
-            report_fidelity_checks::kill_reason_missing_from_report_text(Some(k), t)
-        ));
-        calls.push(json!({"fn": "mergedFromAnnotationMissingFromReportText", "args": [m, t]}));
-        rust.push(json!(
-            report_fidelity_checks::merged_from_annotation_missing_from_report_text(Some(m), t)
-        ));
-        calls.push(json!({"fn": "groundedDiagnosticMissingFromReportText", "args": [g, t]}));
-        rust.push(json!(
-            report_fidelity_checks::grounded_diagnostic_missing_from_report_text(Some(g), t)
-        ));
-    }
-    let js = oracle(
-        "REPORT-FIDELITY-CHECKS",
-        &[
-            "killReasonMissingFromReportText",
-            "mergedFromAnnotationMissingFromReportText",
-            "groundedDiagnosticMissingFromReportText",
-        ],
-        &[],
-        &calls,
-    );
-    let js = distinct_lens_rule(&calls, js);
-    assert_same("REPORT-FIDELITY-CHECKS", &calls, &rust, &js);
-}
-
-/// Declared difference (#169): the region asks for "(found by: ...)" when
-/// `mergedFrom` has two entries, the port when it names two different lenses,
-/// each once. For an argument that repeats an entry the region's answer is
-/// read under the new rule; the witness is that some sampled call does.
-fn distinct_lens_rule(calls: &[Value], js: Vec<Value>) -> Vec<Value> {
-    use tribunal_core::report::js_ext::to_js_string;
-    let key = |v: &Value| to_js_string(Some(v));
-    let mut moved = 0;
-    let out = calls
-        .iter()
-        .zip(js)
-        .map(|(c, j)| {
-            if c["fn"] != "mergedFromAnnotationMissingFromReportText" {
-                return j;
-            }
-            let Some(all) = c["args"][0].as_array() else {
-                return j;
-            };
-            let mut seen: Vec<String> = Vec::new();
-            for l in all {
-                if !seen.contains(&key(l)) {
-                    seen.push(key(l));
-                }
-            }
-            if seen.len() == all.len() {
-                return j;
-            }
-            moved += 1;
-            let mut kept: Vec<Value> = Vec::new();
-            if seen.len() >= 2 {
-                for it in j.as_array().into_iter().flatten() {
-                    if !kept.iter().any(|k| key(k) == key(it)) {
-                        kept.push(it.clone());
-                    }
-                }
-            }
-            Value::Array(kept)
-        })
-        .collect();
-    assert!(moved > 0, "no sampled mergedFrom repeats an entry");
-    out
-}
-
-fn gated_finding() -> impl Strategy<Value = Value> {
-    let note = maybe(vec![
-        json!("Downgraded"),
-        json!(""),
-        Value::Null,
-        json!(0),
-        json!(true),
-    ]);
-    let votes = maybe(vec![
-        json!([{}]),
-        json!([{}, {}]),
-        json!([]),
-        json!("v"),
-        json!({"length": 1}),
-        Value::Null,
-    ]);
-    let file = maybe(vec![
-        json!("a.ts"),
-        json!("a.ts"),
-        json!(""),
-        json!(7),
-        json!(["a.ts"]),
-    ]);
-    let line = maybe(vec![
-        json!(62),
-        json!(62.0),
-        json!(-0.0),
-        json!(1e21),
-        json!(0.5),
-        json!("62"),
-        Value::Null,
-        json!(true),
-    ]);
-    let object = (note, votes, file, line).prop_map(|(n, v, f, l)| {
-        obj(vec![
-            ("verifiedByGateNote", n),
-            ("votes", v),
-            ("file", f),
-            ("line", l),
-        ])
-    });
-    let demoted = pick(vec![json!(62), json!(62.0), json!(-0.0), json!(1e21)]).prop_map(
-        |l| json!({"verifiedByGateNote": "Downgraded", "votes": [{}], "file": "a.ts", "line": l}),
-    );
-    prop_oneof![
-        12 => demoted,
-        12 => object,
-        1 => Just(Value::Null),
-        1 => Just(json!("a.ts:62")),
-        1 => Just(json!([{"file": "a.ts", "line": 62}])),
-        1 => Just(json!(0)),
-    ]
-}
-
-fn block_report() -> impl Strategy<Value = String> {
-    let line = prop::sample::select(vec![
-        "### Nits",
-        "#",
-        "# a.ts:62",
-        "####### a.ts:62",
-        "#a.ts:62",
-        "**Demoted**",
-        "**Demoted** \r",
-        "**Demoted** — `a.ts:62`",
-        "***",
-        "**",
-        "**Note:** body",
-        "1. Demoted — a.ts:62 — why",
-        "12. a.ts:62",
-        "12.a.ts:62",
-        "1.  a.ts:62",
-        "```",
-        "  ```ts",
-        "`a.ts:62`",
-        "a.ts:62",
-        "a.ts:0",
-        "a.ts:1e+21",
-        "a.ts:620",
-        "`b.ts:9`",
-        "",
-        " ",
-        "\r",
-        "é",
-        "NOT ADJUDICATED",
-        "— NOT ADJUDICATED: no refuter examined this claim",
-        "not adjudicated",
-        "No Refuter Examined",
-        "NO REFUTER EXAMINED",
-        "no refuter exam\u{0130}ned",
-        "no  refuter examined",
-        "\u{2028}NOT ADJUDICATED",
-    ]);
-    let sep = prop::sample::select(vec!["\n", "\n", "\r\n"]);
-    prop::collection::vec((line, sep), 0..12).prop_map(|parts| {
-        parts
-            .into_iter()
-            .map(|(l, s)| format!("{l}{s}"))
-            .collect::<String>()
-    })
-}
-
-#[test]
-fn unexamined_wording_matches_js() {
-    let cases = sample((gated_finding(), block_report()));
-    let mut calls = Vec::new();
-    let mut rust = Vec::new();
-    for (f, t) in &cases {
-        calls.push(json!({"fn": "unexaminedWordingInReportText", "args": [f, t]}));
-        rust.push(json!(
-            report_fidelity_checks::unexamined_wording_in_report_text(f, t)
-        ));
-    }
-    let hits = rust
-        .iter()
-        .filter(|r| r.as_array().is_some_and(|a| !a.is_empty()))
-        .count();
-    assert!(hits > 20, "only {hits} cases found the marker");
-    let js = oracle(
-        "REPORT-FIDELITY-CHECKS",
-        &["unexaminedWordingInReportText"],
-        &[],
-        &calls,
-    );
-    assert_same("REPORT-FIDELITY-CHECKS", &calls, &rust, &js);
-}
 
 // --- CARRY-FORWARD -----------------------------------------------------------
 
@@ -1361,74 +961,6 @@ fn carry_forward_matches_js() {
     compare_raw("CARRY-FORWARD", CARRY_FORWARD_EXPORTS, &calls, rust);
 }
 
-/// An own `__proto__` key (what `JSON.parse` makes of one) in a prior finding
-/// and in the adjacency map, `-0` as a line, and nested arrays as `String()`
-/// inputs.
-#[test]
-fn edge_values_match_js() {
-    let proto_prior: Value =
-        serde_json::from_str(r#"{"__proto__": {"1": 1, "a": 2}, "file": "a.ts", "title": "t"}"#)
-            .unwrap();
-    let proto_adj: Value =
-        serde_json::from_str(r#"{"__proto__": [{"file": "z.ts"}], "a.ts": []}"#).unwrap();
-    let scope = json!({"unchanged": ["a.ts", "__proto__"], "gone": [], "changed": [], "added": []});
-    let cf_calls = vec![
-        json!({"fn": "classifyPriorFindings", "args": [scope, [proto_prior], []]}),
-        json!({"fn": "classifyPriorFindings", "args": [scope, [{"file": "__proto__"}], [], proto_adj]}),
-        json!({"fn": "classifyPriorFindings", "args": [scope, [{"file": "__proto__"}], []]}),
-        json!({"fn": "cfSameFinding", "args": [{"file": "a.ts", "line": -0.0, "title": "x"}, {"file": "a.ts", "line": 5, "title": "y"}]}),
-        json!({"fn": "cfSameFinding", "args": [{"file": "a.ts", "line": [[null]], "title": [[null], "worker"]}, {"file": "a.ts", "line": 5, "title": "worker"}]}),
-        json!({"fn": "incrementalFallbackFor", "args": ["sha", false, [[1, null], [2]]]}),
-        json!({"fn": "gradePriorVerification", "args": [{"verdict": "FIXED", "quote": [[null, "abcdef"], ["ghijkl"]]}]}),
-    ];
-    let rust = cf_calls.iter().map(run_carry_forward).collect();
-    compare_raw("CARRY-FORWARD", CARRY_FORWARD_EXPORTS, &cf_calls, rust);
-
-    let ml_calls = vec![
-        json!({"fn": "mergedLocationsMissingFromReportText", "args": [[{}, {"file": "a.ts", "line": -0.0}, {"file": [[null], "b"], "line": [[1]]}], "a.ts ,b:1"]}),
-        json!({"fn": "mergedLocationsMissingFromReportText", "args": [[{}, "x", 5, []], "undefined"]}),
-    ];
-    let rust = ml_calls
-        .iter()
-        .map(|c| {
-            merged_locations_check::merged_locations_missing_from_report_text(
-                Some(&c["args"][0]),
-                c["args"][1].as_str().unwrap(),
-            )
-            .map(Value::Array)
-        })
-        .collect();
-    compare_raw(
-        "MERGED-LOCATIONS-CHECK",
-        &["mergedLocationsMissingFromReportText"],
-        &ml_calls,
-        rust,
-    );
-
-    let bodies = [
-        "x\n\u{0085}\n### Draft comments\u{0085}\n- y\n### B",
-        "x\n\u{180E}\n### Draft comments\u{00B5}\n- y",
-        "x\n\u{200B}\n### Draft comments\u{0661}\n- y",
-        "### Draft comments\n### Draft comments\n### B",
-        "\n### Draft comments",
-    ];
-    let calls: Vec<Value> = bodies
-        .iter()
-        .map(|b| json!({"fn": "stripDraftCommentsFromBody", "args": [b]}))
-        .collect();
-    let rust: Vec<Value> = bodies
-        .iter()
-        .map(|b| json!(draft_comments_strip::strip_draft_comments_from_body(b)))
-        .collect();
-    let js = oracle(
-        "DRAFT-COMMENTS-STRIP",
-        &["stripDraftCommentsFromBody"],
-        &[],
-        &calls,
-    );
-    assert_same("stripDraftCommentsFromBody", &calls, &rust, &js);
-}
-
 /// A bit string (leading bit set) spelled in radix `2^k`.
 fn bits_in_radix(bits: &[bool], k: usize) -> String {
     let pad = (k - bits.len() % k) % k;
@@ -1500,4 +1032,48 @@ fn carry_forward_adversarial_cases_match_js() {
     }
     let rust = calls.iter().map(run_carry_forward).collect();
     compare_raw("CARRY-FORWARD", CARRY_FORWARD_EXPORTS, &calls, rust);
+}
+
+#[test]
+fn edge_values_match_js() {
+    let proto_prior: Value =
+        serde_json::from_str(r#"{"__proto__": {"1": 1, "a": 2}, "file": "a.ts", "title": "t"}"#)
+            .unwrap();
+    let proto_adj: Value =
+        serde_json::from_str(r#"{"__proto__": [{"file": "z.ts"}], "a.ts": []}"#).unwrap();
+    let scope = json!({"unchanged": ["a.ts", "__proto__"], "gone": [], "changed": [], "added": []});
+    let cf_calls = vec![
+        json!({"fn": "classifyPriorFindings", "args": [scope, [proto_prior], []]}),
+        json!({"fn": "classifyPriorFindings", "args": [scope, [{"file": "__proto__"}], [], proto_adj]}),
+        json!({"fn": "classifyPriorFindings", "args": [scope, [{"file": "__proto__"}], []]}),
+        json!({"fn": "cfSameFinding", "args": [{"file": "a.ts", "line": -0.0, "title": "x"}, {"file": "a.ts", "line": 5, "title": "y"}]}),
+        json!({"fn": "cfSameFinding", "args": [{"file": "a.ts", "line": [[null]], "title": [[null], "worker"]}, {"file": "a.ts", "line": 5, "title": "worker"}]}),
+        json!({"fn": "incrementalFallbackFor", "args": ["sha", false, [[1, null], [2]]]}),
+        json!({"fn": "gradePriorVerification", "args": [{"verdict": "FIXED", "quote": [[null, "abcdef"], ["ghijkl"]]}]}),
+    ];
+    let rust = cf_calls.iter().map(run_carry_forward).collect();
+    compare_raw("CARRY-FORWARD", CARRY_FORWARD_EXPORTS, &cf_calls, rust);
+
+    let bodies = [
+        "x\n\u{0085}\n### Draft comments\u{0085}\n- y\n### B",
+        "x\n\u{180E}\n### Draft comments\u{00B5}\n- y",
+        "x\n\u{200B}\n### Draft comments\u{0661}\n- y",
+        "### Draft comments\n### Draft comments\n### B",
+        "\n### Draft comments",
+    ];
+    let calls: Vec<Value> = bodies
+        .iter()
+        .map(|b| json!({"fn": "stripDraftCommentsFromBody", "args": [b]}))
+        .collect();
+    let rust: Vec<Value> = bodies
+        .iter()
+        .map(|b| json!(draft_comments_strip::strip_draft_comments_from_body(b)))
+        .collect();
+    let js = oracle(
+        "DRAFT-COMMENTS-STRIP",
+        &["stripDraftCommentsFromBody"],
+        &[],
+        &calls,
+    );
+    assert_same("stripDraftCommentsFromBody", &calls, &rust, &js);
 }

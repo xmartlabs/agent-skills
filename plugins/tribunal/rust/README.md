@@ -26,8 +26,8 @@ the rest) are refused as unknown.
 | `tribunal-cli` | The binary: argument parsing, the progress lines on stderr, writing the run, the report and the metrics row, and posting (`src/main.rs`) |
 | `tribunal-pipeline` | The review. `plain_parts.rs` fetches the PR, splits the diff into parts, leaves out light files (`is_light`), builds the reviewer prompt with the thread, reads `riskPaths` from the profile at the base branch (`repo_profile`, `needs_human.rs`) and runs the reviewers. `pre_existing.rs` labels findings on unchanged code. `plain_rereview.rs` reads the hidden marker of an earlier review and re-checks its findings with `finding-verifier` (prompt in `src/prompts/verify-prior.txt`, schema in `rust/schemas/prior-verification.schema.json`). `plain_report.rs` renders the report, the verdict, the footer and the metrics row. Also `corpus_read.rs` (`tribunal corpus read`) and `agent_def.rs`, which reads an agent definition under `agents/` |
 | `tribunal-agent` | One model dispatch: `claude -p` as a managed child (own process group, a timeout that kills the group, the operator's login by default, the disk-walk rules on `Bash`) and a scripted `FakeAgent` for tests. `launch.rs` finds the `claude.exe` behind an npm `claude.cmd` on Windows |
-| `tribunal-context` | Everything that touches the outside: every `gh`, `git` and child process goes through `exec::Tools`. `fetch_pr_context.rs` (the PR, its diff and thread), `head_worktree.rs` (the pinned clone), `post_review.rs` and `post_footer.rs` (posting), `ast_bindings.rs`, `blast_radius.rs`, `attention_facts.rs` and `import_adjacency.rs` (what a changed line refers to, which the pre-existing label reads), `js_engine.rs` and `typescript_fallback.rs` (an embedded QuickJS running TypeScript's parser where oxc cannot parse a file), `compare.rs`, `corpus/`, and the test stand-in for `gh`, `src/bin/tribunal-test-gh.rs` |
-| `tribunal-core` | Pure functions with no I/O: `lang/` (what the engine knows about each language of the reviewed code), `js.rs` and the `js_ext` modules (JavaScript semantics the ported code keeps), and the remaining ported regions under `evidence/`, `lens/`, `profile/` and `report/` |
+| `tribunal-context` | Everything that touches the outside: every `gh`, `git` and child process goes through `exec::Tools`. `fetch_pr_context.rs` (the PR, its diff and thread), `head_worktree.rs` (the pinned clone), `post_review.rs` and `post_footer.rs` (posting), `ast_bindings.rs`, `ts_scan.rs` and `import_adjacency.rs` (where a pull request calls the code a finding quotes, which the pre-existing label reads), `compare.rs`, `corpus/`, and the test stand-in for `gh`, `src/bin/tribunal-test-gh.rs` |
+| `tribunal-core` | Pure functions with no I/O: `lang/` (what the engine knows about each language of the reviewed code), `js.rs` and the `js_ext` modules (JavaScript semantics the ported code keeps), and the remaining ported regions under `evidence/`, `profile/` and `report/` |
 
 ## Languages of the reviewed code
 
@@ -53,7 +53,7 @@ ratchet's `EXTENSIONS`.
 | `tribunal-agent/tests/claude_child.rs` | `ClaudeAgent` against a stand-in `claude`; `live_haiku_round_trip` calls the real CLI with `TRIBUNAL_LIVE=1` |
 | `tribunal-context/tests/corpus_collect.rs` | `tribunal corpus collect` on git repositories built by the test |
 | `tribunal-context/tests/shim.rs` | The stand-in `gh`, `tribunal-test-gh` |
-| `tribunal-context/tests/parser_panic.rs`, `js_engine.rs`, `conventions_token_env.rs` | A parser panic costs one file; the embedded engine's `node:path`; `TRIBUNAL_CONVENTIONS_TOKEN` taken out of the environment before any child starts |
+| `tribunal-context/tests/conventions_token_env.rs` | `TRIBUNAL_CONVENTIONS_TOKEN` taken out of the environment before any child starts |
 | `tribunal-core/tests/lang_extension_ratchet.rs` | No source extension outside `lang/` |
 | `diff_*.rs`, `differential.rs`, `js_builtins.rs` | Ported code against what its script printed (below) |
 
@@ -67,8 +67,7 @@ recorded. A golden keeps the text or SHA-256 of every script and region it was
 recorded from and each case's input, so an edited generator fails the test.
 `tribunal-core`'s `common::oracle` only replays: a binary's
 `tests/goldens/oracle/<name>.json` answers its calls, and a call it does not
-hold fails the test. Node's own answers (`js_builtins.json`, `node-path.json`)
-are goldens too, so no test runs `node`.
+hold fails the test. Node's own answers (`js_builtins.json`) are goldens too, so no test runs `node`.
 
 `oracle/region-oracle.mjs` and `oracle/span-oracle.mjs` recorded those goldens;
 `TRIBUNAL_REGEN_GOLDENS=1 cargo test -p <crate> --test <name>` re-recorded one

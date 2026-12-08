@@ -1,7 +1,5 @@
 //! `ENGINE_VERSION`: `rust-` and 12 hex digits of an FNV-1a 64 hash over
-//! every source file of the workspace and the plugin scripts
-//! `tribunal_context::typescript_fallback` embeds (path and bytes, in path
-//! order), so a metrics row and a posted footer name the exact Rust build that
+//! every source file of the workspace (path and bytes, in path order), so a metrics row and a posted footer name the exact Rust build that
 //! ran, the way `harnessVersion` names the plugin files.
 
 use std::path::{Path, PathBuf};

@@ -5,6 +5,5 @@
 pub mod evidence;
 pub mod js;
 pub mod lang;
-pub mod lens;
 pub mod profile;
 pub mod report;

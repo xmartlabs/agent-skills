@@ -129,7 +129,7 @@ pub fn null_property_error(prop: &str) -> String {
 // regress runs the pattern. Where it parts from V8 in non-Unicode mode, this
 // wrapper rewrites the pattern on the way in and the path on the way to
 // `test`. Each rule was found by a differential run against V8 and is pinned
-// by `tests/diff_profile.rs`.
+// by the unit tests below.
 // ---------------------------------------------------------------------------
 
 const NOTHING_TO_REPEAT: &str = "Nothing to repeat";
