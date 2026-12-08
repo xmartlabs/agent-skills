@@ -43,6 +43,11 @@ Find the defects this pull request introduces or exposes: behaviour a user or ca
 
 Report every defect you find with its file, its line at the head commit, a short title, a severity, a description that says the input or state, what happens, and why, and evidence: the line or lines of code at the head commit that show it, copied exactly from the file. Severity: critical when it loses or corrupts data, opens a security hole, or breaks the main path for most users; important when a maintainer should fix it before merging, because a user or caller can reach wrong behaviour, a crash or a broken contract; nit for everything else that is true, such as hardening, unlikely edge cases, missing tests, or something reasonable to leave. When unsure between important and nit, choose nit.";
 
+/// Appended to each reviewer's system prompt. The CLI's default prompt lets
+/// an agent run anything, and a repo's tests (an end-to-end suite above all)
+/// can write to a real environment.
+pub const READ_ONLY: &str = "Use the shell for reading and nothing else. You are a reviewer, not an editor: do not write, move or delete files, do not change branches or the checkout's state, and do not run the project's build, tests or migrations.";
+
 pub const NODE_MODULES_NOTE: &str = "\n\nThe project's installed dependencies are in `node_modules/` (library source and type definitions; they may be slightly newer than this commit). When a defect depends on how a library behaves, read its source or types there instead of guessing. Do not review `node_modules` itself.";
 
 #[must_use]
@@ -251,7 +256,7 @@ pub struct PlainArgs {
 
 fn request(args: &PlainArgs, label: String, prompt: String, cwd: &Path) -> DispatchRequest {
     let mut r = DispatchRequest::new(label, prompt, cwd);
-    r.system_prompt = Some(String::new());
+    r.system_prompt = Some(READ_ONLY.to_owned());
     r.append_system_prompt = true;
     r.model = Some(args.model.clone());
     r.effort = Some(args.effort.clone());
@@ -681,6 +686,26 @@ mod tests {
         let f = parse_diff(d);
         assert_eq!(f[0].path, "src/caf\u{e9}.ts");
         assert_eq!(f[0].changed, 2);
+    }
+
+    #[test]
+    fn every_reviewer_is_told_to_only_read() {
+        let args = PlainArgs {
+            pr: "7".into(),
+            repo: "acme/web-app".into(),
+            head_sha: String::new(),
+            thread_before: String::new(),
+            model: MODEL.into(),
+            effort: EFFORT.into(),
+            concurrency: 1,
+            node_modules: None,
+            prior: None,
+        };
+        let r = request(&args, "part:1".into(), "p".into(), Path::new("."));
+        assert!(r.append_system_prompt);
+        let sp = r.system_prompt.unwrap();
+        assert!(sp.contains("do not run the project's build, tests or migrations"));
+        assert!(sp.contains("Use the shell for reading and nothing else"));
     }
 
     #[test]
