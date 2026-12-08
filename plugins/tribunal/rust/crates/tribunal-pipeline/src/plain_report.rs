@@ -9,6 +9,18 @@ use serde_json::Value;
 
 pub const COMMENT: &str = "COMMENT";
 pub const REQUEST_CHANGES: &str = "REQUEST_CHANGES";
+pub const APPROVE: &str = "APPROVE";
+
+/// The verdict a `--verdict` flag names.
+#[must_use]
+pub fn verdict_from_flag(flag: &str) -> Option<&'static str> {
+    match flag {
+        "request-changes" => Some(REQUEST_CHANGES),
+        "comment" => Some(COMMENT),
+        "approve" => Some(APPROVE),
+        _ => None,
+    }
+}
 
 fn severity(f: &Value) -> &str {
     match f.get("severity").and_then(Value::as_str) {
@@ -224,10 +236,10 @@ pub fn footer(run: &Value) -> String {
 /// The `post-review` flag for a verdict.
 #[must_use]
 pub fn post_flag(verdict: &str) -> &'static str {
-    if verdict == REQUEST_CHANGES {
-        "--request-changes"
-    } else {
-        "--comment"
+    match verdict {
+        REQUEST_CHANGES => "--request-changes",
+        APPROVE => "--approve",
+        _ => "--comment",
     }
 }
 
@@ -325,6 +337,11 @@ mod tests {
         ));
         assert_eq!(post_flag(REQUEST_CHANGES), "--request-changes");
         assert_eq!(post_flag(COMMENT), "--comment");
+        assert_eq!(post_flag(APPROVE), "--approve");
+        assert_eq!(verdict_from_flag("request-changes"), Some(REQUEST_CHANGES));
+        assert_eq!(verdict_from_flag("comment"), Some(COMMENT));
+        assert_eq!(verdict_from_flag("approve"), Some(APPROVE));
+        assert_eq!(verdict_from_flag("APPROVE"), None);
     }
 
     #[test]

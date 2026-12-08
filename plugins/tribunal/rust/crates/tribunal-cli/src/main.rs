@@ -670,8 +670,132 @@ fn runtime() -> Runtime {
     }
 }
 
-/// `tribunal post`: posts a finished run's report, as `--post` would have.
+/// Posts a plain run's report as a review of its head commit, with
+/// `verdict` (`REQUEST_CHANGES`, `COMMENT` or `APPROVE`). Returns what
+/// `post-review` printed.
+async fn post_plain_run(
+    rt: &Runtime,
+    run: &serde_json::Value,
+    verdict: &str,
+) -> Result<String, String> {
+    let (Some(report), Some(head), Some(pr), Some(repo)) = (
+        run["report"].as_str(),
+        run["headSha"].as_str(),
+        run["pr"].as_str(),
+        run["repo"].as_str(),
+    ) else {
+        return Err("the run has no report, headSha, pr or repo: not a finished review".into());
+    };
+    if run["failedParts"].as_array().is_some_and(|f| !f.is_empty()) {
+        return Err("the run has failed parts, so its report is incomplete; review again".into());
+    }
+    let dir = rt.tmpdir.trim_end_matches('/');
+    let md = format!("{dir}/tribunal-plain-report-{pr}.md");
+    let footer_file = format!("{dir}/tribunal-plain-footer-{pr}.md");
+    std::fs::write(&md, report).map_err(|e| format!("cannot write {md}: {e}"))?;
+    std::fs::write(&footer_file, tribunal_pipeline::plain_report::footer(run))
+        .map_err(|e| format!("cannot write {footer_file}: {e}"))?;
+    let post_argv: Vec<String> = [
+        "--pr",
+        pr,
+        "--repo",
+        repo,
+        "--report-file",
+        &md,
+        "--footer-file",
+        &footer_file,
+        "--commit",
+        head,
+        tribunal_pipeline::plain_report::post_flag(verdict),
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let env = tribunal_context::post_review::PostEnv {
+        cwd: rt.operator.cwd.clone(),
+        tmp_dir: PathBuf::from(&rt.tmpdir),
+    };
+    let out = tribunal_context::post_review::run(&post_argv, &rt.tools, &env).await;
+    if out.code != 0 {
+        return Err(format!("posting failed: {}", out.stderr.trim()));
+    }
+    Ok(out.stdout.trim().to_owned())
+}
+
+/// `tribunal post`: posts a finished run's report, as `review --post` would
+/// have. `--verdict` replaces the run's own.
 async fn post_main(argv: &[String]) -> ExitCode {
+    const USAGE: &str =
+        "usage: tribunal post --from <run.json> [--verdict request-changes|comment|approve]";
+    let mut from = None;
+    let mut verdict: Option<&'static str> = None;
+    let mut it = argv.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--from" | "--verdict" | "--model" | "--effort" => {
+                let Some(v) = it.next() else {
+                    eprintln!("tribunal: {a} needs a value\n{USAGE}");
+                    return ExitCode::FAILURE;
+                };
+                match a.as_str() {
+                    "--from" => from = Some(v.clone()),
+                    "--verdict" => match tribunal_pipeline::plain_report::verdict_from_flag(v) {
+                        Some(x) => verdict = Some(x),
+                        None => {
+                            eprintln!("tribunal: --verdict is request-changes, comment or approve, not {v}");
+                            return ExitCode::FAILURE;
+                        }
+                    },
+                    _ => eprintln!("tribunal: {a} is not used to post; ignored"),
+                }
+            }
+            "--over-standing-review" | "--over-own-review" => {
+                eprintln!(
+                    "tribunal: {a} is not needed: a review is posted over earlier ones; ignored"
+                );
+            }
+            other => {
+                eprintln!("tribunal: unknown argument {other}\n{USAGE}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let Some(from) = from else {
+        eprintln!("{USAGE}");
+        return ExitCode::FAILURE;
+    };
+    let run: serde_json::Value = match std::fs::read_to_string(&from)
+        .map_err(|e| e.to_string())
+        .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+    {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("tribunal: cannot read {from}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rt = runtime();
+    let verdict = verdict.unwrap_or_else(|| {
+        if run["verdict"] == tribunal_pipeline::plain_report::REQUEST_CHANGES {
+            tribunal_pipeline::plain_report::REQUEST_CHANGES
+        } else {
+            tribunal_pipeline::plain_report::COMMENT
+        }
+    });
+    match post_plain_run(&rt, &run, verdict).await {
+        Ok(url) => {
+            println!("Posted {verdict}: {url}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("NOT POSTED: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The retired `post` of the lens pipeline, kept until its code goes.
+#[allow(dead_code)]
+async fn post_lens_main(argv: &[String]) -> ExitCode {
     let cli = match parse_post(argv) {
         Ok(c) => c,
         Err(e) => {
@@ -1707,45 +1831,18 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
     let failed = run["failedParts"].as_array().map_or(0, Vec::len);
     let mut posted = false;
     if post && failed == 0 {
-        let footer_file = format!(
-            "{}/tribunal-plain-footer-{}.md",
-            rt.tmpdir.trim_end_matches('/'),
-            args.pr
-        );
-        if let Err(e) = std::fs::write(&footer_file, tribunal_pipeline::plain_report::footer(&run))
-        {
-            eprintln!("tribunal: cannot write {footer_file}: {e}");
-            append_plain_row(&rt, &run, false);
-            return ExitCode::FAILURE;
+        let verdict = run["verdict"].as_str().unwrap_or("").to_owned();
+        match post_plain_run(&rt, &run, &verdict).await {
+            Ok(url) => {
+                eprintln!("Posted: {url}");
+                posted = true;
+            }
+            Err(e) => {
+                eprintln!("tribunal: {e}");
+                append_plain_row(&rt, &run, false);
+                return ExitCode::FAILURE;
+            }
         }
-        let verdict = run["verdict"].as_str().unwrap_or("");
-        let post_argv: Vec<String> = [
-            "--pr",
-            &args.pr,
-            "--repo",
-            &args.repo,
-            "--report-file",
-            &md,
-            "--footer-file",
-            &footer_file,
-            "--commit",
-            run["headSha"].as_str().unwrap_or(""),
-            tribunal_pipeline::plain_report::post_flag(verdict),
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        let env = tribunal_context::post_review::PostEnv {
-            cwd: rt.operator.cwd.clone(),
-            tmp_dir: PathBuf::from(&rt.tmpdir),
-        };
-        let out = tribunal_context::post_review::run(&post_argv, &rt.tools, &env).await;
-        if out.code != 0 {
-            eprintln!("tribunal: posting failed: {}", out.stderr.trim());
-            append_plain_row(&rt, &run, false);
-            return ExitCode::FAILURE;
-        }
-        eprintln!("Posted: {}", out.stdout.trim());
-        posted = true;
     }
     append_plain_row(&rt, &run, posted);
     if failed > 0 {
