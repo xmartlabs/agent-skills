@@ -1142,7 +1142,7 @@ dependencies = [
 
 [[package]]
 name = "tribunal-cli"
-version = "115.14.0"
+version = "116.0.0"
 dependencies = [
  "serde_json",
  "tokio",
