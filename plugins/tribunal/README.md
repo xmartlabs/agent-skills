@@ -2,8 +2,8 @@
 
 Reviews an open pull request with plain reviewers, one per part of its diff,
 and writes a report with a verdict. Each reviewer is a `claude -p` process that
-reads the pull request's title, description and discussion, the repository's
-review rules, and its part of the diff, and follows whatever code it needs at
+reads the pull request's title, description and discussion and its part of
+the diff, and follows whatever code it needs at
 the pull request's head commit. A later review re-checks what the earlier one
 raised.
 
@@ -19,12 +19,12 @@ whether it was a real and important defect. The important ones of all reviewers
 were then grouped into distinct defects: 47 in all, 39 of them on the five
 large pull requests.
 
-| Reviewer | Runs | Distinct important defects per run, all seven | On the five large | Cost per pull request |
+| Reviewer | Runs | Distinct important defects per run, all seven | On the five large | Cost per pull request, mean (range) |
 |---|---|---|---|---|
-| tribunal (this engine) | 2 | 32, 31 | 27, 26 | about US$0.89 |
-| Claude Code's `/code-review`, Sonnet | 3 | 13, 14, 14 | 11, 13, 12 | about US$0.34 |
-| Claude Code's `/code-review`, Fable | 2 | not run | 10, 8 | about US$1.63 |
-| tribunal 115.13, the pipeline this engine replaces | 1 | 13 | 12 | about US$8.14, priced on five |
+| tribunal (this engine) | 2 | 32, 31 | 27, 26 | US$0.89 (0.37 to 2.34) |
+| Claude Code's `/code-review`, Sonnet | 3 | 13, 14, 14 | 11, 13, 12 | US$0.34 (0.18 to 0.59) |
+| Claude Code's `/code-review`, Fable | 2 | not run | 10, 8 | US$1.63, five large only |
+| tribunal 115.13, the pipeline this engine replaces | 1 | 13 | 12 | US$8.14 (3.19 to 15.65), five priced |
 
 `tribunal compare` (paired bootstrap over pull requests, 95% interval) puts
 tribunal 37.9 points of recall above `/code-review` on Sonnet (+14.5 to +48.8)
@@ -35,6 +35,13 @@ much and reported more false findings (2 a run against 1 on those five).
 Against tribunal 115.13, the new engine is 39.4 points ahead (+2.0 to +54.8) at
 about an eighth of its cost.
 
+Every cost in the table is high because the sample is mostly large pull
+requests (1,198 to 8,771 changed lines); the largest one is the most expensive
+for every reviewer, and the ratios between reviewers are what carries over. On
+18 pull requests of ordinary size from the same codebase (90 to 1,300 changed
+lines, median 691), this engine cost a median of US$0.29 a review. For tribunal 115.x, 385
+production runs cost a median of US$1.36 each.
+
 Much of the gap comes from the largest pull request, where `/code-review` stops
 at ten findings. On the other six, tribunal found 11 and 14 distinct important
 defects a run, `/code-review` on Sonnet 6, 7 and 7, tribunal 115.13 8; on the
@@ -42,8 +49,7 @@ other four large ones, tribunal 6 and 9, `/code-review` on Fable 5 and 4.
 
 What this does not show: it is one codebase and seven pull requests, one judge
 model decides what is important (its grouping moved counts by one between
-regroupings), and tribunal 115.13 ran once. The runs were made without the
-repository's review rules. [Comparing two arms](docs/compare.md) explains the
+regroupings), and tribunal 115.13 ran once. [Comparing two arms](docs/compare.md) explains the
 method, to repeat it on your own code.
 
 ## Quick start
@@ -63,16 +69,10 @@ plugin downloads on first use, which needs nothing else.
 /reload-plugins
 ```
 
-**2. Optional: give it your project's rules.** Commit
-`.claude/review-rules.md` to the base branch of the repository you want
-reviewed, starting from [`review-rules.md`](templates/review-rules.md): what
-your reviewers should hold a change to. A `.claude/review-profile.json`
-([template](templates/review-profile.json)) is only needed to keep the rules
-somewhere else (`projectRules`) or to name the paths where a person should
-look (`riskPaths`).
-
-Without a rules file the review runs with no project rules. [templates/README.md](templates/README.md)
-has the details.
+**2. Optional: name the paths where a person should look.** Commit a
+`.claude/review-profile.json` ([template](templates/review-profile.json)) with
+`riskPaths` to the base branch. A pull request that touches one gets a "Needs
+a person" note under the verdict. Without it, nothing changes.
 
 **3. Run a first review that posts nothing:**
 
@@ -126,7 +126,7 @@ To report a vulnerability, see [SECURITY.md](../../SECURITY.md).
    gets the same prompt: the PR's title, description (first 4,000 characters)
    and discussion (the newest 12,000 characters, each entry marked as written
    by the PR author or a maintainer, tribunal's own earlier reviews left out),
-   the repository's rules, and the full diff, plus its own part's diff when
+   and the full diff, plus its own part's diff when
    there is more than one. It is asked for defects the pull request introduces
    or exposes, not style, and for each one a file, a line, a severity, a
    description and the lines of code that show it.
@@ -168,18 +168,19 @@ reviewed, the number of reviewers and the cost, and a hidden
 `<!-- tribunal-plain-prior ... -->` line with the review's critical and
 important findings, which the next re-review reads.
 
-## Project rules
+## Needs a person
 
-The rules are `.claude/review-rules.md`, or the Markdown file that
-`projectRules` in `.claude/review-profile.json` names. Both are read at the
-pull request's base branch, so a pull request cannot change the rules it is
-reviewed under. The whole file, up to 40,000 characters, is added to every
-reviewer's prompt, and reviewers are asked to name the rule a finding rests on.
-Of the profile the engine also reads `riskPaths`: the changed paths where a
-person should look, which the report then names under the verdict. The rest is
-ignored. `--rules <file>`
-reads the rules from a local file instead, to try them before they land. [docs/project-profile.md](docs/project-profile.md)
-has the details.
+When the repository's `.claude/review-profile.json`, read at the base branch,
+lists `riskPaths`, the report says under the verdict whether a person should
+look at the pull request: a changed file matches one of those patterns, or a
+re-review could not verify an earlier critical or important finding. It costs
+no model call, never changes the verdict, and does not change what the
+reviewers find. Keep the patterns narrow; broad ones flag most pull requests.
+[docs/project-profile.md](docs/project-profile.md) has the details.
+
+Tribunal no longer reads a repository rules file (`projectRules`,
+`.claude/review-rules.md`): measured on 18 pull requests, the rules added
+minor findings, found no more important defects and cost 18% more.
 
 ## What it records
 
@@ -206,7 +207,7 @@ the standalone reviewer agents instead: `tribunal:code-review-expert`
 - **It reads the diff and the discussion, not your intent.** Reviewers are told
   not to raise again a point the author or a maintainer settled in the PR
   thread, unless the code shows the answer is wrong. A decision recorded
-  anywhere else is unknown to them; put lasting ones in the rules file.
+  anywhere else, such as a rules file or a ticket, is unknown to them.
 - **A part that fails leaves the report incomplete.** The run lists it in
   `failedParts`, exits non-zero, skips the re-review, and refuses to post.
 
@@ -251,7 +252,6 @@ The skill runs the binary, `tribunal review`, whose flags are:
 | `--post` / `--no-post` | Post the report as a review when the run finishes, or not (the default) |
 | `--prior auto` / `--prior <run.json>` | Re-review: `auto` reads the hidden line of the newest review by `--prior-author` on the PR; a file reads an earlier run's JSON |
 | `--prior-author <login>` | Whose reviews `--prior auto` reads. Defaults to the `gh` login |
-| `--rules <file>` | Read the review rules from this file instead of the repository |
 | `--head-sha <sha>` / `--thread-before <iso>` | Pin the commit and the discussion, to compare a run with an earlier one |
 | `--model <id>` / `--effort <level>` | Model and reasoning effort for the reviewers. Default `claude-sonnet-5-5` at `high` |
 | `--concurrency <n>` | Reviewers running at once. Default 4 |
@@ -286,6 +286,6 @@ Rust engine has its own [README](rust/README.md).
 | You want to | You need |
 |---|---|
 | Install and review PRs | Nothing beyond this repo |
-| Give a project its rules | The files in [`templates/`](templates/README.md) |
+| Name the paths where a person should look | The profile template in [`templates/`](templates/README.md) |
 | Check a code change without extra data | `cargo test` in [`rust/`](rust/README.md) |
 | Publish a version | A test-data folder, set with `TRIBUNAL_HARNESS_DATA`, or `--portable` |

@@ -1,3 +1,5 @@
 {
-  "projectRules": ".claude/review-rules.md"
+  "riskPaths": [
+    {"focus": "<AREA>", "pattern": "<REGULAR EXPRESSION OVER THE CHANGED FILE PATH>"}
+  ]
 }

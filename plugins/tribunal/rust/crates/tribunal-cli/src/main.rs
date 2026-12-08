@@ -13,7 +13,7 @@ use tribunal_pipeline::context::Runtime;
 
 fn usage() -> ExitCode {
     eprintln!("usage: tribunal --version");
-    eprintln!("usage: tribunal review --pr <n> [--repo <owner/name>] [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--rules <file>] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post|--no-post]");
+    eprintln!("usage: tribunal review --pr <n> [--repo <owner/name>] [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post|--no-post]");
     eprintln!("usage: tribunal post --from <run.json> [--verdict request-changes|comment|approve]");
     eprintln!("usage: tribunal compare --a <file.json> --b <file.json> [--resamples <n>] [--seed <n>] [--json]");
     eprintln!("usage: tribunal corpus collect --repo <owner/name> --checkout <dir> --out <dir> [--source <name>[,<name>...]] [--reviewer <login>] [--marker <text>] [--since <iso date>] [--max-comments <n>] [--json]");
@@ -598,7 +598,7 @@ fn append_plain_row(
 }
 
 async fn review_plain_main(argv: &[String]) -> ExitCode {
-    const USAGE: &str = "usage: tribunal review --pr <n> [--repo <owner/name>] [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--rules <file>] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post|--no-post]";
+    const USAGE: &str = "usage: tribunal review --pr <n> [--repo <owner/name>] [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post|--no-post]";
     let mut args = tribunal_pipeline::plain_parts::PlainArgs {
         pr: String::new(),
         repo: String::new(),
@@ -609,7 +609,6 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         concurrency: 4,
         node_modules: None,
         prior: None,
-        rules: None,
     };
     let mut out = None;
     let mut post = false;
@@ -652,15 +651,13 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
                 }
             },
             "--node-modules" => args.node_modules = Some(PathBuf::from(v)),
-            "--rules" => match std::fs::read_to_string(v) {
-                Ok(text) => args.rules = Some(text),
-                Err(e) => {
-                    eprintln!("tribunal: cannot read --rules {v}: {e}");
-                    return ExitCode::FAILURE;
-                }
-            },
+            "--rules" => {
+                eprintln!(
+                    "tribunal: --rules is ignored: the review no longer reads repository rules"
+                );
+            }
             "--profile" => {
-                eprintln!("tribunal: --profile is not read: the review reads only the rules file the profile names");
+                eprintln!("tribunal: --profile is not read: the review reads only riskPaths from the repository's profile");
             }
             flag if LEGACY_VALUED.contains(&flag) => {
                 eprintln!("tribunal: {flag} belongs to the retired lens pipeline; ignored");

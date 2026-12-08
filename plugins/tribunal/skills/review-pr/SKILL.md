@@ -35,7 +35,6 @@ the fields of the row each run appends to `metrics.jsonl`.
 | `--prior auto` | Re-review: re-check the critical and important findings of the newest tribunal review on the PR by `--prior-author` |
 | `--prior <run.json>` | Re-review against an earlier run's JSON instead of a posted review |
 | `--prior-author <login>` | Whose review `--prior auto` reads. Default: the `gh` login. Pass the bot's login when reviews are posted from CI |
-| `--rules <file>` | Use this rules file instead of the one the repository's profile names at the base branch |
 | `--head-sha <sha>` / `--thread-before <iso>` | Pin the commit and the discussion, to compare with an earlier run |
 | `--model <id>` / `--effort <level>` | Reviewer model and effort. Default `claude-sonnet-5-5` at `high` |
 | `--concurrency <n>` | Reviewers at once. Default 4 |
@@ -71,7 +70,7 @@ user they had no effect. `--preflight` is refused.
    ```
 
    Pass on, spelled the same, each of these that was given: `--prior`,
-   `--prior-author`, `--rules`, `--head-sha`, `--thread-before`, `--model`,
+   `--prior-author`, `--head-sha`, `--thread-before`, `--model`,
    `--effort`, `--concurrency`, `--node-modules`. When the user asks for a
    re-review, or says the PR already has a tribunal review, add `--prior auto`
    if they gave no `--prior`. Then wait for the completion notice; do not poll.

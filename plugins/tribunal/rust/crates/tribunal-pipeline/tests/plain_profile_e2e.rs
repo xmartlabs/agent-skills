@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use tribunal_context::exec::Tools;
 use tribunal_context::operator::OperatorEnv;
 use tribunal_pipeline::context::Runtime;
-use tribunal_pipeline::plain_parts::{repo_profile, repo_rules};
+use tribunal_pipeline::plain_parts::repo_profile;
 
 const REPO: &str = "acme/widgets";
 const RAW: &str = "Accept: application/vnd.github.raw";
@@ -39,7 +39,7 @@ impl Drop for Scratch {
 }
 
 fn runtime(name: &str, calls: Vec<Value>) -> (Runtime, Scratch) {
-    let root = std::env::temp_dir().join(format!("tribunal-rules-{name}-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("tribunal-profile-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let scratch = Scratch(root.clone());
@@ -66,106 +66,41 @@ fn runtime(name: &str, calls: Vec<Value>) -> (Runtime, Scratch) {
     (rt, scratch)
 }
 
-async fn rules(name: &str, calls: Vec<Value>, base: &str) -> (String, Vec<String>) {
+async fn profile(name: &str, calls: Vec<Value>, base: &str) -> (Option<Value>, Vec<String>) {
     let (rt, _scratch) = runtime(name, calls);
     let mut logs = Vec::new();
-    let profile = repo_profile(&rt, REPO, base, &mut logs).await;
-    let text = repo_rules(&rt, REPO, base, profile.as_ref(), &mut logs).await;
-    (text, logs)
+    let p = repo_profile(&rt, REPO, base, &mut logs).await;
+    (p, logs)
 }
 
 #[tokio::test]
-async fn the_rules_the_profile_names_are_read_at_the_base_branch() {
-    let (text, logs) = rules(
+async fn the_profile_is_read_at_the_base_branch() {
+    let (p, logs) = profile(
         "named",
-        vec![
-            contents(
-                ".claude/review-profile.json",
-                r#"{"projectRules": ".claude/review-rules.md"}"#,
-                0,
-            ),
-            contents(".claude/review-rules.md", "Never log a token.\n", 0),
-        ],
-        "main",
-    )
-    .await;
-    assert_eq!(text, "Never log a token.\n");
-    assert_eq!(logs, ["Review rules: .claude/review-rules.md at main"]);
-}
-
-#[tokio::test]
-async fn no_profile_and_no_default_file_means_no_rules() {
-    let (text, logs) = rules(
-        "none",
-        vec![
-            contents(".claude/review-profile.json", "", 1),
-            contents(".claude/review-rules.md", "", 1),
-        ],
-        "main",
-    )
-    .await;
-    assert_eq!(text, "");
-    assert_eq!(
-        logs,
-        [
-            "Review profile: no .claude/review-profile.json at the base branch",
-            "Review rules: no projectRules in a profile and no .claude/review-rules.md at main",
-        ]
-    );
-}
-
-#[tokio::test]
-async fn without_projectrules_the_default_file_is_read_at_the_base_branch() {
-    let (text, logs) = rules(
-        "default",
-        vec![
-            contents(".claude/review-profile.json", "", 1),
-            contents(".claude/review-rules.md", "Never log a token.\n", 0),
-        ],
-        "main",
-    )
-    .await;
-    assert_eq!(text, "Never log a token.\n");
-    assert_eq!(
-        logs,
-        [
-            "Review profile: no .claude/review-profile.json at the base branch",
-            "Review rules: .claude/review-rules.md at main",
-        ]
-    );
-    let (text, logs) = rules(
-        "unnamed",
-        vec![
-            contents(
-                ".claude/review-profile.json",
-                r#"{"riskPaths": ["auth"]}"#,
-                0,
-            ),
-            contents(".claude/review-rules.md", "Use tabs.", 0),
-        ],
-        "main",
-    )
-    .await;
-    assert_eq!(text, "Use tabs.");
-    assert_eq!(logs, ["Review rules: .claude/review-rules.md at main"]);
-}
-
-#[tokio::test]
-async fn a_rules_path_outside_the_repository_is_not_read() {
-    let (text, logs) = rules(
-        "escape",
         vec![contents(
             ".claude/review-profile.json",
-            r#"{"projectRules": "../secrets.md"}"#,
+            r#"{"riskPaths": ["auth"]}"#,
             0,
         )],
         "main",
     )
     .await;
-    assert_eq!(text, "");
+    assert_eq!(p, Some(json!({"riskPaths": ["auth"]})));
+    assert!(logs.is_empty(), "{logs:?}");
+}
+
+#[tokio::test]
+async fn no_profile_is_logged_as_missing() {
+    let (p, logs) = profile(
+        "none",
+        vec![contents(".claude/review-profile.json", "", 1)],
+        "main",
+    )
+    .await;
+    assert_eq!(p, None);
     assert_eq!(
         logs,
-        ["Review rules: ../secrets.md is not a path inside the repository; ignored"]
+        ["Review profile: no .claude/review-profile.json at the base branch"]
     );
 }
 
@@ -173,36 +108,28 @@ async fn a_rules_path_outside_the_repository_is_not_read() {
 async fn a_profile_that_cannot_be_read_is_not_called_missing() {
     let mut failing = contents(".claude/review-profile.json", "", 1);
     failing["stderr"] = json!("gh: API rate limit exceeded (HTTP 403)");
-    let (text, logs) = rules(
-        "unreadable",
-        vec![failing, contents(".claude/review-rules.md", "", 1)],
-        "main",
-    )
-    .await;
-    assert_eq!(text, "");
+    let (p, logs) = profile("unreadable", vec![failing], "main").await;
+    assert_eq!(p, None);
     assert_eq!(
-        logs[0],
-        "Review profile: cannot read .claude/review-profile.json at main: gh: API rate limit exceeded (HTTP 403)"
+        logs,
+        ["Review profile: cannot read .claude/review-profile.json at main: gh: API rate limit exceeded (HTTP 403)"]
     );
 }
 
 #[tokio::test]
 async fn the_base_branch_is_encoded_in_the_query() {
-    let (text, _) = rules(
+    let (p, _) = profile(
         "encoded",
-        vec![
-            contents_at(
-                ".claude/review-profile.json",
-                "release/1.0%2Bfix%23a",
-                r#"{"projectRules": "docs/rules.md"}"#,
-                0,
-            ),
-            contents_at("docs/rules.md", "release/1.0%2Bfix%23a", "Use tabs.", 0),
-        ],
+        vec![contents_at(
+            ".claude/review-profile.json",
+            "release/1.0%2Bfix%23a",
+            r#"{"riskPaths": ["auth"]}"#,
+            0,
+        )],
         "release/1.0+fix#a",
     )
     .await;
-    assert_eq!(text, "Use tabs.");
+    assert!(p.is_some());
 }
 
 #[tokio::test]

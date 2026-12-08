@@ -314,20 +314,17 @@ pub fn base_prompt(
     out
 }
 
-/// What every part's reviewer reads before its own part: the pull request,
-/// its discussion and the repository's rules.
+/// What every part's reviewer reads before its own part: the pull request
+/// and its discussion.
 #[must_use]
 pub fn reviewer_prompt(
     args: &PlainArgs,
     title: &str,
     body: &str,
     thread: &str,
-    rules: &str,
     diff_path: &str,
 ) -> String {
-    let mut prompt = base_prompt(&args.pr, &args.repo, title, body, thread, diff_path);
-    prompt.push_str(&rules_note(rules));
-    prompt
+    base_prompt(&args.pr, &args.repo, title, body, thread, diff_path)
 }
 
 #[must_use]
@@ -352,33 +349,6 @@ pub struct PlainArgs {
     pub node_modules: Option<std::path::PathBuf>,
     /// The previous review, for a re-review.
     pub prior: Option<crate::plain_rereview::Prior>,
-    /// The repository's review rules; `None` reads them from the repository
-    /// at the base branch.
-    pub rules: Option<String>,
-}
-
-/// The most of a rules file a reviewer is given.
-pub const RULES_CHARS: usize = 40_000;
-
-#[must_use]
-pub fn rules_note(rules: &str) -> String {
-    let rules = rules.trim();
-    if rules.is_empty() {
-        return String::new();
-    }
-    let cut: String = rules.chars().take(RULES_CHARS).collect();
-    format!(
-        "\n\nThe repository's maintainers wrote these review rules. Where one applies to this change, hold the change to it, and name the rule in the finding:\n<rules>\n{cut}\n</rules>"
-    )
-}
-
-/// A path inside the repository, never outside it.
-#[must_use]
-pub fn safe_repo_path(path: &str) -> bool {
-    !path.is_empty()
-        && !path.starts_with('/')
-        && !path.contains('\\')
-        && path.split('/').all(|seg| !seg.is_empty() && seg != "..")
 }
 
 /// `value` percent-encoded for a query string: a branch may hold `#`, `&`,
@@ -414,9 +384,6 @@ async fn raw_file(rt: &Runtime, repo: &str, path: &str, git_ref: &str) -> Result
 /// The rules file the repository's review profile names, read at the base
 /// branch so a pull request cannot change the rules it is reviewed under.
 /// Anything missing or unreadable means no rules, with a log line.
-/// The rules file read when no profile names one.
-pub const DEFAULT_RULES: &str = ".claude/review-rules.md";
-
 pub async fn repo_profile(
     rt: &Runtime,
     repo: &str,
@@ -448,60 +415,6 @@ pub async fn repo_profile(
                 "Review profile: .claude/review-profile.json is not JSON ({e})"
             ));
             None
-        }
-    }
-}
-
-/// The rules file's text, read at `base`: the file the profile names in
-/// `projectRules`, else [`DEFAULT_RULES`]; empty when there is none.
-pub async fn repo_rules(
-    rt: &Runtime,
-    repo: &str,
-    base: &str,
-    profile: Option<&Value>,
-    logs: &mut Vec<String>,
-) -> String {
-    if base.is_empty() {
-        return String::new();
-    }
-    let named = profile
-        .and_then(|p| p.get("projectRules"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let Some(path) = named else {
-        return match raw_file(rt, repo, DEFAULT_RULES, base).await {
-            Ok(text) => {
-                logs.push(format!("Review rules: {DEFAULT_RULES} at {base}"));
-                text
-            }
-            Err(e) if e.contains("HTTP 404") => {
-                logs.push(format!(
-                    "Review rules: no projectRules in a profile and no {DEFAULT_RULES} at {base}"
-                ));
-                String::new()
-            }
-            Err(e) => {
-                logs.push(format!(
-                    "Review rules: cannot read {DEFAULT_RULES} at {base}: {e}"
-                ));
-                String::new()
-            }
-        };
-    };
-    if !safe_repo_path(&path) {
-        logs.push(format!(
-            "Review rules: {path} is not a path inside the repository; ignored"
-        ));
-        return String::new();
-    }
-    match raw_file(rt, repo, &path, base).await {
-        Ok(text) => {
-            logs.push(format!("Review rules: {path} at {base}"));
-            text
-        }
-        Err(e) => {
-            logs.push(format!("Review rules: cannot read {path} at {base}: {e}"));
-            String::new()
         }
     }
 }
@@ -643,10 +556,6 @@ pub async fn review<A: Agent>(
         .ok_or("the pinned checkout was not built")?;
     let base = s(context.get("baseRefName"));
     let profile = repo_profile(rt, &args.repo, &base, logs).await;
-    let rules = match &args.rules {
-        Some(text) => text.clone(),
-        None => repo_rules(rt, &args.repo, &base, profile.as_ref(), logs).await,
-    };
     let risk_paths = crate::needs_human::risk_paths(profile.as_ref(), logs);
     let mut result = run_parts(
         agent,
@@ -659,7 +568,6 @@ pub async fn review<A: Agent>(
             &s(context.get("author")),
             &maintainers(rt, &args.repo, &args.pr, logs).await,
         ),
-        &rules,
         &diff_path,
         &files,
         &parts,
@@ -748,14 +656,13 @@ async fn run_parts<A: Agent>(
     title: &str,
     body: &str,
     thread: &str,
-    rules: &str,
     diff_path: &str,
     files: &[FileDiff],
     parts: &[Vec<String>],
     wt: &Path,
     logs: &mut Vec<String>,
 ) -> Result<(Vec<Value>, Vec<Value>, Vec<Value>), String> {
-    let mut prompt = reviewer_prompt(args, title, body, thread, rules, diff_path);
+    let mut prompt = reviewer_prompt(args, title, body, thread, diff_path);
     if let Some(nm) = &args.node_modules {
         let src = nm.join("node_modules").canonicalize().map_err(|e| {
             format!(
@@ -956,31 +863,6 @@ mod tests {
     }
 
     #[test]
-    fn the_rules_note_wraps_and_cuts_the_rules() {
-        assert_eq!(rules_note("  \n "), "");
-        let n = rules_note("Never log a token.");
-        assert!(n.contains("<rules>\nNever log a token.\n</rules>"));
-        assert!(n.contains("name the rule in the finding"));
-        let long = "x".repeat(RULES_CHARS + 10);
-        assert_eq!(rules_note(&long).matches('x').count(), RULES_CHARS);
-    }
-
-    #[test]
-    fn a_rules_path_stays_inside_the_repository() {
-        assert!(safe_repo_path(".claude/review-rules.md"));
-        for p in [
-            "",
-            "/etc/passwd",
-            "../x.md",
-            ".claude/../../x",
-            "a//b",
-            "a\\b",
-        ] {
-            assert!(!safe_repo_path(p), "{p}");
-        }
-    }
-
-    #[test]
     fn generated_and_built_files_are_light() {
         for p in [
             "web/dist/app.js",
@@ -1078,18 +960,7 @@ mod tests {
             concurrency: 1,
             node_modules: None,
             prior: None,
-            rules: None,
         };
-        let p = reviewer_prompt(
-            &args,
-            "t",
-            "",
-            "(none)",
-            "Never log a token.",
-            "/tmp/d.diff",
-        );
-        assert!(p.ends_with("<rules>\nNever log a token.\n</rules>"));
-        assert!(!reviewer_prompt(&args, "t", "", "(none)", "", "/tmp/d.diff").contains("<rules>"));
         let r = request(&args, "part:1".into(), "p".into(), Path::new("."));
         assert!(r.append_system_prompt);
         let sp = r.system_prompt.unwrap();
