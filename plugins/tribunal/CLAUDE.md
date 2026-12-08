@@ -43,8 +43,9 @@ goldens.
 These rules are about the language tribunal is written in, not the languages
 it reviews. Supporting a new kind of repo (Python, Go, anything) is welcome:
 
-- What a repository wants its reviewers to know goes in its own rules file
-  (`docs/project-profile.md`), not in the engine.
+- The review prompt is the same for every language. What the engine knows
+  about a language (the parser behind the pre-existing label, generated
+  files to leave out) is listed in the README's "Languages" section.
 - Analysis of its code goes in Rust, with a parser crate, or by running the
   reviewed repo's own tools from the binary.
 - A helper the binary cannot do without, in whatever language, lives under

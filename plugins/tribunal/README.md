@@ -256,6 +256,31 @@ the standalone reviewer agents instead: `tribunal:code-review-expert`
 `tribunal:py-code-review-expert` (Python) or `tribunal:e2e-code-review-expert`
 (end-to-end tests).
 
+## Languages
+
+The review itself does not depend on the language. Every reviewer gets the
+same prompt whatever the repository is written in, and reads the code it
+needs with the shell, so a Go, Java or Rust repository is reviewed with no
+setup. Detection has been measured on TypeScript and Python only
+([How it compares](#how-it-compares-with-code-review)).
+
+The language matters in three places, none of which decides what is found:
+
+- **The label of step 4.** Telling whether a line the pull request adds calls
+  the code a finding quotes takes a parser, and tribunal has one for
+  TypeScript and one for Python (`rust/crates/tribunal-core/src/lang/`). In
+  any other language a finding on unchanged code is not labelled and reads
+  as any other finding. To add a language, write its module there, with how
+  its functions are declared and called, and list it in `LANGUAGES`.
+- **Files left out at step 2.** The list names generated files of some
+  ecosystems (`*_pb2.py`, `*.pb.go`, `*.min.js`) and the lock files it knows.
+  A language whose generated files or lock files are not listed gets them
+  reviewed: more cost, nothing missed.
+- **Library source.** Only JavaScript and TypeScript have it, through
+  `--node-modules` (see [Use](#use)). Python wheels were measured on the
+  current reviewer and found no more defects, at 24% more cost, so they are
+  not fetched.
+
 ## Limitations
 
 - **One run is not a measurement.** Two runs on the same commit can report
