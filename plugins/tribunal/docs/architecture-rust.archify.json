@@ -218,22 +218,22 @@
         250,
         76
       ],
-      "tag": "PR text, discussion, rules, the part's files and diff"
+      "tag": "PR text, discussion, the part's files and diff"
     },
     {
       "id": "rules",
       "type": "external",
-      "label": "Repository rules",
-      "sublabel": "projectRules at the base branch",
+      "label": "Review profile",
+      "sublabel": "riskPaths at the base branch",
       "pos": [
         920,
-        430
+        820
       ],
       "size": [
         250,
         76
       ],
-      "tag": "or --rules; cut at 40,000 characters"
+      "tag": "optional; a match adds Needs a person"
     },
     {
       "id": "label",
@@ -338,7 +338,7 @@
         250,
         76
       ],
-      "tag": "report, findings, leftOut, failedParts, costUsd"
+      "tag": "report, findings, leftOut, needsHuman, costUsd"
     },
     {
       "id": "post",
@@ -415,7 +415,6 @@
         "failed",
         "parts",
         "prompt",
-        "rules",
         "label"
       ]
     },
@@ -437,7 +436,8 @@
         "runjson",
         "post",
         "github",
-        "row"
+        "row",
+        "rules"
       ]
     }
   ],
@@ -491,9 +491,9 @@
       "to": "prompt"
     },
     {
-      "id": "rules-prompt",
+      "id": "rules-verdict",
       "from": "rules",
-      "to": "prompt"
+      "to": "verdict"
     },
     {
       "id": "prompt-parts",

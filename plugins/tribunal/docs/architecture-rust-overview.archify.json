@@ -177,17 +177,17 @@
     {
       "id": "rules",
       "type": "external",
-      "label": "Repository rules",
-      "sublabel": "projectRules at the base branch",
+      "label": "Review profile",
+      "sublabel": "riskPaths at the base branch",
       "pos": [
         40,
-        560
+        950
       ],
       "size": [
         260,
         76
       ],
-      "tag": "or --rules <file>"
+      "tag": "optional; a match adds Needs a person"
     },
     {
       "id": "prior",
@@ -217,7 +217,7 @@
         260,
         76
       ],
-      "tag": "findings, files left out, failed parts, cost"
+      "tag": "findings, files left out, needsHuman, cost"
     },
     {
       "id": "row",
@@ -315,9 +315,9 @@
       "to": "github"
     },
     {
-      "id": "rules-parts",
+      "id": "rules-report",
       "from": "rules",
-      "to": "parts"
+      "to": "report"
     },
     {
       "id": "prior-rereview",
