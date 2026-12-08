@@ -689,6 +689,42 @@ mod tests {
     }
 
     #[test]
+    fn the_thread_keeps_people_oldest_first_and_drops_tribunal() {
+        let own = format!(
+            "old review {}x{}",
+            crate::plain_rereview::MARKER_OPEN,
+            "-->"
+        );
+        let raw = json!({
+            "humanReviews": [
+                {"author": "dev", "at": "2026-01-03", "body": "Please handle the empty list."},
+                {"author": "bot", "at": "2026-01-04", "body": own},
+                {"author": "bot", "at": "2026-01-05", "body": "<!-- tribunal-meta --> findings"},
+                {"author": "dev", "at": "2026-01-06", "body": "   "}
+            ],
+            "threadComments": [{"user": "lead", "at": "2026-01-01", "body": "Moved to a follow-up."}],
+            "inlineComments": [{"user": "dev", "at": "2026-01-02", "path": "src/widgets.ts", "body": "Off by one here."}]
+        });
+        assert_eq!(
+            thread_text(&raw),
+            "[2026-01-01] lead: Moved to a follow-up.\n\n[2026-01-02] dev on src/widgets.ts: Off by one here.\n\n[2026-01-03] dev: Please handle the empty list."
+        );
+        assert_eq!(thread_text(&Value::Null), "(none)");
+    }
+
+    #[test]
+    fn the_thread_keeps_the_newest_comments_that_fit() {
+        let comments: Vec<Value> = (0..20)
+            .map(|i| json!({"user": "dev", "at": format!("2026-01-{:02}", i + 1), "body": format!("c{i} {}", "x".repeat(2000))}))
+            .collect();
+        let t = thread_text(&json!({"threadComments": comments}));
+        assert!(t.chars().count() <= THREAD_CHARS + 2 * 20);
+        assert!(t.contains("] dev: c19 "));
+        assert!(!t.contains("] dev: c0 "));
+        assert!(t.find("c18 ").unwrap() < t.find("c19 ").unwrap());
+    }
+
+    #[test]
     fn every_reviewer_is_told_to_only_read() {
         let args = PlainArgs {
             pr: "7".into(),
