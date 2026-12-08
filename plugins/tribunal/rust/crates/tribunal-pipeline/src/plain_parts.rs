@@ -176,6 +176,8 @@ pub struct PlainArgs {
     pub concurrency: usize,
     /// A directory holding an installed `node_modules` to lend the reviewers.
     pub node_modules: Option<std::path::PathBuf>,
+    /// The previous review, for a re-review.
+    pub prior: Option<crate::plain_rereview::Prior>,
 }
 
 fn request(args: &PlainArgs, label: String, prompt: String, cwd: &Path) -> DispatchRequest {
@@ -223,7 +225,7 @@ pub fn left_out(files: &[FileDiff]) -> Value {
     })
 }
 
-fn dispatch_row(r: &DispatchResult, label: &str) -> Value {
+pub(crate) fn dispatch_row(r: &DispatchResult, label: &str) -> Value {
     let o = r.output.as_ref();
     json!({
         "label": label,
@@ -326,8 +328,35 @@ pub async fn review<A: Agent>(
         logs,
     )
     .await;
+    let rereview = match (&args.prior, &result) {
+        (Some(prior), Ok((findings, _, failed))) if failed.is_empty() => {
+            let pr_files: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+            Some(
+                crate::plain_rereview::run(
+                    agent,
+                    rt,
+                    &args.repo,
+                    &args.pr,
+                    &args.model,
+                    args.concurrency,
+                    prior,
+                    &head,
+                    findings,
+                    &pr_files,
+                    Path::new(&wt),
+                    logs,
+                )
+                .await,
+            )
+        }
+        _ => None,
+    };
     remove_tree(&rt.tools, &wt, pin.kind == "clone", &rt.operator.cwd).await;
-    let (findings, dispatches, failed) = result?;
+    let (findings, mut dispatches, failed) = result?;
+    let rereview = rereview.transpose()?;
+    if let Some(r) = &rereview {
+        dispatches.extend(r["dispatches"].as_array().cloned().unwrap_or_default());
+    }
     let cost: f64 = dispatches
         .iter()
         .filter_map(|d| d["costUsd"].as_f64())
@@ -344,6 +373,9 @@ pub async fn review<A: Agent>(
         "parts": parts,
         "changedLines": files.iter().map(|f| f.changed).sum::<usize>(),
         "leftOut": left_out(&files),
+        "verdict": crate::plain_report::verdict(&findings, rereview.as_ref()),
+        "report": crate::plain_report::render(&args.pr, &title, &findings, rereview.as_ref()),
+        "rereview": rereview,
         "findings": findings,
         "failedParts": failed,
         "dispatches": dispatches,
