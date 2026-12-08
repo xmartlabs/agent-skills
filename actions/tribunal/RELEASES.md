@@ -25,7 +25,25 @@ own commit.
 
 ## Unreleased
 
-Nothing yet.
+Runs Tribunal 116, the per-part reviewer, in place of the lens pipeline. Workflows on
+`@tribunal-action-v1` keep working without edits.
+
+- Every input of v1.5.7 is still accepted. Inputs that only the lens pipeline used (`reviewer`,
+  `review-mode`, `codex`, `openai-api-key`, `codex-model`, `bot-comments`, `max-panels`,
+  `max-agents`, `max-output-tokens`, `prior-verify`, `lens-samples`, `typecheck-dir`,
+  `conventions-token`) are gone; GitHub logs a warning for them and the run goes on.
+- The review runs `tribunal review --prior auto`, so a later push re-checks the critical and
+  important findings of the action's previous review.
+- "Tribunal findings": a critical finding blocks and an important one is should-fix, earlier
+  findings still open included. `enforce` fails only on blocking findings.
+- `needs-human-label`, `human-review-check`, `human-review-on-skip` and the `needs-human` and
+  `approval` outputs work as before, on the new `needsHuman`. It is raised only when
+  `.claude/review-profile.json` lists `riskPaths`; without them the label is never added and the
+  human review status is success.
+- The repository's rules file (`projectRules`, `.claude/review-rules.md`) is no longer read, and
+  the homosapiens plugin is no longer installed.
+- No baseline artifact: the re-review reads the previous review from the pull request.
+- `tribunal-version` must be 116.0.0 or later; to keep 115.x, pin `tribunal-action-v1.5.7`.
 
 ## v1.5.7 — bundles Tribunal 115.13.0
 
