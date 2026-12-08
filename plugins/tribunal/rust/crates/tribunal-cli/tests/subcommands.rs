@@ -1,7 +1,5 @@
-//! The read-only subcommands the skill runs through `bin/tribunal-engine`
-//! before and around a review (`lost-runs`, `harness-version`), the
-//! measurement modes over the ledger (`metrics`, `audit`), and the two
-//! loaders templates/check.sh runs on a profile.
+//! The subcommands that need no model: `post`'s refusals, `compare`,
+//! `corpus`, and the retired subcommands, which are refused.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};

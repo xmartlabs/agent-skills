@@ -45,13 +45,13 @@ needs at least one of them. `health` is optional.
   reading the findings.
 - `cost` is the cost of one run, in any unit, zero or more. **Both arms must
   price their runs the same way.** The command cannot tell otherwise.
-- `health` says what went wrong in a run outside the model's judgement, from
-  its metrics row: `lensFailures` is how many lens dispatches returned no
-  answer (`lensFailures` in the row), `budgetGaps` how many surfaces a lens
-  left unread for budget (`lensNotReachedKinds.budget`). Both default to 0.
-  A run with a lens failure is left out of recall, because its misses are the
-  infrastructure's; its cost stays. Runs with budget gaps are kept and counted
-  in the notes, since a miss there may be a file no lens read.
+- `health` says what went wrong in a run outside the model's judgement:
+  `lensFailures` is how many reviewer dispatches returned no answer
+  (`failedParts` in a `tribunal review` row), `budgetGaps` how many surfaces a
+  reviewer left unread for budget. Both default to 0. A run with a reviewer
+  failure is left out of recall, because its misses are the infrastructure's;
+  its cost stays. Runs with budget gaps are kept and counted in the notes,
+  since a miss there may be a file no reviewer read.
 
 Only what both arms saw is compared: units present in both files, and within
 them the items present in both. What was left out is counted in the notes.

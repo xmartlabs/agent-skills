@@ -1,4 +1,4 @@
-//! Not from the workflow: findings about code the pull request did not change.
+//! Findings about code the pull request did not change.
 //!
 //! A finding is marked [`PRE_EXISTING_CODE`] when every line of the code it
 //! quotes is in the file at the reviewed head and none of those lines is one
@@ -12,8 +12,8 @@
 //! `require`; one from the same file, by name. A pull request can still break
 //! old code without calling it anew (by changing what a function it calls
 //! does, or by fixing one copy of a pattern and not another), and such a
-//! finding is marked. A marked finding does not count toward the verdict and
-//! the report lists it apart, for a separate ticket.
+//! finding is marked. The mark is a label in the report: a marked finding
+//! still counts toward the verdict.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

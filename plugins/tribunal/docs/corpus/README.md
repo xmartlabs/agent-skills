@@ -247,6 +247,4 @@ The commands do not depend on the language of the reviewed code. Two tables in
 - Turning pinned runs into the observation files `tribunal compare` reads, and pass@k per defect.
 - A summary of a measurement that can be shared without sharing code.
 - Findings a review posts in its body rather than as inline comments, tribunal's own included.
-  `tribunal audit --candidates` lists tribunal's posted findings that a later commit touched; it is not
-  yet written in this format.
 - Bug reports closed by a later pull request, traced back to the change that introduced the bug.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fails a pull request that adds a script under plugins/tribunal outside rust/, or makes
-# templates/check.sh longer. plugins/tribunal/CLAUDE.md says why.
+# Fails a pull request that adds a script under plugins/tribunal outside rust/.
+# plugins/tribunal/CLAUDE.md says why.
 #
 #   BASE=<base sha> HEAD=<head sha> [EXCEPTION=true] .github/scripts/tribunal-guard.sh
 #
@@ -16,11 +16,6 @@ while IFS= read -r f; do
     *) if [ "$(git show "$HEAD:$f" | head -c 2)" = '#!' ]; then problems+=("adds $f, which starts with #!"); fi ;;
   esac
 done < <(git diff --diff-filter=A --name-only "$BASE...$HEAD" -- "$P" ":(exclude)$P/rust")
-
-for f in "$P/templates/check.sh"; do
-  read -r added deleted _ < <(git diff --numstat "$BASE...$HEAD" -- "$f") || continue
-  if [ "$added" -gt "$deleted" ]; then problems+=("grows $f by $((added - deleted)) lines"); fi
-done
 
 if [ ${#problems[@]} -eq 0 ]; then
   echo "No new scripts under $P outside rust/."

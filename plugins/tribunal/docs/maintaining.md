@@ -4,17 +4,17 @@ Back to the [Tribunal README](../README.md).
 
 ## Changing it
 
-Behaviour lives in the Rust crates under `rust/`, the agent definitions under
-`agents/` and the methodology under `methodology/`. The Rust binary is the only
-engine. [`../CLAUDE.md`](../CLAUDE.md) lists the rules for changing it, and
-[`rust/README.md`](../rust/README.md) describes the crates and their tests.
-
-Tribunal is versioned by a hash of its own behavioral surface, and every
-change is expected to clear the offline checks before it ships. The commands
-in this page run from `plugins/tribunal` unless a block says otherwise.
+Behaviour lives in the Rust crates under `rust/`: the reviewers' prompt is in
+`rust/crates/tribunal-pipeline/src/plain_parts.rs`, and the re-review reads the
+`finding-verifier` agent definition under `agents/` at run time. The other
+agents and `methodology/` serve the standalone reviewer agents, not
+`tribunal review`. [`../CLAUDE.md`](../CLAUDE.md) lists the rules for changing
+the engine, and [`rust/README.md`](../rust/README.md) describes the crates and
+their tests. The commands in this page run from `plugins/tribunal` unless a
+block says otherwise.
 
 ```bash
-bin/tribunal-engine run -- harness-version --manifest   # what the hash covers
+node rust/scripts/release.mjs --harness-id   # the harness id a freeze records
 ```
 
 To iterate, start Claude Code with `claude --plugin-dir plugins/tribunal` from
@@ -22,13 +22,12 @@ the repository root: the plugin loads from your clone, and `/reload-plugins`
 picks up each edit. A review still runs the binary pinned in
 `rust/release.json`, so a change under `rust/` reaches a live review only
 through a new binary release (`rust/README.md`, "Building and releasing").
+`TRIBUNAL_BIN` points the launcher at a local build to try one first.
 
-**Run reviews from an interactive session, not from `claude -p`.** Headless mode
-terminates its own background tasks after 600 seconds, which kills a review
-mid-flight and leaves a `started` marker with no `completed`: a lost run, and a
-wasted one. If you must run headless, set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`
-first. `tribunal-engine run -- lost-runs` is what tells you afterward that this happened;
-a killed run is otherwise silent.
+**Run the skill from an interactive session, not from `claude -p`.** Headless
+mode ends its own background tasks after 600 seconds, which kills a review
+mid-flight. If you must run headless, set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`
+first, or run the binary directly.
 
 ### Validation ladder
 
@@ -42,13 +41,12 @@ order. Only the last one costs tokens.
    without a test-data directory). It runs the suite and the other checks in
    "What the gate checks" below, and writes nothing without `--record`.
 3. **A live review**, pinned and not posted:
-   `/tribunal:review-pr <n> --no-post --head-sha <sha>`, with `--thread-before`
-   when it is compared with an earlier run of the same head. One run is not a
-   measurement: candidate generation varies between identical runs.
+   `tribunal review --pr <n> --repo <owner/name> --head-sha <sha>`, with
+   `--thread-before` when it is compared with an earlier run of the same head.
+   One run is not a measurement: findings vary between identical runs.
 
 **`TRIBUNAL_TS_FROM`.** Some Rust tests hand code to the `typescript` package,
-which this plugin does not ship; at review time the reviewed repo's own copy is
-used. Those tests are `#[ignore]`. Run them with `cargo test -- --include-ignored`
+which this plugin does not ship. Those tests are `#[ignore]`. Run them with `cargo test -- --include-ignored`
 and the variable pointing at any directory whose `node_modules` holds
 `typescript`. Without it they fail and say why.
 
@@ -66,8 +64,8 @@ test data and node.
 
 **Versions.** One semver number names the plugin, its tag and the binary it
 pins. A fix, docs or a template change is a patch (`115.0.1`); a feature, or a
-new binary that breaks nothing, is a minor (`115.1.0`); a removed flag or a
-profile that stops loading is a major (`116.0.0`). A freeze that ships a new
+new binary that breaks nothing, is a minor (`115.1.0`); a removed flag or
+subcommand is a major (`116.0.0`). A freeze that ships a new
 binary pins the one tagged with its own version (`tribunal-rust-v115.1.0` in
 `tribunal/v115.1.0`); a freeze without one keeps the previous pin. Versions
 only go up, because `/plugin update` keys off `plugin.json`. `release.sh`
@@ -100,7 +98,8 @@ binary and pin it first (`rust/README.md`, "Building and releasing"). Last come
 the two replays of the JavaScript the review path still runs:
 `rust/scripts/replay-rust-engine.mjs` (the launcher, `bin/tribunal-engine`) and
 `rust/scripts/replay-frontier.mjs` (the client-name ratchet). The harness id in
-the row comes from the pinned binary's `harness-version --manifest`.
+the row is computed by `release.mjs` itself, over `skills/review-pr/`, `agents/`
+and `methodology/`.
 
 **Which gate runs.** With `TRIBUNAL_HARNESS_DATA` set, the full gate. Without it,
 `release.sh` refuses unless you pass `--portable`: then the client-name scan cannot

@@ -1,8 +1,7 @@
-//! The context phase of a review: the repo's profile, conventions and
-//! methodology, the PR and its thread, the incremental baseline and the
-//! dependents block. Each module ports one script from
-//! `skills/review-pr/scripts/` or `lib/`, and its differential test runs the
-//! script and the port against the same recorded `gh`.
+//! What a review reads and writes outside the model: the PR and its thread,
+//! the head worktree, the parsers behind the pre-existing label, the ledger,
+//! posting, `compare` and the corpus. Modules ported from scripts keep their
+//! differential tests against recorded goldens.
 
 pub mod ast_bindings;
 pub mod attention_facts;

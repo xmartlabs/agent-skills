@@ -28,7 +28,6 @@ The Rust binary in `plugins/tribunal/rust` runs the review. What you can run:
 - `cargo test --workspace`, `cargo fmt --all --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` in
   `plugins/tribunal/rust`.
-- `bash plugins/tribunal/templates/check.sh` after changing a template.
 
 The release gate also scans the plugin for client names, which needs a
 test-data directory that is not public. A maintainer runs the full gate
