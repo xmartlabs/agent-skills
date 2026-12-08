@@ -19,12 +19,16 @@ whether it was a real and important defect. The important ones of all reviewers
 were then grouped into distinct defects: 47 in all, 39 of them on the five
 large pull requests.
 
-| Reviewer | Runs | Distinct important defects per run, all seven | On the five large | Cost per pull request, mean (range) |
+| Reviewer | Runs | Distinct important defects per run, all seven | On the five large | Cost of one review of one pull request, mean (cheapest to dearest) |
 |---|---|---|---|---|
 | tribunal (this engine) | 2 | 32, 31 | 27, 26 | US$0.89 (0.37 to 2.34) |
 | Claude Code's `/code-review`, Sonnet | 3 | 13, 14, 14 | 11, 13, 12 | US$0.34 (0.18 to 0.59) |
-| Claude Code's `/code-review`, Fable | 2 | not run | 10, 8 | US$1.63, five large only |
-| tribunal 115.13, the pipeline this engine replaces | 1 | 13 | 12 | US$8.14 (3.19 to 15.65), five priced |
+| Claude Code's `/code-review`, Fable | 2 | not run | 10, 8 | US$1.63 (five large only) |
+| tribunal 115.13, the pipeline this engine replaces | 1 | 13 | 12 | US$8.14 (3.19 to 15.65), on the five with a recorded cost |
+
+A run is one review of each pull request. The cost column is what a single
+review of a single pull request cost, averaged over every pull request and
+every run, not the total of the runs.
 
 `tribunal compare` (paired bootstrap over pull requests, 95% interval) puts
 tribunal 37.9 points of recall above `/code-review` on Sonnet (+14.5 to +48.8)
