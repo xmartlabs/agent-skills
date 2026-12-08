@@ -1,5 +1,8 @@
 # Tribunal CI parity specification
 
+> Historical: written for the retired lens engine. The current inputs and behaviour are in
+> [action.yml](../../action.yml) and the [README](../../README.md).
+
 ## Public contract
 
 | Input | Default | Behavior |

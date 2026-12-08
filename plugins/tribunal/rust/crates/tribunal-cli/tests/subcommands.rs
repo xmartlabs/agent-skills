@@ -245,3 +245,37 @@ fn post_refuses_when_the_head_moved() {
         stderr(&o)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn review_without_repo_uses_the_current_directorys() {
+    use std::os::unix::fs::PermissionsExt;
+    for (gh, want) in [
+        (
+            "#!/bin/sh\n[ \"$1 $2\" = \"repo view\" ] && echo acme/widgets && exit 0\nexit 1\n",
+            "tribunal: --repo acme/widgets (the current directory's repository)",
+        ),
+        ("#!/bin/sh\nexit 1\n", "tribunal: pass --repo <owner/name>"),
+    ] {
+        let dir = scratch("no-repo");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("gh");
+        std::fs::write(&fake, gh).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let o = Command::new(env!("CARGO_BIN_EXE_tribunal"))
+            .args(["review", "--pr", "7", "--no-post"])
+            .current_dir(&dir)
+            .env("PATH", path)
+            .env("TRIBUNAL_DATA_DIR", &dir)
+            .output()
+            .unwrap();
+        assert!(stderr(&o).contains(want), "{}", stderr(&o));
+        assert_ne!(o.status.code(), Some(0));
+    }
+}

@@ -16,7 +16,7 @@ A person then accepts or rejects each proposal. Neither command turns a candidat
 
 You need:
 
-- the tribunal plugin, at a version whose release notes list `tribunal corpus`;
+- the tribunal plugin, v115.9.0 or later;
 - `git` and `gh`, logged in to an account that can read the repository;
 - the `claude` CLI, for step 3 only.
 
@@ -84,18 +84,6 @@ A candidate item looks like this once read:
   }
 }
 ```
-
-### Before a release ships it
-
-Until a released binary includes `tribunal corpus`, build it from this repository:
-
-```
-cd plugins/tribunal/rust
-cargo build --release -p tribunal-cli
-../../../target/release/tribunal corpus collect --repo acme/widgets --checkout ~/src/widgets --out ~/corpus/widgets
-```
-
-The workspace builds into `target/` at the repository's root (`rust/.cargo/config.toml`).
 
 ## Where candidates come from
 

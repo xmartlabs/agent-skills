@@ -13,7 +13,7 @@ use tribunal_pipeline::context::Runtime;
 
 fn usage() -> ExitCode {
     eprintln!("usage: tribunal --version");
-    eprintln!("usage: tribunal review --pr <n> --repo <owner/name> [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--rules <file>] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post|--no-post]");
+    eprintln!("usage: tribunal review --pr <n> [--repo <owner/name>] [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--rules <file>] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post|--no-post]");
     eprintln!("usage: tribunal post --from <run.json> [--verdict request-changes|comment|approve]");
     eprintln!("usage: tribunal compare --a <file.json> --b <file.json> [--resamples <n>] [--seed <n>] [--json]");
     eprintln!("usage: tribunal corpus collect --repo <owner/name> --checkout <dir> --out <dir> [--source <name>[,<name>...]] [--reviewer <login>] [--marker <text>] [--since <iso date>] [--max-comments <n>] [--json]");
@@ -598,7 +598,7 @@ fn append_plain_row(
 }
 
 async fn review_plain_main(argv: &[String]) -> ExitCode {
-    const USAGE: &str = "usage: tribunal review --pr <n> --repo <owner/name> [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--rules <file>] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post|--no-post]";
+    const USAGE: &str = "usage: tribunal review --pr <n> [--repo <owner/name>] [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--rules <file>] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post|--no-post]";
     let mut args = tribunal_pipeline::plain_parts::PlainArgs {
         pr: String::new(),
         repo: String::new(),
@@ -674,11 +674,42 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
             }
         }
     }
-    if args.pr.is_empty() || args.repo.is_empty() {
+    if args.pr.is_empty() {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     }
     let rt = runtime();
+    if args.repo.is_empty() {
+        // As before the plain engine: without --repo, the repository of the
+        // directory the review runs in.
+        match rt
+            .tools
+            .gh(
+                &[
+                    "repo",
+                    "view",
+                    "--json",
+                    "nameWithOwner",
+                    "--jq",
+                    ".nameWithOwner",
+                ],
+                None,
+            )
+            .await
+        {
+            Ok(o) if o.code == Some(0) && !o.stdout.trim().is_empty() => {
+                args.repo = o.stdout.trim().to_owned();
+                eprintln!(
+                    "tribunal: --repo {} (the current directory's repository)",
+                    args.repo
+                );
+            }
+            _ => {
+                eprintln!("tribunal: pass --repo <owner/name>; the current directory is not a GitHub repository gh can read\n{USAGE}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     match prior_from.as_deref() {
         None => {}
         Some("auto") => {

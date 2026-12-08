@@ -54,9 +54,16 @@ Tribunal requires `gh` (authenticated), `git` and `claude`.
 ```
 /plugin marketplace add xmartlabs/agent-skills
 /plugin install tribunal@xmartlabs
-/plugin install homosapiens@xmartlabs
 /reload-plugins
 ```
+
+Tribunal needs no other plugin. To install homosapiens as well, run
+`/plugin install homosapiens@xmartlabs` before `/reload-plugins`.
+
+On seven pull requests of a private TypeScript codebase, judged blind by Claude
+Opus, tribunal found more than twice as many distinct important defects per run as
+Claude Code's `/code-review`, at 2.6 times its cost. The numbers and their
+limits are in [its README](plugins/tribunal/README.md#how-it-compares-with-code-review).
 
 Tribunal reviews any repository without setup. A repository can give it its own
 review rules with two files on its base branch ([details](plugins/tribunal/templates/README.md)).

@@ -98,12 +98,13 @@ The `--out` file is the run as JSON. What to show the user:
   the counts by severity, then "Blocking" (critical), "Should fix (not
   blocking)" (important) and the nits folded in a `<details>`. A finding on
   code the pull request did not change says so after its location. On a
-  re-review it starts with "Since the last review": fixed, still open and no
-  longer in the pull request.
+  re-review a "Since the last review" section follows the verdict: fixed,
+  still open and no longer in the pull request.
 - `verdict`: `REQUEST_CHANGES` when a finding of this run is critical, or a
   critical finding of the previous review is still open; `COMMENT` otherwise.
-- `leftOut.files`: generated and built files no reviewer read (lock files,
-  snapshots, images, maps, minified and generated files). Mention them when the
+- `leftOut.files`: generated, built and binary files no reviewer read
+  (binary files, lock files, snapshots, images, source maps, minified files,
+  protobuf output and generated files), also listed at the end of the report. Mention them when the
   list is not empty, so the user knows they were not reviewed.
 - `logs`: one line per notable event, among them which rules file was read
   (`Review rules: ...`) or why none was. Mention it when the repository has no
@@ -134,8 +135,8 @@ To post:
 tribunal-engine run -- post --from "${TMPDIR:-/tmp}/tribunal-plain-run-<owner>-<name>-<n>.json" --verdict <request-changes|comment|approve>
 ```
 
-It posts the report on the commit the run reviewed (not on whatever head the
-PR has by then), with a banner for the state and a footer naming the version,
+It posts the report on the commit the run reviewed, and refuses when the PR's
+head has moved since the run (review again then), with a banner for the state and a footer naming the version,
 the commit, the number of reviewers and the cost, plus a hidden line holding
 the critical and important findings, which the next `--prior auto` reads. It
 prints `Posted <verdict>: <url>`, or `NOT POSTED: <why>` with a non-zero exit.

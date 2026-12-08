@@ -9,6 +9,34 @@ raised.
 
 Works on any open pull request, including your own, into any base branch.
 
+## How it compares with `/code-review`
+
+Measured on seven pull requests of a private TypeScript codebase, backend and
+frontend, five of them large (the largest about 8,800 changed lines), each
+pinned at the commit that was reviewed. Claude Opus read every finding against
+the code at that commit without knowing which reviewer wrote it, judged whether
+it was a real and important defect, and grouped the important ones of all
+reviewers into distinct defects: 45 in all.
+
+| Reviewer | Runs | Distinct important defects per run | Cost per pull request |
+|---|---|---|---|
+| tribunal (this engine) | 2 | 32, 31 | about US$0.89 |
+| Claude Code's `/code-review`, Sonnet | 3 | 13, 14, 14 | about US$0.34 |
+| tribunal 115.13, the pipeline this engine replaces | 1 | 13 | about US$6.80 |
+
+`tribunal compare` (paired bootstrap over pull requests, 95% interval) puts
+tribunal 39.6 points of recall above `/code-review` (+16.7 to +50.2) at 2.6
+times its cost, and 41.1 points above tribunal 115.13 (+2.2 to +56.2) at about
+an eighth of its cost. Much of the gap comes from the largest pull request,
+where `/code-review` stops at ten findings; on the other six, tribunal found 11
+and 14 distinct important defects a run, `/code-review` 6, 7 and 7.
+
+What this does not show: it is one codebase and seven pull requests, one judge
+model decides what is important (its grouping moved counts by one between
+regroupings), and tribunal 115.13 ran once. The runs were made without the
+repository's review rules. [Comparing two arms](docs/compare.md) explains the
+method, to repeat it on your own code.
+
 > **It runs shell commands while it reads the PR.** Review pull requests from
 > people you do not trust only in an isolated environment: see
 > [Security](#security).
@@ -126,7 +154,7 @@ finding of the previous review is still open. Otherwise it is COMMENT. Tribunal
 never approves on its own; you can post an approval with
 `tribunal post --verdict approve`.
 
-On a re-review the report starts with "Since the last review", which counts
+On a re-review a "Since the last review" section follows the verdict. It counts
 the earlier findings fixed, still open and no longer in the pull request, and
 lists the first two kinds.
 
@@ -212,7 +240,7 @@ The skill runs the binary, `tribunal review`, whose flags are:
 
 | Flag | Effect |
 |---|---|
-| `--pr <n>` / `--repo <owner/name>` | The pull request to review. Both required |
+| `--pr <n>` / `--repo <owner/name>` | The pull request to review. Without `--repo`, the repository of the current directory |
 | `--post` / `--no-post` | Post the report as a review when the run finishes, or not (the default) |
 | `--prior auto` / `--prior <run.json>` | Re-review: `auto` reads the hidden line of the newest review by `--prior-author` on the PR; a file reads an earlier run's JSON |
 | `--prior-author <login>` | Whose reviews `--prior auto` reads. Defaults to the `gh` login |
@@ -229,7 +257,8 @@ are accepted and ignored with a warning, so an old workflow keeps running.
 
 `tribunal post --from <run.json> [--verdict request-changes|comment|approve]`
 posts a finished run on the commit it reviewed, with its own verdict unless
-`--verdict` says otherwise. It refuses a run with failed parts.
+`--verdict` says otherwise. It refuses a run with failed parts, and a run
+whose commit is no longer the pull request's head.
 
 ## Developing it
 

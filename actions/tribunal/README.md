@@ -283,8 +283,8 @@ otherwise. It never approves.
 
 Every review looks for the newest earlier review the action posted on the pull request (one that
 carries the engine's hidden marker, so reviews from before the plain reviewer do not count). When
-it finds one, the new review re-checks each critical and important finding from it against the new
-head and reports which are fixed and which are still open, next to the new findings. The action
+it finds one, the new review re-checks the critical and important findings from it (up to 20; any beyond that
+are listed as not checked) against the new head and reports which are fixed and which are still open, next to the new findings. The action
 tells the engine which login posted that review: the `github-token` user when the token can read
 it, else `github-actions[bot]`.
 
@@ -309,8 +309,8 @@ someone pushes in between, the action refuses to post for the wrong commit.
 | The run is skipped | A fork pull request, or no Claude credential reached the job | Use a branch of the repository; check the secret's name and access |
 
 The run record (which holds the report) and the logs are attached to each run as the
-`tribunal-pr-<number>-<attempt>` artifact (`upload-transcripts: true` adds every model call's
-transcript). A public repository gets none of these, and its job log has no review output (see
+`tribunal-pr-<number>-<attempt>` artifact (`upload-transcripts: true` uploads every model call's
+transcript as a second artifact, `tribunal-pr-<number>-<attempt>-transcripts`). A public repository gets none of these, and its job log has no review output (see
 Security).
 
 ## Inputs
@@ -380,6 +380,6 @@ matters to you.
 
 ## Maintaining this action
 
-The [CI-parity SDD documents](docs/ci-parity/proposal.md) describe the contract and trust
-boundaries as first designed, for the earlier engine; their baseline and Codex parts no longer
-apply. [Release notes](RELEASES.md) track preparation separately from publication.
+The [CI-parity SDD documents](docs/ci-parity/proposal.md) record how the action was first
+designed, for the retired lens engine. Only the version resolution, trust boundaries and head
+checks still apply; their inputs table, baselines, Codex, panels and generic profiles do not. [Release notes](RELEASES.md) track preparation separately from publication.

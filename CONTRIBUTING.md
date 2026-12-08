@@ -8,7 +8,7 @@ of what follows depends on which one you touch.
 | Path | What it is | Tests |
 |---|---|---|
 | `skills/` | Standalone Agent Skills (`pr-evidence`, `release-notes`), installed with `npx skills add` | `bash tests/run-all.sh` |
-| `plugins/tribunal/` | Claude Code plugin for adversarial PR review, with a Rust engine in `rust/` | See below |
+| `plugins/tribunal/` | Claude Code plugin for PR review (one reviewer per part of the diff, re-reviews of earlier findings), with a Rust engine in `rust/` | See below |
 | `plugins/homosapiens/` | Claude Code plugin with one writing skill | None |
 
 ## Rules for every change
