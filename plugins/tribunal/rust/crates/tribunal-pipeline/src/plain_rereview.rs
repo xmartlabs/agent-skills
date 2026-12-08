@@ -235,12 +235,15 @@ pub fn settle(
         let again = current
             .iter()
             .find(|x| tribunal_core::report::carry_forward::cf_same_finding(p, x));
-        // Raised again at the same severity, even on code the pull request
-        // did not change: this run's finding decides whether it blocks.
-        let note = if again.is_some_and(is_top_severity) {
-            RAISED_AGAIN
-        } else {
-            "raised again by this run, as a nit"
+        // Raised again as a blocker on changed code: this run's finding
+        // blocks instead. Raised again as a nit, or on code this pull request
+        // did not change, it does not block, so the prior keeps blocking.
+        let note = match again {
+            Some(a) if is_top(a) => RAISED_AGAIN,
+            Some(a) if is_top_severity(a) => {
+                "raised again by this run, on code this pull request did not change"
+            }
+            _ => "raised again by this run, as a nit",
         };
         settled.push(with_status(p, "still-open", note));
     }
@@ -572,7 +575,11 @@ mod tests {
         let mut on_old_code = f("a.ts", 11, "Missing await on save call", "important");
         on_old_code["preExistingCode"] = json!(true);
         let (settled, _) = settle(&prior, &scope(&files, &touched, &[]), &[on_old_code]).unwrap();
-        assert!(!still_blocks(&settled[0]), "{}", settled[0]);
+        assert!(still_blocks(&settled[0]), "{}", settled[0]);
+        assert_eq!(
+            settled[0]["note"],
+            "raised again by this run, on code this pull request did not change"
+        );
     }
 
     #[test]

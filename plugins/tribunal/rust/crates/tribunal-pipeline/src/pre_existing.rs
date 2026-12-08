@@ -205,6 +205,19 @@ fn unchanged_quote(
     }
     let text = std::fs::read_to_string(head_root.join(file)).ok()?;
     let head: Vec<String> = text.lines().map(norm).collect();
+    // A line too short to place still counts when it is exactly a line the
+    // diff adds: `return;` can be the defect.
+    let short_added = lines.iter().map(|l| norm(l)).any(|s| {
+        !s.is_empty()
+            && s.len() < MIN_QUOTE_LINE
+            && changed.is_some_and(|c| {
+                c.iter()
+                    .any(|&n| head.get(n as usize - 1).is_some_and(|h| *h == s))
+            })
+    });
+    if short_added {
+        return None;
+    }
     let mut at = Vec::new();
     for q in &quoted {
         let hits: Vec<u64> = head
@@ -488,6 +501,23 @@ diff --git \"a/caf\\303\\251.py\" \"b/caf\\303\\251.py\"\n--- \"a/caf\\303\\251.
             &root,
             &a
         ));
+    }
+
+    #[test]
+    fn a_short_quoted_line_the_diff_adds_keeps_the_mark_off() {
+        let d = "diff --git a/src/s.ts b/src/s.ts\n--- a/src/s.ts\n+++ b/src/s.ts\n@@ -1,2 +1,3 @@\n function stop(x) {\n+  return;\n   cleanup(x, true);\n";
+        let root = head("short_line");
+        std::fs::write(
+            root.join("src/s.ts"),
+            "function stop(x) {\n  return;\n  cleanup(x, true);\n",
+        )
+        .unwrap();
+        let a = added_lines(d);
+        let f =
+            json!({"file": "src/s.ts", "line": 2, "evidence": "  return;\n  cleanup(x, true);"});
+        assert!(!is_pre_existing_code(&f, &root, &a));
+        let old_only = json!({"file": "src/s.ts", "line": 3, "evidence": "  cleanup(x, true);"});
+        assert!(is_pre_existing_code(&old_only, &root, &a));
     }
 
     #[test]

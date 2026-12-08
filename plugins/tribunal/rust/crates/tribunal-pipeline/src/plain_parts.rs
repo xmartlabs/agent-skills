@@ -161,10 +161,14 @@ pub fn thread_text(raw: &Value) -> String {
             .flatten()
             .filter_map(|c| {
                 let body = c.get("body").and_then(Value::as_str)?.trim();
-                if body.is_empty()
-                    || body.contains(crate::plain_rereview::MARKER_OPEN)
-                    || body.contains("<sub>tribunal ")
-                {
+                let signed = body
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with('>'))
+                    .any(|l| {
+                        l.contains(crate::plain_rereview::MARKER_OPEN)
+                            || l.contains("<sub>tribunal ")
+                    });
+                if body.is_empty() || signed {
                     return None;
                 }
                 let at = c.get("at").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -703,12 +707,15 @@ mod tests {
                 {"author": "bot", "at": "2026-01-05", "body": "findings\n<sub>tribunal v115 · full review · 7 agents</sub>"},
                 {"author": "dev", "at": "2026-01-06", "body": "   "}
             ],
-            "threadComments": [{"user": "lead", "at": "2026-01-01", "body": "Moved to a follow-up."}],
+            "threadComments": [
+                {"user": "lead", "at": "2026-01-01", "body": "Moved to a follow-up."},
+                {"user": "dev", "at": "2026-01-07", "body": "> <sub>tribunal v115 · full review</sub>\nAccepted as a known limit."}
+            ],
             "inlineComments": [{"user": "dev", "at": "2026-01-02", "path": "src/widgets.ts", "body": "Off by one here."}]
         });
         assert_eq!(
             thread_text(&raw),
-            "[2026-01-01] lead: Moved to a follow-up.\n\n[2026-01-02] dev on src/widgets.ts: Off by one here.\n\n[2026-01-03] dev: Please handle the empty list."
+            "[2026-01-01] lead: Moved to a follow-up.\n\n[2026-01-02] dev on src/widgets.ts: Off by one here.\n\n[2026-01-03] dev: Please handle the empty list.\n\n[2026-01-07] dev: > <sub>tribunal v115 · full review</sub>\nAccepted as a known limit."
         );
         assert_eq!(thread_text(&Value::Null), "(none)");
     }
