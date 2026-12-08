@@ -88,15 +88,15 @@ fn since_last(rereview: &Value) -> String {
     out
 }
 
-/// `REQUEST_CHANGES` when any finding is critical or important, or a prior
-/// one is still open, else
-/// `COMMENT`: a review never approves on its own.
+/// `REQUEST_CHANGES` when any finding is critical, or a prior critical one
+/// is still open, else `COMMENT`: an important finding is shown as one to
+/// fix but does not block, and a review never approves on its own.
 #[must_use]
 pub fn verdict(findings: &[Value], rereview: Option<&Value>) -> &'static str {
-    if findings.iter().any(|f| rank(f) < 2)
+    if findings.iter().any(|f| rank(f) == 0)
         || prior_items(rereview)
             .iter()
-            .any(crate::plain_rereview::still_blocks)
+            .any(|i| crate::plain_rereview::still_blocks(i) && rank(i) == 0)
     {
         REQUEST_CHANGES
     } else {
@@ -143,7 +143,8 @@ pub fn render(pr: &str, title: &str, findings: &[Value], rereview: Option<&Value
     let mut sorted: Vec<&Value> = findings.iter().collect();
     sorted.sort_by_key(|f| rank(f));
     let (top, nits): (Vec<&Value>, Vec<&Value>) = sorted.into_iter().partition(|f| rank(f) < 2);
-    let critical = top.iter().filter(|f| rank(f) == 0).count();
+    let (blocking, should_fix): (Vec<&Value>, Vec<&Value>) = top.iter().partition(|f| rank(f) == 0);
+    let critical = blocking.len();
     let mut out = format!("## Review: PR #{pr}, {}\n\n", one_line(title));
     let v = verdict(findings, rereview);
     out.push_str(&format!(
@@ -166,8 +167,16 @@ pub fn render(pr: &str, title: &str, findings: &[Value], rereview: Option<&Value
     }
     if top.is_empty() {
         out.push_str("No critical or important findings.\n\n");
-    } else {
-        for f in &top {
+    }
+    for (head, list) in [
+        ("Blocking", &blocking),
+        ("Should fix (not blocking)", &should_fix),
+    ] {
+        if list.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("**{head}**\n\n"));
+        for f in list.iter() {
             out.push_str(&item(f));
             out.push('\n');
         }
@@ -269,12 +278,12 @@ mod tests {
     }
 
     #[test]
-    fn verdict_follows_the_top_severity() {
+    fn only_a_critical_finding_blocks() {
         assert_eq!(verdict(&[f("nit", "a")], None), COMMENT);
         assert_eq!(verdict(&[], None), COMMENT);
         assert_eq!(
             verdict(&[f("nit", "a"), f("important", "b")], None),
-            REQUEST_CHANGES
+            COMMENT
         );
         assert_eq!(verdict(&[f("critical", "c")], None), REQUEST_CHANGES);
     }
@@ -292,11 +301,18 @@ mod tests {
             None,
         );
         assert!(r.contains("**Verdict: request changes.** 1 critical, 1 important, 1 nit."));
+        let blocking = r.find("**Blocking**").unwrap();
         let worst = r.find("worst").unwrap();
+        let should = r.find("**Should fix (not blocking)**").unwrap();
         let big = r.find("big").unwrap();
         let details = r.find("<details>").unwrap();
         let small = r.find("small").unwrap();
-        assert!(worst < big && big < details && details < small);
+        assert!(
+            blocking < worst && worst < should && should < big && big < details && details < small
+        );
+        let only = render("7", "t", &[f("important", "big")], None);
+        assert!(only.contains("**Verdict: nothing blocks.** 0 critical, 1 important, 0 nit."));
+        assert!(only.contains("**Should fix (not blocking)**") && !only.contains("**Blocking**"));
         assert!(r.contains("`src/a.ts:12`"));
     }
 
@@ -319,8 +335,12 @@ mod tests {
         let mut open = f("critical", "still bug");
         open["status"] = json!("still-open");
         open["note"] = json!("file unchanged since that review");
-        let rr = json!({"priorSha": "0123456789", "items": [fixed, open]});
+        let rr = json!({"priorSha": "0123456789", "items": [fixed, open.clone()]});
         assert_eq!(verdict(&[f("nit", "n")], Some(&rr)), REQUEST_CHANGES);
+        let mut open_important = open.clone();
+        open_important["severity"] = json!("important");
+        let rr_important = json!({"priorSha": "0", "items": [open_important]});
+        assert_eq!(verdict(&[], Some(&rr_important)), COMMENT);
         let r = render("7", "t", &[f("nit", "n")], Some(&rr));
         assert!(r.contains("### Since the last review (`01234567`)"));
         assert!(r.contains("1 fixed, 1 still open, 0 no longer in the pull request."));
