@@ -74,9 +74,34 @@ plugin downloads on first use, which needs nothing else.
 ```
 
 **2. Optional: name the paths where a person should look.** Commit a
-`.claude/review-profile.json` ([template](templates/review-profile.json)) with
-`riskPaths` to the base branch. A pull request that touches one gets a "Needs
-a person" note under the verdict. Without it, nothing changes.
+`.claude/review-profile.json` to the base branch of the reviewed repository:
+
+```json
+{
+  "riskPaths": [
+    {"focus": "payments", "pattern": "(^|/)(billing|payments?)/"},
+    {"focus": "migration", "pattern": "^prisma/migrations/"},
+    "(^|/)auth/"
+  ]
+}
+```
+
+Each entry is a regular expression matched against the path of every file the pull request
+changes, ignoring case. `focus` is optional: it names the area in the report. With this profile, a
+pull request that changes `src/billing/fees.ts` and `prisma/migrations/20261208_add_fee/migration.sql`
+gets this note under the verdict:
+
+> [!IMPORTANT]
+> **Needs a person.** This review cannot settle everything on its own:
+> - changes a payments path: `src/billing/fees.ts`
+> - changes a migration path: `prisma/migrations/20261208_add_fee/migration.sql`
+
+A pull request that touches none of them gets no note. The note also appears when a re-review
+could not verify an earlier critical or important finding. It never changes the verdict, and the
+reviewers do not see the profile, so it does not change what they find.
+
+Without a profile, nothing changes. [docs/project-profile.md](docs/project-profile.md)
+has the details.
 
 **3. Run a first review that posts nothing:**
 
