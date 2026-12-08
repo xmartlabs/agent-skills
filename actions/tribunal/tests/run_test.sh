@@ -81,6 +81,8 @@ case "$*" in
   "pr comment"*)
     while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" "$FX/posted-body.md"; shift; done ;;
   "api -X DELETE"*) [ -f "$FX/label-present" ] || { echo "HTTP 404" >&2; exit 1; } ;;
+  "api -X POST repos/acme/web-app/issues/12/labels"*)
+    [ -f "$FX/labels-forbidden" ] && { echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; } ;;
   "api -X POST repos/acme/web-app/statuses/"*" --input "*)
     [ -f "$FX/statuses-forbidden" ] && { echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; }
     printf '%s\n' "${4##*/}" > "$FX/status-sha"
@@ -548,8 +550,39 @@ new_job labeled "needs review"; touch "$FX/label-present"
 INPUT_LABEL="needs review" bash "$RUN" cleanup >/dev/null 2>&1
 assert_ok "a label with a space is URL-encoded" grep -q "labels/needs%20review" "$FX/gh.log"
 
+# --- needs a person -----------------------------------------------------------------------------
+needs_human() { : > "$GITHUB_OUTPUT"; bash "$RUN" needs-human >/dev/null 2>&1; sed -n 's/^needs-human=//p' "$GITHUB_OUTPUT"; }
+nh_run() { mkdir -p "$(job)"; printf '{"engine":"plain-parts","headSha":"aaaa1111","verdict":"COMMENT","findings":[]%s}' "$1" > "$(job)/run.json"; }
+new_job opened; nh_run ''
+assert_eq "no riskPaths in the profile: the output is empty" "" "$(needs_human)"
+nh_run ',"needsHuman":{"raised":true,"reasons":[{"signal":"risk-path-touched","detail":"changes a security path: `src/auth.ts`"}]}'
+assert_eq "a raised needsHuman is true" "true" "$(needs_human)"
+assert_ok "its reasons go to the summary" grep -qF 'changes a security path: `src/auth.ts`' "$(job)/needs-human.md"
+nh_run ',"needsHuman":{"raised":false,"reasons":[]}'
+assert_eq "a calm needsHuman is false" "false" "$(needs_human)"
+assert_fail "and leaves no reasons" test -f "$(job)/needs-human.md"
+nh_run ',"needsHuman":{"raised":"yes"}'
+assert_eq "a raised that is not a boolean is empty" "" "$(needs_human)"
+new_job opened
+INPUT_NEEDS_HUMAN_LABEL="needs human" NEEDS_HUMAN=true bash "$RUN" needs-human-label >/dev/null 2>&1; RC=$?
+assert_eq "adding the label exits 0" "0" "$RC"
+assert_ok "true adds the label" grep -qF "api -X POST repos/acme/web-app/issues/12/labels -f labels[]=needs human" "$FX/gh.log"
+new_job opened; touch "$FX/label-present"
+INPUT_NEEDS_HUMAN_LABEL="needs human" NEEDS_HUMAN=false bash "$RUN" needs-human-label >/dev/null 2>&1
+assert_ok "false removes it, URL-encoded" grep -qF "api -X DELETE repos/acme/web-app/issues/12/labels/needs%20human" "$FX/gh.log"
+new_job opened
+INPUT_NEEDS_HUMAN_LABEL="needs human" NEEDS_HUMAN=false bash "$RUN" needs-human-label >/dev/null 2>"$TMP/nh.err"
+assert_fail "removing a label that is not there does not warn" grep -q "::warning::" "$TMP/nh.err"
+new_job opened
+INPUT_NEEDS_HUMAN_LABEL="needs human" NEEDS_HUMAN= bash "$RUN" needs-human-label >/dev/null 2>&1
+assert_fail "an empty output leaves labels alone" grep -q "labels" "$FX/gh.log"
+new_job opened; touch "$FX/labels-forbidden"
+OUT="$(INPUT_NEEDS_HUMAN_LABEL="needs human" NEEDS_HUMAN=true bash "$RUN" needs-human-label 2>/dev/null)"; RC=$?
+assert_eq "a forbidden label update does not fail the job" "0" "$RC"
+assert_ok "it warns" grep -qF "::warning::tribunal: the needs-human label was not updated" <<<"$OUT"
+
 # --- removed steps ------------------------------------------------------------------------------
-for step in restore baseline needs-human needs-human-label human-review-check human-review-skip human-review-approve; do
+for step in restore baseline human-review-check human-review-skip human-review-approve; do
   new_job opened
   bash "$RUN" "$step" >/dev/null 2>&1; RC=$?
   assert_eq "the removed step $step is unknown" "2" "$RC"

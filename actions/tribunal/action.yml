@@ -38,6 +38,12 @@ inputs:
   drafts:
     description: Also review draft pull requests. The label reviews drafts either way.
     default: 'false'
+  needs-human-label:
+    description: >-
+      Label to add while the review says a person should look at the pull request, and to remove
+      when it does not. It only acts when the profile lists `riskPaths`. Empty (default) leaves
+      labels alone. Must differ from `label`.
+    default: ''
   tribunal-version:
     description: 'Tribunal freeze to run: bundled, latest stable Tribunal freeze, or an exact x.y.z version (115.2.0+).'
     default: 'bundled'
@@ -86,6 +92,9 @@ outputs:
   should-fix:
     description: Open should-fix (important) findings after the review; empty when `findings-check` is `off` or they could not be counted.
     value: ${{ steps.findings.outputs.should-fix }}
+  needs-human:
+    description: '`true` when the review says a person should look at the pull request, `false` when it does not, empty when no review ran or the profile lists no `riskPaths`.'
+    value: ${{ steps.needs-human.outputs.needs-human }}
 
 runs:
   using: composite
@@ -119,6 +128,8 @@ runs:
         INPUT_TRIBUNAL_VERSION: ${{ inputs.tribunal-version }}
         INPUT_VERDICT: ${{ inputs.verdict }}
         INPUT_FINDINGS_CHECK: ${{ inputs.findings-check }}
+        INPUT_LABEL: ${{ inputs.label }}
+        INPUT_NEEDS_HUMAN_LABEL: ${{ inputs.needs-human-label }}
         INPUT_MODEL: ${{ inputs.model }}
         INPUT_EFFORT: ${{ inputs.effort }}
         INPUT_CONCURRENCY: ${{ inputs.concurrency }}
@@ -132,6 +143,11 @@ runs:
         CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude-token }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
       run: bash "$GITHUB_ACTION_PATH/run.sh" review
+
+    - id: needs-human
+      if: steps.gate.outputs.run == 'true' && steps.review.outcome == 'success'
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/run.sh" needs-human
 
     - id: post
       if: steps.gate.outputs.run == 'true' && steps.review.outcome == 'success'
@@ -147,6 +163,14 @@ runs:
         GH_TOKEN: ${{ inputs.github-token }}
         INPUT_FINDINGS_CHECK: ${{ inputs.findings-check }}
       run: bash "$GITHUB_ACTION_PATH/run.sh" findings-check
+
+    - if: steps.gate.outputs.run == 'true' && steps.post.outcome == 'success' && inputs.needs-human-label != '' && steps.needs-human.outputs.needs-human != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        INPUT_NEEDS_HUMAN_LABEL: ${{ inputs.needs-human-label }}
+        NEEDS_HUMAN: ${{ steps.needs-human.outputs.needs-human }}
+      run: bash "$GITHUB_ACTION_PATH/run.sh" needs-human-label
 
     # A cancelled run (a newer request, or by hand) stays silent; the newer run reports.
     - if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && steps.post.outcome != 'success' }}

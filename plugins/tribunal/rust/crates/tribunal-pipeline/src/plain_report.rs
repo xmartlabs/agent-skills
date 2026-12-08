@@ -319,6 +319,10 @@ pub fn metrics_row(run: &Value, posted: bool, at: &str) -> Value {
             "moot": status("moot"), "verified": r["dispatches"].as_array().map_or(0, Vec::len),
         })),
         "failedParts": run["failedParts"].as_array().map_or(0, Vec::len),
+        "needsHuman": run.get("needsHuman").filter(|n| !n.is_null()).map(|n| serde_json::json!({
+            "raised": n["raised"],
+            "signals": n["reasons"].as_array().map(|rs| rs.iter().map(|r| r["signal"].clone()).collect::<Vec<_>>()),
+        })),
         "costUsd": run["costUsd"],
     })
 }
@@ -459,6 +463,16 @@ mod tests {
         assert_eq!(row["posted"], true);
         assert!(row["rereview"].is_null());
         assert!(!row.to_string().contains("secret title"));
+        assert!(row["needsHuman"].is_null());
+        let mut flagged = run.clone();
+        flagged["needsHuman"] = json!({"raised": true, "reasons": [
+            {"signal": "risk-path-touched", "detail": "changes a security path: `secret/auth.ts`"}]});
+        let row = metrics_row(&flagged, false, "t");
+        assert_eq!(
+            row["needsHuman"],
+            json!({"raised": true, "signals": ["risk-path-touched"]})
+        );
+        assert!(!row.to_string().contains("secret/auth.ts"));
     }
 
     #[test]

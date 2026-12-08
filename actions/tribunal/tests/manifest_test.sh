@@ -79,16 +79,16 @@ for input in tribunal-version verdict findings-check model effort concurrency; d
   assert_ok "the action declares $input" grep -q "^  $input:" "$ACTION"
   assert_ok "setup receives $input" grep -qF "$env_name: \${{ inputs.$input }}" "$ACTION"
 done
-EXPECTED_INPUTS="anthropic-api-key claude-token concurrency drafts effort findings-check github-token label model once paths tribunal-version upload-run upload-transcripts verdict"
+EXPECTED_INPUTS="anthropic-api-key claude-token concurrency drafts effort findings-check github-token label model needs-human-label once paths tribunal-version upload-run upload-transcripts verdict"
 assert_eq "the action has exactly the kept inputs" "$EXPECTED_INPUTS" "$(defaults "$ACTION" | cut -d= -f1 | tr '\n' ' ' | sed 's/ $//')"
-assert_eq "the action has exactly the kept outputs" "posted blocking should-fix" \
+assert_eq "the action has exactly the kept outputs" "posted blocking should-fix needs-human" \
   "$(awk '/^outputs:/ { o = 1; next } /^[^ ]/ { o = 0 } o && /^  [a-z-]+:$/ { sub(/^  /, ""); sub(/:$/, ""); printf "%s ", $0 }' "$ACTION" | sed 's/ $//')"
 assert_ok "a run that does not post leaves a pending comment" grep -qF 'run.sh" fallback' "$ACTION"
 assert_ok "cancelled runs do not post fallback comments" grep -qF '!cancelled()' "$ACTION"
-for step in restore baseline needs-human needs-human-label human-review-check human-review-skip human-review-approve; do
+for step in restore baseline human-review-check human-review-skip human-review-approve; do
   assert_fail "the removed step $step is not wired" grep -qF "run.sh\" $step" "$ACTION"
 done
-assert_fail "no step reads the old pipeline's inputs" grep -qE 'inputs\.(reviewer|conventions-token|codex|openai-api-key|codex-model|bot-comments|max-panels|max-agents|max-output-tokens|prior-verify|lens-samples|typecheck-dir|review-mode|human-review-check|human-review-on-skip|needs-human-label)\b' "$ACTION"
+assert_fail "no step reads the old pipeline's inputs" grep -qE 'inputs\.(reviewer|conventions-token|codex|openai-api-key|codex-model|bot-comments|max-panels|max-agents|max-output-tokens|prior-verify|lens-samples|typecheck-dir|review-mode|human-review-check|human-review-on-skip)\b' "$ACTION"
 assert_fail "bundled needs no action ref lookup" grep -qF 'github.action_ref' "$ACTION"
 assert_eq "bundled is the version default" "tribunal-version='bundled'" "$(defaults "$ACTION" | grep '^tribunal-version=')"
 assert_eq "comment is the verdict default" "verdict='comment'" "$(defaults "$ACTION" | grep '^verdict=')"

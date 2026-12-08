@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run.sh gate|node-check|validate|prepare|review|post|findings-check|summary|cleanup — the steps of the tribunal action.
+# run.sh gate|node-check|validate|prepare|review|needs-human|post|findings-check|needs-human-label|summary|cleanup — the steps of the tribunal action.
 #
 # Each step is a subcommand so it can be tested on its own. Everything a run writes lives in one
 # job directory under RUNNER_TEMP: HOME (Claude's config), TMPDIR (the pull request's checkout,
@@ -395,6 +395,7 @@ PYRUN
       echo "run artifacts are withheld: they can quote code. The review itself is on the pull request."
     else
       [ ! -f "$JOB/findings-table.md" ] || { echo; cat "$JOB/findings-table.md"; }
+      [ ! -f "$JOB/needs-human.md" ] || { printf '\nNeeds a person:\n\n'; cat "$JOB/needs-human.md"; }
       echo
       if ! python3 - "$JOB/run.json" <<'PYREPORT'
 import json, sys
@@ -427,16 +428,44 @@ cmd_cleanup() {
   return 0
 }
 
+# needs-human-label: add the label while the review says a person should look, remove it when not.
+# NEEDS_HUMAN is the needs-human step's output; empty leaves the label alone. A failure only warns.
+cmd_needs_human_label() {
+  local pr label err
+  [ -n "${INPUT_NEEDS_HUMAN_LABEL:-}" ] || return 0
+  pr="$(pr_number)"
+  err="$(mktemp)"
+  case "${NEEDS_HUMAN:-}" in
+    true)
+      gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$pr/labels" -f "labels[]=$INPUT_NEEDS_HUMAN_LABEL" >/dev/null 2>"$err" || {
+        echo "::warning::tribunal: the needs-human label was not updated; give the job pull-requests: write"
+        cat "$err" >&2
+      } ;;
+    false)
+      label="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$INPUT_NEEDS_HUMAN_LABEL")"
+      gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$pr/labels/$label" >/dev/null 2>"$err" || {
+        if ! grep -q 'HTTP 404' "$err"; then
+          echo "::warning::tribunal: the needs-human label was not updated; give the job pull-requests: write"
+          cat "$err" >&2
+        fi
+      } ;;
+  esac
+  rm -f "$err"
+  return 0
+}
+
 case "${1:-}" in
   validate) python3 "$ACTION_DIR/runtime.py" validate ;;
   gate) cmd_gate ;;
   node-check) cmd_node_check ;;
   prepare) cmd_prepare ;;
   findings-check) cmd_findings_check ;;
+  needs-human) python3 "$ACTION_DIR/runtime.py" needs-human || true ;;
+  needs-human-label) cmd_needs_human_label ;;
   review) cmd_review ;;
   post) cmd_post ;;
   fallback) cmd_fallback ;;
   summary) cmd_summary ;;
   cleanup) cmd_cleanup ;;
-  *) echo "usage: run.sh gate|node-check|validate|prepare|review|post|findings-check|summary|cleanup" >&2; exit 2 ;;
+  *) echo "usage: run.sh gate|node-check|validate|prepare|review|needs-human|post|findings-check|needs-human-label|summary|cleanup" >&2; exit 2 ;;
 esac

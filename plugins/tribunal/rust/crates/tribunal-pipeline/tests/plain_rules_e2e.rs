@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use tribunal_context::exec::Tools;
 use tribunal_context::operator::OperatorEnv;
 use tribunal_pipeline::context::Runtime;
-use tribunal_pipeline::plain_parts::repo_rules;
+use tribunal_pipeline::plain_parts::{repo_profile, repo_rules};
 
 const REPO: &str = "acme/widgets";
 const RAW: &str = "Accept: application/vnd.github.raw";
@@ -38,11 +38,11 @@ impl Drop for Scratch {
     }
 }
 
-async fn rules(name: &str, calls: Vec<Value>, base: &str) -> (String, Vec<String>) {
+fn runtime(name: &str, calls: Vec<Value>) -> (Runtime, Scratch) {
     let root = std::env::temp_dir().join(format!("tribunal-rules-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    let _scratch = Scratch(root.clone());
+    let scratch = Scratch(root.clone());
     let recordings = root.join("gh.json");
     std::fs::write(&recordings, json!({ "calls": calls }).to_string()).unwrap();
     let rt = Runtime {
@@ -63,8 +63,14 @@ async fn rules(name: &str, calls: Vec<Value>, base: &str) -> (String, Vec<String
         },
         data_dir: root.join("data"),
     };
+    (rt, scratch)
+}
+
+async fn rules(name: &str, calls: Vec<Value>, base: &str) -> (String, Vec<String>) {
+    let (rt, _scratch) = runtime(name, calls);
     let mut logs = Vec::new();
-    let text = repo_rules(&rt, REPO, base, &mut logs).await;
+    let profile = repo_profile(&rt, REPO, base, &mut logs).await;
+    let text = repo_rules(&rt, REPO, base, profile.as_ref(), &mut logs).await;
     (text, logs)
 }
 
@@ -98,7 +104,7 @@ async fn no_profile_or_no_rules_means_no_rules() {
     assert_eq!(text, "");
     assert_eq!(
         logs,
-        ["Review rules: no .claude/review-profile.json at the base branch"]
+        ["Review profile: no .claude/review-profile.json at the base branch"]
     );
     let (text, logs) = rules(
         "unnamed",
@@ -144,7 +150,7 @@ async fn a_profile_that_cannot_be_read_is_not_called_missing() {
     assert_eq!(text, "");
     assert_eq!(
         logs,
-        ["Review rules: cannot read .claude/review-profile.json at main: gh: API rate limit exceeded (HTTP 403)"]
+        ["Review profile: cannot read .claude/review-profile.json at main: gh: API rate limit exceeded (HTTP 403)"]
     );
 }
 
@@ -165,4 +171,24 @@ async fn the_base_branch_is_encoded_in_the_query() {
     )
     .await;
     assert_eq!(text, "Use tabs.");
+}
+
+#[tokio::test]
+async fn risk_paths_come_from_the_profile_at_the_base_branch() {
+    let (rt, _scratch) = runtime(
+        "risk",
+        vec![contents_at(
+            ".claude/review-profile.json",
+            "release",
+            r#"{"riskPaths": [{"focus": "security", "pattern": "auth"}]}"#,
+            0,
+        )],
+    );
+    let mut logs = Vec::new();
+    let profile = repo_profile(&rt, REPO, "release", &mut logs).await;
+    let paths = tribunal_pipeline::needs_human::risk_paths(profile.as_ref(), &mut logs);
+    assert!(logs.is_empty(), "{logs:?}");
+    let nh = tribunal_pipeline::needs_human::assess(&paths, &["src/auth/jwt.ts".to_owned()], None);
+    assert_eq!(nh["raised"], true);
+    assert_eq!(nh["reasons"][0]["signal"], "risk-path-touched");
 }

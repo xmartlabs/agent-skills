@@ -102,6 +102,9 @@ The `--out` file is the run as JSON. What to show the user:
   still open and no longer in the pull request.
 - `verdict`: `REQUEST_CHANGES` when a finding of this run is critical, or a
   critical finding of the previous review is still open; `COMMENT` otherwise.
+- `needsHuman`: `null` unless the profile lists `riskPaths`; else `raised` and
+  its reasons (a risk path changed, earlier findings that could not be
+  verified). Tell the user when it is raised. It never changes the verdict.
 - `leftOut.files`: generated, built and binary files no reviewer read
   (binary files, lock files, snapshots, images, source maps, minified files,
   protobuf output and generated files), also listed at the end of the report. Mention them when the

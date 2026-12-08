@@ -14,32 +14,37 @@ Works on any open pull request, including your own, into any base branch.
 Measured on seven pull requests of a private TypeScript codebase, backend and
 frontend, five of them large (the largest about 8,800 changed lines), each
 pinned at the commit that was reviewed. Claude Opus read every finding against
-the code at that commit without knowing which reviewer wrote it, judged whether
-it was a real and important defect, and grouped the important ones of all
-reviewers into distinct defects: 45 in all.
+the code at that commit without knowing which reviewer wrote it and judged
+whether it was a real and important defect. The important ones of all reviewers
+were then grouped into distinct defects: 47 in all, 39 of them on the five
+large pull requests.
 
-| Reviewer | Runs | Distinct important defects per run | Cost per pull request |
-|---|---|---|---|
-| tribunal (this engine) | 2 | 32, 31 | about US$0.89 |
-| Claude Code's `/code-review`, Sonnet | 3 | 13, 14, 14 | about US$0.34 |
-| tribunal 115.13, the pipeline this engine replaces | 1 | 13 | about US$6.80 |
+| Reviewer | Runs | Distinct important defects per run, all seven | On the five large | Cost per pull request |
+|---|---|---|---|---|
+| tribunal (this engine) | 2 | 32, 31 | 27, 26 | about US$0.89 |
+| Claude Code's `/code-review`, Sonnet | 3 | 13, 14, 14 | 11, 13, 12 | about US$0.34 |
+| Claude Code's `/code-review`, Fable | 2 | not run | 10, 8 | about US$1.63 |
+| tribunal 115.13, the pipeline this engine replaces | 1 | 13 | 12 | about US$8.14, priced on five |
 
 `tribunal compare` (paired bootstrap over pull requests, 95% interval) puts
-tribunal 39.6 points of recall above `/code-review` (+16.7 to +50.2) at 2.6
-times its cost, and 41.1 points above tribunal 115.13 (+2.2 to +56.2) at about
-an eighth of its cost. Much of the gap comes from the largest pull request,
-where `/code-review` stops at ten findings; on the other six, tribunal found 11
-and 14 distinct important defects a run, `/code-review` 6, 7 and 7.
+tribunal 37.9 points of recall above `/code-review` on Sonnet (+14.5 to +48.8)
+at 2.6 times its cost, and 44.9 points above `/code-review` on Fable on the five
+large pull requests (+3.6 to +58.5) at 0.64 times its cost. Fable found no more
+than Sonnet there (the difference is inside the noise), cost about 4.5 times as
+much and reported more false findings (2 a run against 1 on those five).
+Against tribunal 115.13, the new engine is 39.4 points ahead (+2.0 to +54.8) at
+about an eighth of its cost.
+
+Much of the gap comes from the largest pull request, where `/code-review` stops
+at ten findings. On the other six, tribunal found 11 and 14 distinct important
+defects a run, `/code-review` on Sonnet 6, 7 and 7, tribunal 115.13 8; on the
+other four large ones, tribunal 6 and 9, `/code-review` on Fable 5 and 4.
 
 What this does not show: it is one codebase and seven pull requests, one judge
 model decides what is important (its grouping moved counts by one between
 regroupings), and tribunal 115.13 ran once. The runs were made without the
 repository's review rules. [Comparing two arms](docs/compare.md) explains the
 method, to repeat it on your own code.
-
-> **It runs shell commands while it reads the PR.** Review pull requests from
-> people you do not trust only in an isolated environment: see
-> [Security](#security).
 
 ## Quick start
 
@@ -63,7 +68,7 @@ branch of the repository you want reviewed:
 
 | File | Start from |
 |---|---|
-| `.claude/review-profile.json` | [`review-profile.json`](templates/review-profile.json): one field, `projectRules`, naming the rules file |
+| `.claude/review-profile.json` | [`review-profile.json`](templates/review-profile.json): `projectRules`, naming the rules file, and optionally `riskPaths` |
 | `.claude/review-rules.md` | [`review-rules.md`](templates/review-rules.md): what your reviewers should hold a change to |
 
 Without them the review runs with no project rules. [templates/README.md](templates/README.md)
@@ -170,8 +175,9 @@ path of a Markdown file in the repository. Both files are read at the pull
 request's base branch, so a pull request cannot change the rules it is reviewed
 under. The whole file, up to 40,000 characters, is added to every reviewer's
 prompt, and reviewers are asked to name the rule a finding rests on. The rest of
-the profile is ignored. `--rules <file>` reads the rules from a local file
-instead, to try them before they land. [docs/project-profile.md](docs/project-profile.md)
+the profile is ignored, except `riskPaths`: the changed paths where a person
+should look, which the report then names under the verdict. `--rules <file>`
+reads the rules from a local file instead, to try them before they land. [docs/project-profile.md](docs/project-profile.md)
 has the details.
 
 ## What it records

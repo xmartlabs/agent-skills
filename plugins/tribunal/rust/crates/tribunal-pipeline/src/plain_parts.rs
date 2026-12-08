@@ -414,28 +414,57 @@ async fn raw_file(rt: &Runtime, repo: &str, path: &str, git_ref: &str) -> Result
 /// The rules file the repository's review profile names, read at the base
 /// branch so a pull request cannot change the rules it is reviewed under.
 /// Anything missing or unreadable means no rules, with a log line.
-pub async fn repo_rules(rt: &Runtime, repo: &str, base: &str, logs: &mut Vec<String>) -> String {
+pub async fn repo_profile(
+    rt: &Runtime,
+    repo: &str,
+    base: &str,
+    logs: &mut Vec<String>,
+) -> Option<Value> {
     if base.is_empty() {
-        return String::new();
+        return None;
     }
-    let profile = match raw_file(rt, repo, ".claude/review-profile.json", base).await {
+    let text = match raw_file(rt, repo, ".claude/review-profile.json", base).await {
         Ok(text) => text,
         Err(e) if e.contains("HTTP 404") => {
-            logs.push("Review rules: no .claude/review-profile.json at the base branch".to_owned());
-            return String::new();
+            logs.push(
+                "Review profile: no .claude/review-profile.json at the base branch".to_owned(),
+            );
+            return None;
         }
         Err(e) => {
             logs.push(format!(
-                "Review rules: cannot read .claude/review-profile.json at {base}: {e}"
+                "Review profile: cannot read .claude/review-profile.json at {base}: {e}"
             ));
-            return String::new();
+            return None;
         }
     };
-    let path = serde_json::from_str::<Value>(&profile).ok().and_then(|v| {
-        v.get("projectRules")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    });
+    match serde_json::from_str::<Value>(&text) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            logs.push(format!(
+                "Review profile: .claude/review-profile.json is not JSON ({e})"
+            ));
+            None
+        }
+    }
+}
+
+/// The text of the rules file the profile names in `projectRules`, read at
+/// `base`; empty when there is none.
+pub async fn repo_rules(
+    rt: &Runtime,
+    repo: &str,
+    base: &str,
+    profile: Option<&Value>,
+    logs: &mut Vec<String>,
+) -> String {
+    let Some(profile) = profile else {
+        return String::new();
+    };
+    let path = profile
+        .get("projectRules")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let Some(path) = path else {
         logs.push("Review rules: the profile names no projectRules file".to_owned());
         return String::new();
@@ -593,10 +622,13 @@ pub async fn review<A: Agent>(
         .path
         .clone()
         .ok_or("the pinned checkout was not built")?;
+    let base = s(context.get("baseRefName"));
+    let profile = repo_profile(rt, &args.repo, &base, logs).await;
     let rules = match &args.rules {
         Some(text) => text.clone(),
-        None => repo_rules(rt, &args.repo, &s(context.get("baseRefName")), logs).await,
+        None => repo_rules(rt, &args.repo, &base, profile.as_ref(), logs).await,
     };
+    let risk_paths = crate::needs_human::risk_paths(profile.as_ref(), logs);
     let mut result = run_parts(
         agent,
         rt,
@@ -654,6 +686,11 @@ pub async fn review<A: Agent>(
     if let Some(r) = &rereview {
         dispatches.extend(r["dispatches"].as_array().cloned().unwrap_or_default());
     }
+    let needs_human = crate::needs_human::assess(
+        &risk_paths,
+        &files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+        rereview.as_ref(),
+    );
     let cost: f64 = dispatches
         .iter()
         .filter_map(|d| d["costUsd"].as_f64())
@@ -671,8 +708,11 @@ pub async fn review<A: Agent>(
         "changedLines": files.iter().map(|f| f.changed).sum::<usize>(),
         "leftOut": left_out(&files),
         "verdict": crate::plain_report::verdict(&findings, rereview.as_ref()),
-        "report": crate::plain_report::render(&args.pr, &title, &findings, rereview.as_ref())
-            + &crate::plain_report::left_out_note(&left_out(&files)),
+        "needsHuman": needs_human,
+        "report": crate::needs_human::with_note(
+            &crate::plain_report::render(&args.pr, &title, &findings, rereview.as_ref()),
+            &crate::needs_human::note(&needs_human),
+        ) + &crate::plain_report::left_out_note(&left_out(&files)),
         "rereview": rereview,
         "findings": findings,
         "failedParts": failed,

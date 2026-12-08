@@ -297,6 +297,27 @@ label-triggered re-reviews instead.
 The action checks the event's head before the review and the head the engine read afterwards. If
 someone pushes in between, the action refuses to post for the wrong commit.
 
+## Needs a person
+
+When the repository's `.claude/review-profile.json` (read at the base branch) lists `riskPaths`,
+each review also says whether a person should look at the pull request. It does when a changed
+file matches one of those patterns, or when a re-review could not verify an earlier critical or
+important finding. The reasons appear in the review under the verdict and in the job summary;
+the verdict does not change. `needs-human-label` keeps a label in step with it, and the
+`needs-human` output carries it to later steps. Without `riskPaths` nothing is said and the label
+is left alone.
+
+```json
+{
+  "riskPaths": [
+    {"focus": "security", "pattern": "auth|session|permission"},
+    {"focus": "billing", "pattern": "(^|/)billing/"}
+  ]
+}
+```
+
+Patterns are regular expressions matched against the file path, ignoring case.
+
 ## Troubleshooting
 
 | What you see | Why | What to do |
@@ -324,6 +345,7 @@ Security).
 | `paths` | empty | Review only when a changed file matches one of these globs, one per line (`*` also crosses `/`, `!` excludes). Empty reviews any change. |
 | `once` | `true` | Skip a pull request the action already reviewed (a review of its own with tribunal's footer). |
 | `drafts` | `false` | Also review draft pull requests. |
+| `needs-human-label` | empty | Label to add while the review says a person should look at the pull request, and to remove when it does not. It only acts when the profile lists `riskPaths` (see [Needs a person](#needs-a-person)). Must differ from `label`. |
 | `tribunal-version` | `bundled` | Use the action's tested snapshot, `latest`, or a stable exact version starting at `115.2.0`. |
 | `verdict` | `comment` | `comment`, `suggested` (the engine's verdict: request changes when a critical finding is open, else comment) or `no-approve` (the same, and dismisses the action's earlier change requests once a review no longer asks for changes). See [Verdicts](#verdicts). |
 | `model` | empty | Override the Claude model; empty inherits the engine's default. |
@@ -340,6 +362,7 @@ Security).
 | `posted` | `true` when the review was posted. |
 | `blocking` | Open blocking (critical) findings after the review, earlier ones still open included. Empty when `findings-check` is `off` or they could not be counted. |
 | `should-fix` | Open should-fix (important) findings after the review. Empty in the same cases. |
+| `needs-human` | `true` when the review says a person should look at the pull request, `false` when it does not, empty when no review ran or the profile lists no `riskPaths`. |
 
 ## Runner requirements
 

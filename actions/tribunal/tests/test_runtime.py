@@ -204,6 +204,26 @@ class RuntimeTests(unittest.TestCase):
         with patch.dict(os.environ, {"INPUT_VERDICT": "no-approve", "INPUT_FINDINGS_CHECK": "enforce", "INPUT_CONCURRENCY": "4", "INPUT_MODEL": "claude-model"}):
             runtime.validate()
 
+    def test_needs_human_label_must_differ_from_label(self):
+        with patch.dict(os.environ, {"INPUT_NEEDS_HUMAN_LABEL": "tribunal"}), self.assertRaises(ValueError):
+            runtime.validate()
+        with patch.dict(os.environ, {"INPUT_LABEL": "review", "INPUT_NEEDS_HUMAN_LABEL": "review"}), self.assertRaises(ValueError):
+            runtime.validate()
+        with patch.dict(os.environ, {"INPUT_NEEDS_HUMAN_LABEL": "needs human"}):
+            runtime.validate()
+
+    def test_needs_human_reads_the_run(self):
+        self.assertIsNone(runtime.needs_human(self.job))
+        self.run_json()
+        self.assertIsNone(runtime.needs_human(self.job))
+        self.run_json(needsHuman={"raised": True, "reasons": [{"signal": "prior-unverified", "detail": "1 finding(s) of the previous review could not be verified"}]})
+        self.assertTrue(runtime.needs_human(self.job))
+        self.assertEqual(["- 1 finding(s) of the previous review could not be verified"], runtime.needs_human_reasons(self.job))
+        self.run_json(needsHuman={"raised": False, "reasons": []})
+        self.assertIs(False, runtime.needs_human(self.job))
+        self.run_json(needsHuman={"raised": "yes"})
+        self.assertIsNone(runtime.needs_human(self.job))
+
     def test_unexpected_errors_print_one_line(self):
         script = Path(__file__).resolve().parents[1] / "runtime.py"
         (self.job / "run.json").write_text("[]")  # .get on a list: an AttributeError, not a ValueError

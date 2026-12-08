@@ -50,6 +50,8 @@ def validate():
     value = setting("concurrency")
     if value and (not re.fullmatch(r"[0-9]+", value) or not 1 <= int(value) <= 2**31 - 1):
         raise ValueError("concurrency must be a positive whole number")
+    if setting("needs-human-label") and setting("needs-human-label") == setting("label", "tribunal"):
+        raise ValueError("needs-human-label must differ from label")
     value = setting("model")
     if value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", value):
         raise ValueError("model must be a model identifier, not command-line arguments")
@@ -247,6 +249,27 @@ def open_findings(run):
     return found
 
 
+def needs_human(job):
+    """True or False from the run's `needsHuman`, None when it cannot be told.
+
+    None covers no run.json, a run without `needsHuman` (the profile lists no `riskPaths`) and a
+    `raised` that is not a boolean, so the label is never changed on a result nobody can read.
+    """
+    path = job / "run.json"
+    if not path.is_file():
+        return None
+    run = read(path)
+    if not isinstance(run, dict) or not isinstance(run.get("needsHuman"), dict):
+        return None
+    raised = run["needsHuman"].get("raised")
+    return raised if isinstance(raised, bool) else None
+
+
+def needs_human_reasons(job):
+    reasons = read(job / "run.json")["needsHuman"].get("reasons") or []
+    return [f"- {r.get('detail')}" for r in reasons if isinstance(r, dict)]
+
+
 def post_state(job):
     """The `tribunal post --verdict` value for the job's `verdict`, or None to post the engine's own.
 
@@ -322,6 +345,18 @@ def main():
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as outputs:
             outputs.write(f"blocking={'' if blocking is None else blocking}\nshould-fix={'' if should_fix is None else should_fix}\n")
         print(f"{status['state']}: {status['description']}")
+    elif command == "needs-human":
+        flag = None
+        (job / "needs-human.md").unlink(missing_ok=True)
+        try:
+            flag = needs_human(job)
+            if flag:
+                (job / "needs-human.md").write_text("\n".join(needs_human_reasons(job)) + "\n")
+        except (OSError, ValueError) as error:
+            flag = None
+            print(f"needs-human: {error}", file=sys.stderr)
+        with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as outputs:
+            outputs.write(f"needs-human={'' if flag is None else str(flag).lower()}\n")
     elif command == "post-state":
         print(post_state(job) or "")
     elif command == "check-head":

@@ -62,7 +62,8 @@ Tribunal needs no other plugin. To install homosapiens as well, run
 
 On seven pull requests of a private TypeScript codebase, judged blind by Claude
 Opus, tribunal found more than twice as many distinct important defects per run as
-Claude Code's `/code-review`, at 2.6 times its cost. The numbers and their
+Claude Code's `/code-review` on Sonnet, at 2.6 times its cost, and on Fable, at
+about two thirds of its cost. The numbers and their
 limits are in [its README](plugins/tribunal/README.md#how-it-compares-with-code-review).
 
 Tribunal reviews any repository without setup. A repository can give it its own

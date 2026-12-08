@@ -9,5 +9,7 @@ for setting in INPUT_TRIBUNAL_VERSION=114.0.0 INPUT_VERDICT=approve INPUT_FINDIN
   assert_fail "invalid $setting is rejected" env "$setting" bash "$RUN" validate
 done
 assert_ok "structured overrides validate" env INPUT_TRIBUNAL_VERSION=115.2.0 INPUT_VERDICT=no-approve INPUT_FINDINGS_CHECK=enforce INPUT_CONCURRENCY=2 INPUT_EFFORT=high INPUT_MODEL=claude-model bash "$RUN" validate
-assert_ok "inputs the action no longer has are ignored" env INPUT_REVIEW_MODE=delta INPUT_CODEX=maybe INPUT_LENS_SAMPLES=5 INPUT_NEEDS_HUMAN_LABEL=tribunal bash "$RUN" validate
+assert_ok "inputs the action no longer has are ignored" env INPUT_REVIEW_MODE=delta INPUT_CODEX=maybe INPUT_LENS_SAMPLES=5 bash "$RUN" validate
+assert_fail "needs-human-label equal to label is rejected" env INPUT_NEEDS_HUMAN_LABEL=tribunal bash "$RUN" validate
+assert_ok "a needs-human-label of its own validates" env INPUT_NEEDS_HUMAN_LABEL="needs human" bash "$RUN" validate
 finish_tests
