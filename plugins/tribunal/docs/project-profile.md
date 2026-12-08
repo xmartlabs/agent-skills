@@ -4,8 +4,10 @@ Back to the [Tribunal README](../README.md).
 
 A repository needs no setup to be reviewed. The profile,
 `.claude/review-profile.json` in the reviewed repository, is optional and has
-one field the engine reads, `riskPaths`: the paths where a person should look
-at every pull request that touches them.
+two fields the engine reads: `riskPaths`, the paths where a person should look
+at every pull request that touches them, and `dependencySources`, for Python
+repositories whose lockfile or package names the automatic lookup does not
+find ([Dependency sources](#dependency-sources)).
 
 ```json
 {
@@ -70,11 +72,26 @@ accepted and ignored, so older callers keep working. The reviewer agents a
 person dispatches directly (`code-review-expert` and the others) still read a
 repository's `CLAUDE.md` and `.claude/review-rules.md` when they exist.
 
-## Dependency sources are not read
+## Dependency sources
 
-Tribunal 115.13.0 could fetch the pure-Python wheels of the packages a
-profile's `dependencySources` named, at the versions its lockfile pinned, for
-the reviewers to read. Since 116.0.0 that field is ignored like every field
-other than `riskPaths`, and nothing is fetched. For Node projects,
-`--node-modules` lends the reviewers an installed `node_modules` (see the
-plugin README, "Use").
+With no setup, a review of a Python repository fetches the source of the
+packages the pull request imports, from a `uv.lock` or `requirements.txt` at
+the root (the plugin README, "Python package source", has the details). Name
+them in the profile when the lockfile lives elsewhere, or when a package's
+import name differs from its name:
+
+```json
+{
+  "dependencySources": {
+    "lockfile": "backend/uv.lock",
+    "packages": ["pyyaml", "huaweicloudsdk*"]
+  }
+}
+```
+
+`lockfile` is a `uv.lock` or a pip requirements file (`.txt`) inside the
+repository; `packages` are names or globs. When the field is present, only the
+packages it names are fetched, imported or not. Like `riskPaths`, it is read at
+the base branch. A malformed field is a warning, and the review runs without
+it. For Node projects, `--node-modules` lends the reviewers an installed
+`node_modules` (see the plugin README, "Use").

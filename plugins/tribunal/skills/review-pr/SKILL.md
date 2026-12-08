@@ -39,6 +39,7 @@ the fields of the row each run appends to `metrics.jsonl`.
 | `--model <id>` / `--effort <level>` | Reviewer model and effort. Default `claude-sonnet-5-5` at `high` |
 | `--concurrency <n>` | Reviewers at once. Default 4 |
 | `--node-modules <dir>` | Lend the reviewers an installed `<dir>/node_modules` to read library source and types |
+| `--no-dependency-sources` | Do not fetch the source of the Python packages the PR imports (on by default when the repo has a `uv.lock` or `requirements.txt`) |
 
 Flags of the earlier engine (`--lenses`, `--refuters`, `--codex`, `--full`,
 `--context` and the like) are ignored by the binary with a warning; tell the

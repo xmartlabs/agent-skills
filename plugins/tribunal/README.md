@@ -169,7 +169,9 @@ To report a vulnerability, see [SECURITY.md](../../SECURITY.md).
    and the full diff, plus its own part's diff when
    there is more than one. It is asked for defects the pull request introduces
    or exposes, not style, and for each one a file, a line, a severity, a
-   description and the lines of code that show it.
+   description and the lines of code that show it. On a Python repository the
+   prompt also names the unpacked source of the packages the pull request
+   imports ("Python package source" under Use).
 4. **Label.** A finding whose quoted lines are all unchanged by the pull
    request is labelled as being on code the pull request did not change. The
    label is decided from the lines, without a model, and is not applied when a
@@ -307,6 +309,7 @@ The skill runs the binary, `tribunal review`, whose flags are:
 | `--model <id>` / `--effort <level>` | Model and reasoning effort for the reviewers. Default `claude-sonnet-5-5` at `high` |
 | `--concurrency <n>` | Reviewers running at once. Default 4 |
 | `--node-modules <dir>` | Lend the reviewers `<dir>/node_modules`, so they can read a library's source and types. Ignored when the PR has its own |
+| `--no-dependency-sources` | Do not fetch the source of the Python packages the PR imports |
 | `--out <file>` | Where to write the run's JSON. Default `$TMPDIR/tribunal-plain-run-<n>.json` |
 
 Flags of the earlier engine (`--lenses`, `--refuters`, `--codex` and the rest)
@@ -325,9 +328,24 @@ directory with no `node_modules` stops the run before any model call; a pull
 request that commits its own `node_modules` keeps it, and the flag is not used.
 The GitHub Action does not offer it. On seven TypeScript pull requests the
 reviewers opened a file under `node_modules` in about 10 of 320 calls, and
-whether it finds more defects has not been measured. There is no equivalent
-for other languages: the Python wheels that 115.13 fetched through the
-profile's `dependencySources` are not fetched since 116.0.0.
+whether it finds more defects has not been measured.
+
+**Python package source, on by default.** When the repository has a `uv.lock`
+or a `requirements.txt` at its root, tribunal reads the imports of the Python
+files the pull request changes, keeps the packages the lockfile lists, and
+downloads the pure-Python wheel of each from files.pythonhosted.org at the
+version the lockfile pins (for a `requirements.txt` range, the newest final
+release out before the reviewed commit, marked as inferred). Each wheel is
+checked against its sha256 and unpacked under the data directory; nothing is
+installed or run. The reviewers' prompt lists the packages and their paths and
+tells them to read the source when the change calls a package or reads what it
+returns, instead of assuming its parameters and return values. Only packages
+the same lockfile lists at the base branch are fetched, a run spends at most 2
+minutes downloading, and a copy unused for 30 days is removed. A package whose
+import name differs from its name (`yaml` for `PyYAML`) is not found from the
+imports; the profile can name it ([Project profile](docs/project-profile.md)).
+`--no-dependency-sources` turns it off. The run JSON's `dependencySources`
+lists what was fetched and skipped.
 
 `tribunal post --from <run.json> [--verdict request-changes|comment|approve]`
 posts a finished run on the commit it reviewed, with its own verdict unless
