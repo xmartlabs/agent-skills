@@ -23,7 +23,10 @@ For each `tribunal-action-v1.<minor>.<patch>` tag:
 A plugin freeze alone does not move the action's tags: `bundled` is the plugin at the action's
 own commit.
 
-## Unreleased
+## v1.6.0 — bundles Tribunal 116.0.0
+
+Tag `tribunal-action-v1.6.0` (and `tribunal-action-v1`) at `29557ab`. Bundled Tribunal plugin
+`116.0.0` with binary `tribunal-rust-v116.0.0`.
 
 Runs Tribunal 116, the per-part reviewer, in place of the lens pipeline. Workflows on
 `@tribunal-action-v1` keep working without edits.
