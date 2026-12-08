@@ -381,8 +381,22 @@ pub fn safe_repo_path(path: &str) -> bool {
         && path.split('/').all(|seg| !seg.is_empty() && seg != "..")
 }
 
+/// `value` percent-encoded for a query string: a branch may hold `#`, `&`,
+/// `+` or `%`.
+fn query_value(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 async fn raw_file(rt: &Runtime, repo: &str, path: &str, git_ref: &str) -> Result<String, String> {
-    let api = format!("repos/{repo}/contents/{path}?ref={git_ref}");
+    let api = format!("repos/{repo}/contents/{path}?ref={}", query_value(git_ref));
     match rt
         .tools
         .gh(
@@ -404,9 +418,18 @@ pub async fn repo_rules(rt: &Runtime, repo: &str, base: &str, logs: &mut Vec<Str
     if base.is_empty() {
         return String::new();
     }
-    let Ok(profile) = raw_file(rt, repo, ".claude/review-profile.json", base).await else {
-        logs.push("Review rules: no .claude/review-profile.json at the base branch".to_owned());
-        return String::new();
+    let profile = match raw_file(rt, repo, ".claude/review-profile.json", base).await {
+        Ok(text) => text,
+        Err(e) if e.contains("HTTP 404") => {
+            logs.push("Review rules: no .claude/review-profile.json at the base branch".to_owned());
+            return String::new();
+        }
+        Err(e) => {
+            logs.push(format!(
+                "Review rules: cannot read .claude/review-profile.json at {base}: {e}"
+            ));
+            return String::new();
+        }
     };
     let path = serde_json::from_str::<Value>(&profile).ok().and_then(|v| {
         v.get("projectRules")
@@ -648,7 +671,8 @@ pub async fn review<A: Agent>(
         "changedLines": files.iter().map(|f| f.changed).sum::<usize>(),
         "leftOut": left_out(&files),
         "verdict": crate::plain_report::verdict(&findings, rereview.as_ref()),
-        "report": crate::plain_report::render(&args.pr, &title, &findings, rereview.as_ref()),
+        "report": crate::plain_report::render(&args.pr, &title, &findings, rereview.as_ref())
+            + &crate::plain_report::left_out_note(&left_out(&files)),
         "rereview": rereview,
         "findings": findings,
         "failedParts": failed,

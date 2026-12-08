@@ -124,6 +124,36 @@ async fn post_plain_run(
     if run["failedParts"].as_array().is_some_and(|f| !f.is_empty()) {
         return Err("the run has failed parts, so its report is incomplete; review again".into());
     }
+    let live = rt
+        .tools
+        .gh(
+            &[
+                "pr",
+                "view",
+                pr,
+                "--repo",
+                repo,
+                "--json",
+                "headRefOid",
+                "--jq",
+                ".headRefOid",
+            ],
+            None,
+        )
+        .await
+        .map_err(|e| format!("cannot read the pull request's head: {e}"))?;
+    if live.code != Some(0) {
+        return Err(format!(
+            "cannot read the pull request's head: {}",
+            live.stderr.trim()
+        ));
+    }
+    let live = live.stdout.trim().to_owned();
+    if live != head {
+        return Err(format!(
+            "the pull request's head is {live} now and the review read {head}; review it again"
+        ));
+    }
     let dir = rt.tmpdir.trim_end_matches('/');
     let md = format!("{dir}/tribunal-plain-report-{pr}.md");
     let footer_file = format!("{dir}/tribunal-plain-footer-{pr}.md");

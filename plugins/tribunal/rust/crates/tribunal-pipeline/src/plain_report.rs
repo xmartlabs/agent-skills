@@ -207,6 +207,28 @@ pub fn render(pr: &str, title: &str, findings: &[Value], rereview: Option<&Value
     out
 }
 
+/// The files no reviewer read (generated, built or binary), for the end of
+/// the report; empty when there are none.
+#[must_use]
+pub fn left_out_note(left_out: &Value) -> String {
+    let files: Vec<&str> = left_out["files"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if files.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "\n<details>\n<summary>{} file(s) not reviewed: generated, built or binary</summary>\n\n",
+        files.len()
+    );
+    for f in files {
+        out.push_str(&format!("- `{f}`\n"));
+    }
+    out.push_str("</details>\n");
+    out
+}
+
 /// The metadata footer every posted review ends with.
 #[must_use]
 pub fn footer(run: &Value) -> String {
@@ -287,6 +309,16 @@ mod tests {
 
     fn f(sev: &str, title: &str) -> Value {
         json!({"file": "src/a.ts", "line": 12, "title": title, "severity": sev, "description": "what happens"})
+    }
+
+    #[test]
+    fn the_report_lists_the_files_no_reviewer_read() {
+        let n = left_out_note(
+            &json!({"files": ["dist/app.js", "package-lock.json"], "changedLines": 900}),
+        );
+        assert!(n.contains("2 file(s) not reviewed"));
+        assert!(n.contains("- `dist/app.js`\n- `package-lock.json`\n"));
+        assert_eq!(left_out_note(&json!({"files": [], "changedLines": 0})), "");
     }
 
     #[test]

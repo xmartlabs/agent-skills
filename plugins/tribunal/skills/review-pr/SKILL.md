@@ -67,7 +67,7 @@ user they had no effect. `--preflight` is refused.
    the post decision comes after:
 
    ```bash
-   tribunal-engine run -- review --pr <n> --repo <owner/name> --out "${TMPDIR:-/tmp}/tribunal-plain-run-<n>.json" [flags]
+   tribunal-engine run -- review --pr <n> --repo <owner/name> --out "${TMPDIR:-/tmp}/tribunal-plain-run-<owner>-<name>-<n>.json" [flags]
    ```
 
    Pass on, spelled the same, each of these that was given: `--prior`,
@@ -131,7 +131,7 @@ is a hard checkpoint.
 To post:
 
 ```bash
-tribunal-engine run -- post --from "${TMPDIR:-/tmp}/tribunal-plain-run-<n>.json" --verdict <request-changes|comment|approve>
+tribunal-engine run -- post --from "${TMPDIR:-/tmp}/tribunal-plain-run-<owner>-<name>-<n>.json" --verdict <request-changes|comment|approve>
 ```
 
 It posts the report on the commit the run reviewed (not on whatever head the

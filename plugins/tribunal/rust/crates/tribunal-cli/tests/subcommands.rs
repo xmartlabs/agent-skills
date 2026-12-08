@@ -210,3 +210,38 @@ fn corpus_collect_runs_end_to_end_on_an_empty_listing() {
     assert_eq!(summary["pullRequestsWritten"], 0);
     assert!(out.is_dir());
 }
+
+#[cfg(unix)]
+#[test]
+fn post_refuses_when_the_head_moved() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("post-moved");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let gh = bin.join("gh");
+    std::fs::write(&gh, "#!/bin/sh\necho bbbb2222\n").unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = dir.join("run.json");
+    std::fs::write(
+        &run,
+        r#"{"report": "r", "headSha": "aaaa1111", "pr": "7", "repo": "acme/widgets", "failedParts": []}"#,
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let o = Command::new(env!("CARGO_BIN_EXE_tribunal"))
+        .args(["post", "--from", run.to_str().unwrap()])
+        .env("PATH", path)
+        .env("TRIBUNAL_DATA_DIR", &dir)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("the pull request's head is bbbb2222 now and the review read aaaa1111"),
+        "{}",
+        stderr(&o)
+    );
+}

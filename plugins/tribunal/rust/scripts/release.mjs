@@ -49,6 +49,30 @@ import { HARNESS_DATA, RELEASES_PATH } from "./gate-paths.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLAUDE = resolve(HERE, "..", "..");
+
+// The plugin's harness id: the first 12 hex digits of the SHA-256 of the
+// `path:sha` lines of every file that can change what a review does, sorted
+// as Array.prototype.sort sorts them. `--harness-id` prints it and exits
+// before any other check, so release.sh can name it on any machine.
+function harnessSurface() {
+  const files = [
+    ["skills/review-pr", ".md"],
+    ["agents", ".md"],
+    ["methodology", ".md"],
+  ].flatMap(([dir, ext]) => (existsSync(join(CLAUDE, dir)) ? walk(join(CLAUDE, dir)).filter((f) => f.endsWith(ext)) : []));
+  const list = files
+    .map((f) => ({
+      path: relative(CLAUDE, f).split(sep).join("/"),
+      sha: createHash("sha256").update(readFileSync(f)).digest("hex"),
+    }))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const manifest = list.map((e) => `${e.path}:${e.sha}`).join("\n");
+  return { id: `pr-harness-${createHash("sha256").update(manifest).digest("hex").slice(0, 12)}`, entries: list };
+}
+if (process.argv.includes("--harness-id")) {
+  console.log(harnessSurface().id);
+  process.exit(0);
+}
 const record = process.argv.includes("--record");
 const argValue = (name) => {
   const prefixed = process.argv.find((a) => a.startsWith(`--${name}=`));
@@ -240,29 +264,7 @@ function pinCheck() {
   }
 }
 
-// The plugin's harness id: the first 12 hex digits of the SHA-256 of the
-// `path:sha` lines of every file that can change what a review does, sorted
-// as Array.prototype.sort sorts them. `--harness-id` prints it and exits, for
-// release.sh.
-const SURFACE_DIRS = [
-  ["skills/review-pr", ".md"],
-  ["agents", ".md"],
-  ["methodology", ".md"],
-];
-const { id, entries } = (() => {
-  const files = SURFACE_DIRS.flatMap(([dir, ext]) =>
-    existsSync(join(CLAUDE, dir)) ? walk(join(CLAUDE, dir)).filter((f) => f.endsWith(ext)) : [],
-  );
-  const list = files
-    .map((f) => ({ path: pluginPath(f), sha: createHash("sha256").update(readFileSync(f)).digest("hex") }))
-    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const manifest = list.map((e) => `${e.path}:${e.sha}`).join("\n");
-  return { id: `pr-harness-${createHash("sha256").update(manifest).digest("hex").slice(0, 12)}`, entries: list };
-})();
-if (process.argv.includes("--harness-id")) {
-  console.log(id);
-  process.exit(0);
-}
+const { id, entries } = harnessSurface();
 // The battery has its own id because the row's central claim is about the
 // battery, and the harness hash never covered it: `pr-harness-4af7ff70ff8e` is
 // the same id `main` carried while `replay-embedded-bash` was red, so "green at

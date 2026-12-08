@@ -37,6 +37,14 @@ pub struct Prior {
     pub findings: Vec<Value>,
 }
 
+fn severity_rank(f: &Value) -> u8 {
+    match f.get("severity").and_then(Value::as_str) {
+        Some("critical") => 0,
+        Some("important") => 1,
+        _ => 2,
+    }
+}
+
 fn is_top(f: &Value) -> bool {
     matches!(
         f.get("severity").and_then(Value::as_str),
@@ -229,12 +237,14 @@ pub fn settle(
         let again = current
             .iter()
             .find(|x| tribunal_core::report::carry_forward::cf_same_finding(p, x));
-        let note = if again.is_some_and(is_top) {
-            RAISED_AGAIN
-        } else {
-            "raised again by this run, as a nit"
+        // This run's finding stands in for the earlier one only when it is as
+        // severe: a critical raised again as important still blocks.
+        let note = match again.map(severity_rank) {
+            Some(r) if r <= severity_rank(p) => RAISED_AGAIN.to_owned(),
+            Some(1) => "raised again by this run, as important".to_owned(),
+            _ => "raised again by this run, as a nit".to_owned(),
         };
-        settled.push(with_status(p, "still-open", note));
+        settled.push(with_status(p, "still-open", &note));
     }
     for p in &c.moot {
         settled.push(with_status(
@@ -558,9 +568,26 @@ mod tests {
         let as_nit = vec![f("a.ts", 11, "Missing await on save call", "nit")];
         let (settled, _) = settle(&prior, &scope(&files, &touched, &[]), &as_nit).unwrap();
         assert!(still_blocks(&settled[0]));
-        let as_top = vec![f("a.ts", 11, "Missing await on save call", "important")];
-        let (settled, _) = settle(&prior, &scope(&files, &touched, &[]), &as_top).unwrap();
+        let as_important = vec![f("a.ts", 11, "Missing await on save call", "important")];
+        let (settled, _) = settle(&prior, &scope(&files, &touched, &[]), &as_important).unwrap();
+        assert!(still_blocks(&settled[0]));
+        assert_eq!(settled[0]["note"], "raised again by this run, as important");
+        let as_critical = vec![f("a.ts", 11, "Missing await on save call", "critical")];
+        let (settled, _) = settle(&prior, &scope(&files, &touched, &[]), &as_critical).unwrap();
         assert!(!still_blocks(&settled[0]));
+    }
+
+    #[test]
+    fn an_important_raised_again_as_important_is_this_runs_finding() {
+        let prior = Prior {
+            sha: "p".into(),
+            findings: vec![f("a.ts", 10, "Missing await on save", "important")],
+        };
+        let files = vec!["a.ts".to_owned()];
+        let touched = vec![("a.ts".to_owned(), "modified".to_owned())];
+        let again = vec![f("a.ts", 11, "Missing await on save call", "important")];
+        let (settled, _) = settle(&prior, &scope(&files, &touched, &[]), &again).unwrap();
+        assert_eq!(settled[0]["note"], RAISED_AGAIN);
     }
 
     #[test]

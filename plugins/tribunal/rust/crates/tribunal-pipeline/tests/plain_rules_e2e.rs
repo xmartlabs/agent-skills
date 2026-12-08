@@ -22,7 +22,11 @@ fn test_gh() -> PathBuf {
 }
 
 fn contents(path: &str, stdout: &str, code: i32) -> Value {
-    let api = format!("repos/{REPO}/contents/{path}?ref=main");
+    contents_at(path, "main", stdout, code)
+}
+
+fn contents_at(path: &str, git_ref: &str, stdout: &str, code: i32) -> Value {
+    let api = format!("repos/{REPO}/contents/{path}?ref={git_ref}");
     json!({"args": ["api", "-H", RAW, api], "stdout": stdout,
            "stderr": if code == 0 { "" } else { "gh: Not Found (HTTP 404)" }, "code": code})
 }
@@ -130,4 +134,35 @@ async fn a_rules_path_outside_the_repository_is_not_read() {
         logs,
         ["Review rules: ../secrets.md is not a path inside the repository; ignored"]
     );
+}
+
+#[tokio::test]
+async fn a_profile_that_cannot_be_read_is_not_called_missing() {
+    let mut failing = contents(".claude/review-profile.json", "", 1);
+    failing["stderr"] = json!("gh: API rate limit exceeded (HTTP 403)");
+    let (text, logs) = rules("unreadable", vec![failing], "main").await;
+    assert_eq!(text, "");
+    assert_eq!(
+        logs,
+        ["Review rules: cannot read .claude/review-profile.json at main: gh: API rate limit exceeded (HTTP 403)"]
+    );
+}
+
+#[tokio::test]
+async fn the_base_branch_is_encoded_in_the_query() {
+    let (text, _) = rules(
+        "encoded",
+        vec![
+            contents_at(
+                ".claude/review-profile.json",
+                "release/1.0%2Bfix%23a",
+                r#"{"projectRules": "docs/rules.md"}"#,
+                0,
+            ),
+            contents_at("docs/rules.md", "release/1.0%2Bfix%23a", "Use tabs.", 0),
+        ],
+        "release/1.0+fix#a",
+    )
+    .await;
+    assert_eq!(text, "Use tabs.");
 }
