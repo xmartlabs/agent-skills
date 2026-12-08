@@ -384,7 +384,7 @@ pub async fn review<A: Agent>(
         .path
         .clone()
         .ok_or("the pinned checkout was not built")?;
-    let result = run_parts(
+    let mut result = run_parts(
         agent,
         rt,
         args,
@@ -398,6 +398,15 @@ pub async fn review<A: Agent>(
         logs,
     )
     .await;
+    if let Ok((findings, _, _)) = &mut result {
+        let mut rows: Vec<Value> = findings.drain(..).map(|f| json!({"finding": f})).collect();
+        let marked = crate::pre_existing::mark_pre_existing(&mut rows, Path::new(&wt), &diff);
+        findings.extend(rows.into_iter().map(|mut r| r["finding"].take()));
+        logs.push(format!(
+            "Pre-existing code: {} finding(s) marked, {} spared because the pull request newly calls the code",
+            marked.pre_existing, marked.newly_called
+        ));
+    }
     let rereview = match (&args.prior, &result) {
         (Some(prior), Ok((findings, _, failed))) if failed.is_empty() => {
             let pr_files: Vec<String> = files.iter().map(|f| f.path.clone()).collect();

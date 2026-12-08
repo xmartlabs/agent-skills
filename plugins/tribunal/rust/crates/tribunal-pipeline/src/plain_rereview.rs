@@ -38,10 +38,11 @@ pub struct Prior {
 }
 
 fn is_top(f: &Value) -> bool {
-    matches!(
-        f.get("severity").and_then(Value::as_str),
-        Some("critical" | "important")
-    )
+    !crate::plain_report::is_pre_existing(f)
+        && matches!(
+            f.get("severity").and_then(Value::as_str),
+            Some("critical" | "important")
+        )
 }
 
 /// The hidden line a posted review carries so the next run can find its
