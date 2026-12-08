@@ -81,11 +81,14 @@ fn relative_path(file: &str, head_root: &Path) -> Option<String> {
             .canonicalize()
             .unwrap_or_else(|_| head_root.to_path_buf());
         let full = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        // The diff's paths use `/` on every platform.
         full.strip_prefix(&root)
             .or_else(|_| p.strip_prefix(head_root))
             .ok()?
-            .to_string_lossy()
-            .into_owned()
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
     } else {
         let mut f = file;
         while let Some(rest) = f.strip_prefix("./") {
