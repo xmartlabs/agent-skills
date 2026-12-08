@@ -18,6 +18,7 @@ pub mod panel;
 pub mod panel_only;
 pub mod panel_prompts;
 pub mod persist;
+pub mod plain_parts;
 pub mod plan;
 pub mod post;
 pub mod pre_decided;

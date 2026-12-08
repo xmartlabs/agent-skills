@@ -52,6 +52,7 @@ fn usage() -> ExitCode {
     eprintln!("usage: tribunal assemble-methodology --kind <reviewer> --out <file> [--rules <path> [--rules-sha256 <hex>]]");
     eprintln!("usage: tribunal override --ts <row ts> --title <finding title prefix> (--direction reinstated|rejected|withdrawn | --severity nit|important) --reason <how it was checked> [--by <login>] [--verified-at <sha>] [--dry-run]");
     eprintln!("usage: tribunal selfcheck [--apply] [--no-battery] [--model <id>] [--effort <level>] [--out <file>]");
+    eprintln!("usage: tribunal review-plain --pr <n> --repo <owner/name> [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--out <file>]");
     eprintln!("usage: tribunal post --from <run.json> [--verdict approve|request-changes|comment] [--delta|--edit-existing] [--over-own-review] [--over-standing-review] [--model <id>] [--effort <level>]");
     eprintln!("usage: tribunal review --pr <n> [--repo <owner/name>] [--profile <path> [--rules <path>]] [--head-sha <sha>] [--thread-before <iso>] [--full] [--no-split] [--since <sha>] [--lenses <n>] [--light-no-logic] [--lens-mode auto|plain|methodology] [--partition churn|cohesion] [--lens-samples <n>] [--scenario-questions <n>|--no-scenario-questions] [--question-model <id>] [--refuters|--no-refuters] [--block-min-worth <n>|--no-block-min-worth] [--block-pre-existing] [--context <text>] [--bot-comments] [--runtime-confirm] [--model <id>] [--preflight] [--max-panels <n>] [--prior-verify <n>] [--max-agents <n>] [--concurrency <n>] [--effort <level>] [--codex|--no-codex] [--gemini|--no-gemini] [--batch-panels|--no-batch-panels] [--max-output-tokens <n>] [--post|--no-post] [--out <file>]");
     eprintln!("usage: tribunal panel --pr <n> --repo <owner/name> --head-sha <sha> --findings <file.json> [--thread-before <iso>] [--codex|--no-codex] [--gemini|--no-gemini] [--batch-panels|--no-batch-panels] [--model <id>] [--effort <level>] [--out <file>]");
@@ -1407,11 +1408,114 @@ fn main() -> ExitCode {
     run()
 }
 
+/// `tribunal review-plain`: the plain per-part reviewer. Writes the run as
+/// JSON and posts nothing.
+async fn review_plain_main(argv: &[String]) -> ExitCode {
+    const USAGE: &str = "usage: tribunal review-plain --pr <n> --repo <owner/name> [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--out <file>]";
+    let mut args = tribunal_pipeline::plain_parts::PlainArgs {
+        pr: String::new(),
+        repo: String::new(),
+        head_sha: String::new(),
+        thread_before: String::new(),
+        model: tribunal_pipeline::plain_parts::MODEL.to_owned(),
+        effort: tribunal_pipeline::plain_parts::EFFORT.to_owned(),
+        concurrency: 4,
+        node_modules: None,
+    };
+    let mut out = None;
+    let mut it = argv.iter();
+    while let Some(a) = it.next() {
+        let Some(v) = it.next() else {
+            eprintln!("tribunal: {a} needs a value\n{USAGE}");
+            return ExitCode::FAILURE;
+        };
+        match a.as_str() {
+            "--pr" => args.pr.clone_from(v),
+            "--repo" => args.repo.clone_from(v),
+            "--head-sha" => args.head_sha.clone_from(v),
+            "--thread-before" => args.thread_before.clone_from(v),
+            "--model" => args.model.clone_from(v),
+            "--effort" => args.effort.clone_from(v),
+            "--concurrency" => match v.parse() {
+                Ok(n) => args.concurrency = n,
+                Err(_) => {
+                    eprintln!("tribunal: --concurrency takes a number\n{USAGE}");
+                    return ExitCode::FAILURE;
+                }
+            },
+            "--node-modules" => args.node_modules = Some(PathBuf::from(v)),
+            "--out" => out = Some(v.clone()),
+            _ => {
+                eprintln!("tribunal: unknown flag {a}\n{USAGE}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    if args.pr.is_empty() || args.repo.is_empty() {
+        eprintln!("{USAGE}");
+        return ExitCode::FAILURE;
+    }
+    let rt = runtime();
+    let mut agent = match claude_agent() {
+        Ok(a) => a,
+        Err(code) => return code,
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    agent.transcripts = Some(PathBuf::from(format!(
+        "{}/tribunal-transcripts-{}-{stamp}",
+        rt.tmpdir.trim_end_matches('/'),
+        args.pr
+    )));
+    let agent = Progress {
+        inner: agent,
+        started: std::time::Instant::now(),
+    };
+    let mut logs = Vec::new();
+    let run = tribunal_pipeline::plain_parts::review(&agent, &rt, &args, &mut logs).await;
+    for l in &logs {
+        eprintln!("{l}");
+    }
+    let mut run = match run {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("tribunal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    run["logs"] = serde_json::json!(logs);
+    run["engineVersion"] = serde_json::json!(format!(
+        "{} ({})",
+        env!("CARGO_PKG_VERSION"),
+        tribunal_pipeline::run_metrics::ENGINE_VERSION
+    ));
+    let path = out.unwrap_or_else(|| {
+        format!(
+            "{}/tribunal-plain-run-{}.json",
+            rt.tmpdir.trim_end_matches('/'),
+            args.pr
+        )
+    });
+    if let Err(e) = std::fs::write(&path, serde_json::to_string_pretty(&run).expect("JSON")) {
+        eprintln!("tribunal: cannot write {path}: {e}");
+        return ExitCode::FAILURE;
+    }
+    eprintln!("wrote {path}. Nothing was posted.");
+    let failed = run["failedParts"].as_array().map_or(0, Vec::len);
+    if failed > 0 {
+        eprintln!("tribunal: {failed} part(s) returned no findings; see failedParts in {path}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
 #[tokio::main]
 async fn run() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {
         Some("review") => {}
+        Some("review-plain") => return review_plain_main(&argv[1..]).await,
         Some("post") => return post_main(&argv[1..]).await,
         Some("panel") => return panel_main(&argv[1..]).await,
         Some("selfcheck") => return selfcheck_main(&argv[1..]).await,

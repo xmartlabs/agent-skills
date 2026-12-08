@@ -73,7 +73,11 @@ fn appended_system_prompt(req: &DispatchRequest) -> Option<String> {
     }
     let sp = req.system_prompt.as_deref()?;
     Some(if req.tools.iter().any(|t| t == "Bash") {
-        format!("{sp}\n\n{NO_DISK_WALK}")
+        if sp.is_empty() {
+            NO_DISK_WALK.to_owned()
+        } else {
+            format!("{sp}\n\n{NO_DISK_WALK}")
+        }
     } else {
         sp.to_owned()
     })

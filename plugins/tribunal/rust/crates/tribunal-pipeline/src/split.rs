@@ -177,7 +177,7 @@ pub fn file_churn(pr_context: &Value, files: &[String]) -> Vec<(String, f64)> {
 
 /// The two paths a `diff --git` header names, unquoted or in git's quoted
 /// form (`"a/caf\303\251.py"`), without their `a/` and `b/` prefixes.
-fn header_paths(line: &str) -> Vec<String> {
+pub(crate) fn header_paths(line: &str) -> Vec<String> {
     let rest = line.trim_end().trim_start_matches("diff --git ");
     if rest.starts_with('"') || rest.ends_with('"') {
         let mut paths = Vec::new();
