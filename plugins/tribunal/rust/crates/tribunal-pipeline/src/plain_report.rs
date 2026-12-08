@@ -30,6 +30,16 @@ fn severity(f: &Value) -> &str {
     }
 }
 
+/// The colour mark GitHub shows for a severity, so a reader can tell at a
+/// glance what blocks.
+fn mark(f: &Value) -> &'static str {
+    match severity(f) {
+        "critical" => "\u{1f534}",
+        "important" => "\u{1f7e0}",
+        _ => "\u{26aa}",
+    }
+}
+
 fn rank(f: &Value) -> u8 {
     match severity(f) {
         "critical" => 0,
@@ -75,14 +85,15 @@ fn since_last(rereview: &Value) -> String {
         open.len(),
         moot.len()
     );
-    for (head, list) in [("Fixed", &fixed), ("Still open", &open)] {
+    for (head, list, fixed) in [("Fixed", &fixed, true), ("Still open", &open, false)] {
         if list.is_empty() {
             continue;
         }
         out.push_str(&format!("**{head}**\n\n"));
         for i in list.iter() {
             let title = one_line(i["title"].as_str().unwrap_or(""));
-            let mut line = format!("- {title} ({}), {}", severity(i), place(i));
+            let m = if fixed { "\u{2705}" } else { mark(i) };
+            let mut line = format!("- {m} {title} ({}), {}", severity(i), place(i));
             if let Some(q) = i
                 .pointer("/verification/quote")
                 .and_then(Value::as_str)
@@ -142,7 +153,8 @@ fn item(f: &Value) -> String {
         ""
     };
     format!(
-        "- **{title}** ({}), {}{old}\n\n  {}\n",
+        "- {} **{title}** ({}), {}{old}\n\n  {}\n",
+        mark(f),
         severity(f),
         place(f),
         desc.replace('\n', "\n  ")
@@ -159,8 +171,17 @@ pub fn render(pr: &str, title: &str, findings: &[Value], rereview: Option<&Value
     let critical = blocking.len();
     let mut out = format!("## Review: PR #{pr}, {}\n\n", one_line(title));
     let v = verdict(findings, rereview);
+    // A GitHub alert colours the verdict: red when it blocks, amber when
+    // there is something to fix, green when there is not.
+    let alert = if v == REQUEST_CHANGES {
+        "CAUTION"
+    } else if top.is_empty() {
+        "TIP"
+    } else {
+        "WARNING"
+    };
     out.push_str(&format!(
-        "**Verdict: {}.** {critical} critical, {} important, {} nit{}.\n\n",
+        "> [!{alert}]\n> **Verdict: {}.** {critical} critical, {} important, {} nit{}.\n\n",
         if v == REQUEST_CHANGES {
             "request changes"
         } else {
@@ -181,8 +202,8 @@ pub fn render(pr: &str, title: &str, findings: &[Value], rereview: Option<&Value
         out.push_str("No critical or important findings.\n\n");
     }
     for (head, list) in [
-        ("Blocking", &blocking),
-        ("Should fix (not blocking)", &should_fix),
+        ("\u{1f534} Blocking", &blocking),
+        ("\u{1f7e0} Should fix (not blocking)", &should_fix),
     ] {
         if list.is_empty() {
             continue;
@@ -195,7 +216,7 @@ pub fn render(pr: &str, title: &str, findings: &[Value], rereview: Option<&Value
     }
     if !nits.is_empty() {
         out.push_str(&format!(
-            "<details>\n<summary>{} nit(s)</summary>\n\n",
+            "<details>\n<summary>\u{26aa} {} nit(s)</summary>\n\n",
             nits.len()
         ));
         for f in &nits {
@@ -312,6 +333,18 @@ mod tests {
     }
 
     #[test]
+    fn the_verdict_alert_is_red_amber_or_green() {
+        let red = render("7", "t", &[f("critical", "c")], None);
+        assert!(red.contains("> [!CAUTION]\n> **Verdict: request changes.**"));
+        let amber = render("7", "t", &[f("important", "i"), f("nit", "n")], None);
+        assert!(amber.contains("> [!WARNING]\n> **Verdict: nothing blocks.**"));
+        assert!(amber.contains("- \u{1f7e0} **i** (important)"));
+        assert!(amber.contains("<summary>\u{26aa} 1 nit(s)</summary>"));
+        let green = render("7", "t", &[f("nit", "n")], None);
+        assert!(green.contains("> [!TIP]\n> **Verdict: nothing blocks.**"));
+    }
+
+    #[test]
     fn the_report_lists_the_files_no_reviewer_read() {
         let n = left_out_note(
             &json!({"files": ["dist/app.js", "package-lock.json"], "changedLines": 900}),
@@ -344,10 +377,12 @@ mod tests {
             ],
             None,
         );
-        assert!(r.contains("**Verdict: request changes.** 1 critical, 1 important, 1 nit."));
-        let blocking = r.find("**Blocking**").unwrap();
+        assert!(r.contains(
+            "> [!CAUTION]\n> **Verdict: request changes.** 1 critical, 1 important, 1 nit."
+        ));
+        let blocking = r.find("**\u{1f534} Blocking**").unwrap();
         let worst = r.find("worst").unwrap();
-        let should = r.find("**Should fix (not blocking)**").unwrap();
+        let should = r.find("**\u{1f7e0} Should fix (not blocking)**").unwrap();
         let big = r.find("big").unwrap();
         let details = r.find("<details>").unwrap();
         let small = r.find("small").unwrap();
@@ -356,7 +391,10 @@ mod tests {
         );
         let only = render("7", "t", &[f("important", "big")], None);
         assert!(only.contains("**Verdict: nothing blocks.** 0 critical, 1 important, 0 nit."));
-        assert!(only.contains("**Should fix (not blocking)**") && !only.contains("**Blocking**"));
+        assert!(
+            only.contains("**\u{1f7e0} Should fix (not blocking)**")
+                && !only.contains("Blocking**")
+        );
         assert!(r.contains("`src/a.ts:12`"));
     }
 
@@ -393,10 +431,10 @@ mod tests {
         let r = render("7", "t", &[f("nit", "n")], Some(&rr));
         assert!(r.contains("### Since the last review (`01234567`)"));
         assert!(r.contains("1 fixed, 1 still open, 0 no longer in the pull request."));
-        assert!(r.contains("- gone bug (important), `src/a.ts:12`: `await save(x);`"));
-        assert!(
-            r.contains("- still bug (critical), `src/a.ts:12`: file unchanged since that review")
-        );
+        assert!(r.contains("- \u{2705} gone bug (important), `src/a.ts:12`: `await save(x);`"));
+        assert!(r.contains(
+            "- \u{1f534} still bug (critical), `src/a.ts:12`: file unchanged since that review"
+        ));
         let mut again = f("critical", "still bug");
         again["status"] = json!("still-open");
         again["note"] = json!("raised again by this run");
@@ -434,9 +472,9 @@ mod tests {
             REQUEST_CHANGES
         );
         let r = render("7", "t", &[old.clone(), f("nit", "n")], None);
-        assert!(r.contains("**Verdict: request changes.** 1 critical, 0 important, 1 nit; 1 of them on code this pull request did not change."));
+        assert!(r.contains("> [!CAUTION]\n> **Verdict: request changes.** 1 critical, 0 important, 1 nit; 1 of them on code this pull request did not change."));
         assert!(r.contains(
-            "- **old bug** (critical), `src/a.ts:12`, on code this pull request did not change"
+            "- \u{1f534} **old bug** (critical), `src/a.ts:12`, on code this pull request did not change"
         ));
         assert!(r.find("old bug").unwrap() < r.find("<details>").unwrap());
         let run = json!({"findings": [old.clone(), called, f("nit", "n")], "parts": []});

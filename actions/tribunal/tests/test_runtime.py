@@ -84,7 +84,7 @@ class RuntimeTests(unittest.TestCase):
             "plugins/tribunal/rust/release.json": json.dumps({"tag": "tribunal-rust-v" + version}),
             "plugins/tribunal/agents/lens.md": "Lens from selected commit",
             "plugins/tribunal/methodology/review.md": "Methodology from selected commit",
-            "plugins/homosapiens/skills/homosapiens/SKILL.md": "Homosapiens from selected commit",
+            "plugins/homosapiens/skills/homosapiens/SKILL.md": "Outside the tribunal plugin",
         }
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as archive:
@@ -108,7 +108,8 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual("e" * 40, selection["commit"])
                 self.assertEqual("tribunal-rust-v115.3.0", selection["binary"])
                 self.assertIn("selected commit", (Path(selection["plugin"]) / "agents/lens.md").read_text())
-                self.assertIn("selected commit", (Path(selection["homosapiens"]) / "SKILL.md").read_text())
+                self.assertNotIn("homosapiens", selection)
+                self.assertFalse((self.job / "source/plugins/homosapiens").exists())
 
     def bundled_checkout(self, root):
         for name, body in {
@@ -116,7 +117,6 @@ class RuntimeTests(unittest.TestCase):
             "plugins/tribunal/rust/release.json": json.dumps({"tag": "tribunal-rust-v115.2.0"}),
             "plugins/tribunal/agents/lens.md": "Local lens",
             "plugins/tribunal/methodology/review.md": "Local methodology",
-            "plugins/homosapiens/skills/homosapiens/SKILL.md": "Local homosapiens",
         }.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(body)

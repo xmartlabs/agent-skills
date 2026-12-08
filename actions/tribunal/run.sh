@@ -353,7 +353,7 @@ cmd_summary() {
     status="⏳ not posted${reason:+: $reason}"
   fi
   {
-    echo "### Tribunal — PR #$pr · $status"
+    echo "### Tribunal, PR #$pr: $status"
     [ -n "$url" ] && printf '\n[See the review on the pull request](%s)\n' "$url"
     echo
     if [ -f "$JOB/selection.json" ]; then

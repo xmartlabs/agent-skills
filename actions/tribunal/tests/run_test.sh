@@ -501,7 +501,7 @@ cat > "$(job)/run.json" <<'JSON'
 JSON
 summary; RC=$?
 assert_eq "summary exits 0" "0" "$RC"
-assert_ok "a posted review is marked as posted" grep -qF "### Tribunal — PR #12 · ✅ posted" "$TMP/summary.md"
+assert_ok "a posted review is marked as posted" grep -qF "### Tribunal, PR #12: ✅ posted" "$TMP/summary.md"
 assert_ok "it links the posted review" grep -qF "https://github.com/acme/web-app/pull/12" "$TMP/summary.md"
 assert_ok "it includes the report from run.json" grep -qF "## Review of PR #12" "$TMP/summary.md"
 assert_ok "it gives the verdict, parts, cost and the re-reviewed commit" \

@@ -116,11 +116,11 @@ def peel(obj):
 
 
 def unpack_plugin(data, destination):
-    """Extract only regular files in the two trusted plugin subtrees; reject links."""
+    """Extract only regular files in the tribunal plugin subtree; reject links."""
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         for member in archive:
             parts = PurePosixPath(member.name).parts
-            if len(parts) < 4 or parts[1:3] not in (("plugins", "tribunal"), ("plugins", "homosapiens")):
+            if len(parts) < 4 or parts[1:3] != ("plugins", "tribunal"):
                 continue
             rel = PurePosixPath(*parts[1:])
             if ".." in rel.parts or rel.is_absolute() or not (member.isfile() or member.isdir()):
@@ -151,7 +151,6 @@ def resolve(job, action):
         # The plugin files ship in the same checkout as this script, so they are
         # already from the wrapper's commit; no download, works on forks and GHES.
         plugin = root / "plugins/tribunal"
-        homosapiens = root / "plugins/homosapiens/skills/homosapiens"
         sha = bundled_commit(root)
     else:
         version = select_latest(pages(f"repos/{SOURCE_REPO}/git/matching-refs/tags/tribunal/v")) if requested == "latest" else requested
@@ -162,18 +161,16 @@ def resolve(job, action):
         source = job / "source"
         unpack_plugin(api(f"repos/{SOURCE_REPO}/tarball/{sha}", binary=True), source)
         plugin = source / "plugins/tribunal"
-        homosapiens = source / "plugins/homosapiens/skills/homosapiens"
     manifest = read(plugin / ".claude-plugin/plugin.json")
     version = manifest["version"]
     semver(version)
     if selected_version is not None and version != selected_version:
         raise ValueError("selected freeze does not contain the requested plugin version")
     pin = read(plugin / "rust/release.json")
-    if not (plugin / "agents").is_dir() or not (plugin / "methodology").is_dir() or not (homosapiens / "SKILL.md").is_file():
-        raise ValueError("selected freeze lacks required Tribunal/homosapiens files")
-    write(job / "selection.json", {"version": version, "commit": sha, "binary": pin["tag"], "plugin": str(plugin), "homosapiens": str(homosapiens)})
+    if not (plugin / "agents").is_dir() or not (plugin / "methodology").is_dir():
+        raise ValueError("selected freeze lacks required Tribunal files")
+    write(job / "selection.json", {"version": version, "commit": sha, "binary": pin["tag"], "plugin": str(plugin)})
     (job / "plugin-path").write_text(str(plugin))
-    (job / "homosapiens-path").write_text(str(homosapiens))
 
 
 def event():
