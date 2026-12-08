@@ -27,7 +27,7 @@ const MARKER_CLOSE: &str = " -->";
 const MARKER_DESC_MAX: usize = 400;
 /// Prior findings verified per run; the rest are reported as not checked.
 pub const VERIFY_CEILING: usize = 20;
-const VERIFY_PROMPT: &str = include_str!("synthesis/verify-prior.txt");
+const VERIFY_PROMPT: &str = include_str!("prompts/verify-prior.txt");
 
 /// A previous review: the commit it read and its critical and important
 /// findings.
@@ -305,7 +305,7 @@ pub async fn verify<A: Agent>(
             agent.run(req).await
         }
     });
-    let results = crate::review::futures_join_all(runs).await;
+    let results = crate::util::join_all(runs).await;
     let mut out = Vec::new();
     let mut dispatches = Vec::new();
     for ((p, req), res) in to_verify.iter().zip(&reqs).zip(&results) {

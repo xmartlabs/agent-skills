@@ -22,7 +22,7 @@ use tribunal_agent::{Agent, DispatchRequest};
 use tribunal_context::corpus::schema::violations;
 use tribunal_context::exec::Tools;
 
-use crate::panel::join_all;
+use crate::util::join_all;
 
 pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 pub const DEFAULT_EFFORT: &str = "medium";

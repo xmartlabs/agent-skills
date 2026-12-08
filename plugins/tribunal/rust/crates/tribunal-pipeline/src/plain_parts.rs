@@ -84,7 +84,7 @@ pub fn parse_diff(diff: &str) -> Vec<FileDiff> {
     let mut in_hunk = false;
     for line in diff.split_inclusive('\n') {
         if line.starts_with("diff --git ") {
-            let path = crate::split::header_paths(line).pop().unwrap_or_default();
+            let path = crate::util::header_paths(line).pop().unwrap_or_default();
             out.push(FileDiff {
                 path,
                 changed: 0,
@@ -637,7 +637,7 @@ pub async fn review<A: Agent>(
         .sum();
     Ok(json!({
         "engine": "plain-parts",
-        "engineVersion": crate::run_metrics::ENGINE_VERSION,
+        "engineVersion": crate::util::ENGINE_VERSION,
         "repo": args.repo,
         "pr": args.pr,
         "headSha": head,
@@ -723,7 +723,7 @@ async fn run_parts<A: Agent>(
             agent.run(req).await
         }
     });
-    let results = crate::review::futures_join_all(runs).await;
+    let results = crate::util::join_all(runs).await;
     let mut findings = Vec::new();
     let mut dispatches = Vec::new();
     let mut failed = Vec::new();

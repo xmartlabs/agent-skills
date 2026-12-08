@@ -26,6 +26,9 @@ use tribunal_core::js;
 use tribunal_core::lang::typescript::TYPESCRIPT;
 use tribunal_core::lang::{has_plain_word, language_of, Language};
 
+/// Where a finding keeps the quotes each source gave for it.
+const EVIDENCE_BY_SOURCE: &str = "evidenceBySource";
+
 /// The finding field the verdict, the verdict basis and the row's `blocking`
 /// read to keep a finding about unchanged code from blocking.
 pub const PRE_EXISTING_CODE: &str = "preExistingCode";
@@ -66,7 +69,7 @@ fn without_lens_tag(line: &str) -> &str {
 fn plus_path(path: &str) -> Option<String> {
     let path = path.trim_end_matches(['\t', '\r']);
     if path.starts_with('"') {
-        return crate::split::header_paths(&format!("diff --git {path} {path}")).pop();
+        return crate::util::header_paths(&format!("diff --git {path} {path}")).pop();
     }
     path.strip_prefix("b/").map(str::to_owned)
 }
@@ -160,7 +163,7 @@ fn unchanged_quote(
     // A merged finding keeps each source's quote apart. Only its joined
     // `evidence` carries `[lens] ` tags, read when a row predates the field.
     let lines: Vec<&str> =
-        match js::get(finding, crate::verify::EVIDENCE_BY_SOURCE).and_then(Value::as_array) {
+        match js::get(finding, EVIDENCE_BY_SOURCE).and_then(Value::as_array) {
             Some(sources) => sources
                 .iter()
                 .filter_map(|e| js::get(e, "evidence").and_then(Value::as_str))
@@ -687,7 +690,7 @@ diff --git \"a/caf\\303\\251.py\" \"b/caf\\303\\251.py\"\n--- \"a/caf\\303\\251.
             "src/b.ts",
             "[correctness] const x = 1;\n[first] = pair(x);\n[security] No relevant quotes found",
         );
-        f[crate::verify::EVIDENCE_BY_SOURCE] = json!([
+        f[EVIDENCE_BY_SOURCE] = json!([
             {"lens": "correctness", "evidence": "const x = 1;\n[first] = pair(x);"},
             {"lens": "security", "evidence": "No relevant quotes found"},
         ]);
@@ -696,7 +699,7 @@ diff --git \"a/caf\\303\\251.py\" \"b/caf\\303\\251.py\"\n--- \"a/caf\\303\\251.
         // line loses `[first]` and its rest is also on the added line.
         f.as_object_mut()
             .unwrap()
-            .shift_remove(crate::verify::EVIDENCE_BY_SOURCE);
+            .shift_remove(EVIDENCE_BY_SOURCE);
         assert!(!is_pre_existing_code(&f, &root, &a));
     }
 
