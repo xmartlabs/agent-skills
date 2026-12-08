@@ -22,8 +22,18 @@ pub const EFFORT: &str = "high";
 pub const PART_LINES: usize = 1200;
 pub const MAX_PARTS: usize = 4;
 pub const BODY_CHARS: usize = 4000;
-pub const LIGHT_SUFFIXES: [&str; 7] = [".lock", ".snap", ".svg", ".png", ".jpg", ".min.js", ".map"];
-pub const LOCK_FILES: [&str; 3] = ["package-lock.json", "pnpm-lock.yaml", "npm-shrinkwrap.json"];
+pub const LIGHT_SUFFIXES: [&str; 11] = [
+    ".lock", ".snap", ".svg", ".png", ".jpg", ".min.js", ".min.css", ".map", ".pb.go", "_pb2.py",
+    "_pb2.pyi",
+];
+pub const LOCK_FILES: [&str; 4] = [
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "npm-shrinkwrap.json",
+    "go.sum",
+];
+/// Folders whose files are built or generated, not written by hand.
+pub const GENERATED_DIRS: [&str; 4] = ["dist", "generated", "__generated__", "node_modules"];
 
 pub const PROMPT: &str = "You are reviewing pull request #{pr} of {repo}.
 
@@ -98,8 +108,13 @@ pub fn parse_diff(diff: &str) -> Vec<FileDiff> {
 
 #[must_use]
 pub fn is_light(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    LIGHT_SUFFIXES.iter().any(|s| name.ends_with(s)) || LOCK_FILES.contains(&name)
+    let lower = path.to_ascii_lowercase();
+    let mut segments: Vec<&str> = lower.split('/').collect();
+    let name = segments.pop().unwrap_or_default();
+    LIGHT_SUFFIXES.iter().any(|s| name.ends_with(s))
+        || LOCK_FILES.contains(&name)
+        || name.contains(".generated.")
+        || segments.iter().any(|d| GENERATED_DIRS.contains(d))
 }
 
 /// Files sorted by path, filled greedily into parts of up to
@@ -752,6 +767,32 @@ mod tests {
         assert!(is_light("api/Cargo.lock"));
         assert!(!is_light("src/blocks/hero/block.json"));
         assert!(!is_light("config/clock.yaml"));
+    }
+
+    #[test]
+    fn generated_and_built_files_are_light() {
+        for p in [
+            "web/dist/app.js",
+            "src/generated/client.ts",
+            "src/__generated__/schema.ts",
+            "api/types.generated.ts",
+            "proto/user_pb2.py",
+            "proto/user.pb.go",
+            "static/site.min.css",
+            "go.sum",
+            "Web/DIST/App.js",
+        ] {
+            assert!(is_light(p), "{p}");
+        }
+        for p in [
+            "src/distance.ts",
+            "src/generator.ts",
+            "docs/generated.md",
+            "src/dist.ts",
+            "README.md",
+        ] {
+            assert!(!is_light(p), "{p}");
+        }
     }
 
     #[test]
