@@ -51,9 +51,20 @@ at ten findings. On the other six, tribunal found 11 and 14 distinct important
 defects a run, `/code-review` on Sonnet 6, 7 and 7, tribunal 115.13 8; on the
 other four large ones, tribunal 6 and 9, `/code-review` on Fable 5 and 4.
 
-What this does not show: it is one codebase and seven pull requests, one judge
-model decides what is important (its grouping moved counts by one between
-regroupings), and tribunal 115.13 ran once. [Comparing two arms](docs/compare.md) explains the
+On Python the gap is wider. On three large pull requests of two public
+repositories (10,000 to 12,900 changed lines, two runs each, judged and grouped
+the same way but with Claude Sonnet as the judge, so the counts do not add to
+the ones above), tribunal found 32 and 33 of 45 distinct important defects a
+run and `/code-review` on Sonnet 15 and 16. `tribunal compare` puts tribunal
+37.8 points of recall above (+17.9 to +50.0, indicative with three pull
+requests). One review of one of these pull requests cost US$3.46 with tribunal
+and US$0.67 with `/code-review`, which stopped at nine or ten findings each
+time.
+
+What this does not show: it is one TypeScript codebase and seven pull requests,
+and three Python pull requests; one judge model decides what is important (its
+grouping moved counts by one between regroupings), and tribunal 115.13 ran
+once. [Comparing two arms](docs/compare.md) explains the
 method, to repeat it on your own code.
 
 ## Quick start
