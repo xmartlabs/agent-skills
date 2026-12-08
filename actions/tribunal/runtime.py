@@ -21,6 +21,13 @@ CHECK_NAME = "Tribunal findings"
 # already counted among this run's findings.
 RAISED_AGAIN = "raised again by this run"
 TIERS = {"critical": "blocking", "important": "should-fix"}
+HUMAN_CHECK_NAME = "Tribunal human review"
+HUMAN_SKIP_MODES = ("carry", "success", "pending")
+NOT_REVIEWED = "Not reviewed by Tribunal"
+# The legacy `permission` values that may clear the human review status (maintain reads as write).
+WRITE_PERMISSIONS = ("admin", "maintain", "write")
+# The mark every review the action posts is signed with, as run.sh's FOOTER_MARK.
+FOOTER_MARK = "<sub>tribunal "
 
 
 def setting(name, default=""):
@@ -44,6 +51,8 @@ def validate():
         ("verdict", ("comment", "suggested", "no-approve"), "comment"),
         ("findings-check", ("off", "inform", "enforce"), "off"),
         ("effort", ("", "low", "medium", "high", "max"), ""),
+        ("human-review-check", ("off", "on"), "off"),
+        ("human-review-on-skip", HUMAN_SKIP_MODES, "carry"),
     ):
         if setting(name, default) not in choices:
             raise ValueError(f"{name} must be one of {', '.join(repr(c) for c in choices)}")
@@ -179,60 +188,6 @@ def event():
     return read(os.environ["GITHUB_EVENT_PATH"])["pull_request"]
 
 
-DEFAULT_RULES = ".claude/review-rules.md"
-
-
-def profile(job):
-    """The repository's rules file, passed to the engine with `--rules`.
-
-    It is the file the profile names in `projectRules`, read where the profile is. Without a
-    profile, or without `projectRules`, it is `.claude/review-rules.md`, tried at the same refs;
-    when that is missing too the review has no rules.
-    """
-    pr = event()
-    repo = os.environ["GITHUB_REPOSITORY"]
-    base = pr["base"].get("sha") or pr["base"]["ref"]
-    head = pr["head"]["sha"]
-    raw = None
-    selected = None
-    for ref in (base, None, head):
-        query = "" if ref is None else "?ref=" + urllib.parse.quote(ref, safe="")
-        path = f"repos/{repo}/contents/.claude/review-profile.json{query}"
-        result = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if result.returncode == 0:
-            raw, selected = result.stdout, query
-            break
-        if b"HTTP 404" not in result.stderr:
-            raise ValueError("could not load the repository review profile")
-    args = []
-    if raw is not None:
-        (job / "review-profile.json").write_bytes(raw)
-        data = json.loads(raw)
-        rule_path = data.get("projectRules") if isinstance(data, dict) else None
-        if rule_path:
-            if not isinstance(rule_path, str) or PurePosixPath(rule_path).is_absolute() or ".." in PurePosixPath(rule_path).parts:
-                raise ValueError("projectRules must be a repository-relative path")
-            result = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw", f"repos/{repo}/contents/{urllib.parse.quote(rule_path, safe='/')}{selected}"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            if result.returncode != 0:
-                where = f"at {selected[len('?ref='):]}" if selected else "on the default branch"
-                if b"HTTP 404" in result.stderr:
-                    raise ValueError(f"projectRules file {rule_path} was not found {where}")
-                raise ValueError(f"could not load projectRules file {rule_path} {where}")
-            (job / "review-rules.md").write_bytes(result.stdout)
-            args = ["--rules", str(job / "review-rules.md")]
-    if not args:
-        for ref in (base, None, head):
-            query = "" if ref is None else "?ref=" + urllib.parse.quote(ref, safe="")
-            result = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw", f"repos/{repo}/contents/{DEFAULT_RULES}{query}"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            if result.returncode == 0:
-                (job / "review-rules.md").write_bytes(result.stdout)
-                args = ["--rules", str(job / "review-rules.md")]
-                break
-            if b"HTTP 404" not in result.stderr:
-                raise ValueError(f"could not load {DEFAULT_RULES}")
-    (job / "profile-args").write_text("".join(a + "\n" for a in args))
-
-
 def finding_tier(finding):
     """`blocking`, `should-fix` or None: critical blocks, important is "Should fix (not blocking)"."""
     if not isinstance(finding, dict):
@@ -341,6 +296,263 @@ def findings_check(job):
     return status, "\n".join(lines) + "\n", blocking, should_fix
 
 
+def own_logins():
+    logins = ["github-actions[bot]"]
+    try:
+        login = api_json("user").get("login")
+        if login:
+            logins.append(login)
+    except (ValueError, KeyError, AttributeError):
+        pass
+    return logins
+
+
+def human_review_status(job):
+    """The "Tribunal human review" commit status for the reviewed head.
+
+    Pending while the review raised needsHuman, success when it did not or when the profile lists
+    no `riskPaths` (the run's `needsHuman` is null). A raised flag is cleared at once, as an
+    approval would clear it, when a person who may clear it already approved the head (an approval
+    given while the review ran). Raises ValueError when there is no run.json, `needsHuman` is
+    malformed, or the head moved.
+    """
+    if not (job / "run.json").is_file():
+        raise ValueError("no review ran (no run.json)")
+    run = read(job / "run.json")
+    if not isinstance(run, dict):
+        raise ValueError("run.json is not a run record")
+    pr = event()
+    head = pr["head"]["sha"]
+    if run.get("headSha") != head:
+        raise ValueError("reviewed HEAD differs from the triggering event")
+    flag = run.get("needsHuman")
+    if flag is not None and not (isinstance(flag, dict) and isinstance(flag.get("raised"), bool)):
+        raise ValueError("the run's needsHuman is malformed: it does not say whether a person should look at it")
+    repo = os.environ["GITHUB_REPOSITORY"]
+    run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    if flag is None:
+        state, description = "success", "No riskPaths in the profile; no human review asked"
+    elif flag["raised"]:
+        approver = earlier_approver(repo, pr["number"], head)
+        if approver:
+            state, description = "success", f"Cleared by @{approver}'s approval"
+        else:
+            signals = ", ".join(str(r.get("signal")) for r in flag.get("reasons") or [] if isinstance(r, dict))
+            state, description = "pending", f"A person should review: {signals}"
+    else:
+        state, description = "success", "No reason for a human review"
+    return {"context": HUMAN_CHECK_NAME, "target_url": run_url, "state": state, "description": tagged(description, pr["number"])}
+
+
+def pr_tag(number):
+    """The suffix that marks a "Tribunal human review" status as this pull request's."""
+    return f" (#{number})"
+
+
+def tagged(description, number):
+    """`description` with the pull request's tag, cut to GitHub's 140-character limit."""
+    tag = pr_tag(number)
+    return description[:140 - len(tag)] + tag
+
+
+def owns_human_status(status, number):
+    """Whether `status` is a "Tribunal human review" status this pull request posted.
+
+    A commit's statuses belong to the commit, not to a pull request, so a commit shared with
+    another pull request may carry that one's status. Every status the action posts ends with the
+    pull request's tag; one without this pull request's tag never keeps, carries or clears a flag.
+    """
+    return (isinstance(status, dict) and status.get("context") == HUMAN_CHECK_NAME
+            and str(status.get("description") or "").endswith(pr_tag(number)))
+
+
+def carried_human_review(statuses_by_sha, number):
+    """The state and description `carry` gives a commit Tribunal did not review.
+
+    `statuses_by_sha` is the candidate commits in the order to try them: (sha, statuses) pairs, or
+    (sha, statuses, True) for the commit the action's latest review read. Each commit's statuses are
+    the latest per context (the combined status). The first candidate with a "Tribunal human
+    review" status gives it, a status carried before keeping the commit it first came from. A
+    reviewed commit without one gives pending: its status may not be posted yet. A status another
+    pull request posted (the commit is shared) also gives pending: this pull request's own status on
+    it is gone, and only an approval may turn it green. Without any, the commit gets success.
+    """
+    for sha, statuses, *reviewed in statuses_by_sha:
+        found = next((s for s in statuses if isinstance(s, dict) and s.get("context") == HUMAN_CHECK_NAME), None)
+        if found is not None and not owns_human_status(found, number):
+            return {"state": "pending", "description": tagged(f"Status on {sha[:7]} is another pull request's; a person should review", number)}
+        if found is None or found.get("state") not in ("pending", "success", "failure", "error"):
+            if reviewed and reviewed[0]:
+                return {"state": "pending", "description": tagged(f"Reviewed at {sha[:7]}; human review status not posted yet", number)}
+            continue
+        description = str(found["description"])[:-len(pr_tag(number))]
+        if not re.match(r"Carried from [0-9a-f]{7}: ", description):
+            description = f"Carried from {sha[:7]}: {description}"
+        return {"state": found["state"], "description": tagged(description, number)}
+    return {"state": "success", "description": tagged(NOT_REVIEWED, number)}
+
+
+def pr_reviews(repo, number):
+    """The pull request's reviews, oldest first: the listing the gate's `once` reads too."""
+    listed = call("gh", "api", "--paginate", f"repos/{repo}/pulls/{number}/reviews?per_page=100", "--jq", ".[] | tojson")
+    return [r for r in (json.loads(line) for line in listed.splitlines() if line.strip()) if isinstance(r, dict)]
+
+
+def latest_own_review_commit(repo, number):
+    """The commit the action's latest own review read (the reviews the gate's `once` counts), or None."""
+    logins = own_logins()
+    commit = None
+    for review in pr_reviews(repo, number):
+        if ((review.get("user") or {}).get("login") in logins
+                and FOOTER_MARK in (review.get("body") or "") and review.get("commit_id")):
+            commit = review["commit_id"]
+    return commit
+
+
+def combined_statuses(repo, sha):
+    """A commit's combined status: the latest status of each context, every page of it.
+
+    GitHub pages the combined status's `statuses` (30 by default, at most 100), so a commit with
+    more contexts than one page holds is read page by page until `total_count` are in.
+    """
+    statuses, page = [], 1
+    while True:
+        listed = json.loads(api(f"repos/{repo}/commits/{sha}/status?per_page=100&page={page}"))
+        if not isinstance(listed, dict) or not isinstance(listed.get("statuses"), list):
+            return statuses
+        statuses += listed["statuses"]
+        total = listed.get("total_count")
+        if not listed["statuses"] or not isinstance(total, int) or len(statuses) >= total:
+            return statuses
+        page += 1
+
+
+def approval_refusal(repo, review, head, logins):
+    """Why `review` cannot clear the human review status of `head`, or None when it can.
+
+    It can when it is an approval of `head` by a user who is not a bot, not one of the action's own
+    `logins`, and has write, maintain or admin access. A permission that cannot be read counts as
+    no write access.
+    """
+    user = review.get("user") if isinstance(review.get("user"), dict) else {}
+    login, commit, state = user.get("login") or "", review.get("commit_id") or "", str(review.get("state") or "")
+    if state.lower() != "approved":
+        return f"the review is {state or 'without a state'}, not an approval"
+    if not login:
+        return "the review has no author"
+    if user.get("type") == "Bot":
+        return f"@{login} is a bot"
+    if not head or commit != head:
+        return f"the approval is of {commit[:7] or 'an unknown commit'}, not the head {head[:7]}"
+    if login in logins:
+        return f"@{login} is the action's own identity"
+    try:
+        path = f"repos/{repo}/collaborators/{urllib.parse.quote(login, safe='')}/permission"
+        permission = call("gh", "api", path, "--jq", ".permission").strip()
+    except ValueError:
+        return f"could not read @{login}'s permission"
+    if permission not in WRITE_PERMISSIONS:
+        return f"@{login} has {permission or 'no'} access, not write"
+    return None
+
+
+def earlier_approver(repo, number, head):
+    """The login of a person whose approval of `head`, already on the pull request, clears the flag.
+
+    Each user's latest approval, change request or dismissal counts, so an approval its author
+    later took back does not. None when there is none, or the reviews cannot be read (the status
+    then stays pending, the safe side).
+    """
+    try:
+        reviews = pr_reviews(repo, number)
+    except ValueError as error:
+        print(f"tribunal: could not list the reviews for an earlier approval: {error}", file=sys.stderr)
+        return None
+    latest = {}
+    for review in reviews:
+        login = (review.get("user") or {}).get("login") if isinstance(review.get("user"), dict) else None
+        if login and str(review.get("state") or "").upper() in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            latest[login] = review
+    if not latest:
+        return None
+    logins = own_logins()
+    for login, review in latest.items():
+        if approval_refusal(repo, review, head, logins) is None:
+            return login
+    return None
+
+
+def human_review_approval_status():
+    """The "Tribunal human review" status a `pull_request_review` event clears, or why it does not.
+
+    Returns (status, None) when a `submitted` review passes `approval_refusal` while the head's
+    newest human review status is pending, else (None, reason). An absent status is not cleared: a
+    review that failed must not be cleared blind.
+    """
+    repo, payload = os.environ["GITHUB_REPOSITORY"], read(os.environ["GITHUB_EVENT_PATH"])
+    if payload.get("action") != "submitted":
+        return None, f"the review event is {payload.get('action') or 'without an action'}, not submitted"
+    review = payload.get("review") if isinstance(payload.get("review"), dict) else {}
+    pr = payload.get("pull_request") if isinstance(payload.get("pull_request"), dict) else {}
+    head = (pr.get("head") or {}).get("sha") or ""
+    reason = approval_refusal(repo, review, head, own_logins())
+    if reason:
+        return None, reason
+    found = next((s for s in combined_statuses(repo, head)
+                  if isinstance(s, dict) and s.get("context") == HUMAN_CHECK_NAME), None)
+    if found is not None and not owns_human_status(found, pr.get("number")):
+        return None, f"the head's {HUMAN_CHECK_NAME} status belongs to another pull request"
+    if found is None or found.get("state") != "pending":
+        current = found.get("state") if found else "none"
+        return None, f"the head's {HUMAN_CHECK_NAME} status is {current}, not pending"
+    login = review["user"]["login"]
+    run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    return {"context": HUMAN_CHECK_NAME, "target_url": run_url, "state": "success",
+            "description": tagged(f"Cleared by @{login}'s approval", pr["number"])}, None
+
+
+def human_review_skip_status():
+    """The "Tribunal human review" status for the event's head, which Tribunal did not review.
+
+    None when the head already has one of this pull request's: an event that did not change the
+    head (an edit, a reopen) must not replace the status a review or an approval left on it. One
+    another pull request left (the head is shared) is replaced. `carry` looks, in order, at the
+    previous head of a push (still readable after a force-push), the commit the action's latest
+    review read, and the pull request's earlier commits, newest first.
+    """
+    mode = setting("human-review-on-skip", "carry")
+    if mode not in HUMAN_SKIP_MODES:
+        raise ValueError(f"human-review-on-skip must be one of {', '.join(repr(m) for m in HUMAN_SKIP_MODES)}")
+    repo, payload = os.environ["GITHUB_REPOSITORY"], read(os.environ["GITHUB_EVENT_PATH"])
+    pr = payload["pull_request"]
+    head = pr["head"]["sha"]
+
+    def statuses(sha):
+        return combined_statuses(repo, sha)
+
+    if any(owns_human_status(s, pr["number"]) for s in statuses(head)):
+        return None
+    if mode == "success":
+        state = {"state": "success", "description": tagged(NOT_REVIEWED, pr["number"])}
+    elif mode == "pending":
+        state = {"state": "pending", "description": tagged(f"{NOT_REVIEWED}; a person should review", pr["number"])}
+    else:
+        def candidates():
+            before = payload.get("before")
+            if payload.get("action") == "synchronize" and isinstance(before, str) and before and before != head:
+                yield before, statuses(before)
+            reviewed = latest_own_review_commit(repo, pr["number"])
+            if reviewed:
+                yield reviewed, statuses(reviewed), True
+            shas = call("gh", "api", "--paginate", f"repos/{repo}/pulls/{pr['number']}/commits", "--jq", ".[].sha").split()
+            for sha in reversed(shas):
+                if sha != head:
+                    yield sha, statuses(sha)
+        state = carried_human_review(candidates(), pr["number"])
+    run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    return {"context": HUMAN_CHECK_NAME, "target_url": run_url, **state}
+
+
 def main():
     command = sys.argv[1]
     job = Path(os.environ["RUNNER_TEMP"]) / "tribunal"
@@ -350,8 +562,6 @@ def main():
         print("\n".join(review_args()))
     elif command == "resolve":
         resolve(job, Path(__file__).resolve().parent)
-    elif command == "profile":
-        profile(job)
     elif command == "findings-check":
         status, table, blocking, should_fix = findings_check(job)
         write(job / "status.json", status)
@@ -359,6 +569,26 @@ def main():
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as outputs:
             outputs.write(f"blocking={'' if blocking is None else blocking}\nshould-fix={'' if should_fix is None else should_fix}\n")
         print(f"{status['state']}: {status['description']}")
+    elif command == "human-review-check":
+        status = human_review_status(job)
+        write(job / "human-status.json", status)
+        print(f"{status['state']}: {status['description']}")
+    elif command == "human-review-skip":
+        (job / "human-status.json").unlink(missing_ok=True)
+        status = human_review_skip_status()
+        if status is None:
+            print(f"left as it is: the head already has a {HUMAN_CHECK_NAME} status")
+        else:
+            write(job / "human-status.json", status)
+            print(f"{status['state']}: {status['description']}")
+    elif command == "human-review-approve":
+        (job / "human-status.json").unlink(missing_ok=True)
+        status, reason = human_review_approval_status()
+        if status is None:
+            print(f"not cleared: {reason}")
+        else:
+            write(job / "human-status.json", status)
+            print(f"{status['state']}: {status['description']}")
     elif command == "needs-human":
         flag = None
         (job / "needs-human.md").unlink(missing_ok=True)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run.sh gate|node-check|validate|prepare|review|needs-human|post|findings-check|needs-human-label|summary|cleanup — the steps of the tribunal action.
+# run.sh gate|node-check|validate|prepare|review|needs-human|post|findings-check|human-review-check|human-review-approve|needs-human-label|fallback|summary|cleanup: the steps of the tribunal action.
 #
 # Each step is a subcommand so it can be tested on its own. Everything a run writes lives in one
 # job directory under RUNNER_TEMP: HOME (Claude's config), TMPDIR (the pull request's checkout,
@@ -93,6 +93,24 @@ public_repo() { [ "$(event repository.private)" != true ]; }
 
 cmd_gate() {
   decide() { log "gate: $1"; out run "$2"; }
+  # A separate gate job does not run `validate`, and a value it ignored (`true`, `On`) would post no
+  # skip status, so a required check would wait forever: fail loudly instead.
+  case "${INPUT_HUMAN_REVIEW_CHECK:-off}" in
+    off|on) ;;
+    *) echo "::error::tribunal: human-review-check must be 'off' or 'on', not '$INPUT_HUMAN_REVIEW_CHECK'"; return 1 ;;
+  esac
+  if [ "${INPUT_HUMAN_REVIEW_CHECK:-off}" = on ]; then
+    case "${INPUT_HUMAN_REVIEW_ON_SKIP:-carry}" in
+      carry|success|pending) ;;
+      *) echo "::error::tribunal: human-review-on-skip must be 'carry', 'success' or 'pending', not '$INPUT_HUMAN_REVIEW_ON_SKIP'"; return 1 ;;
+    esac
+  fi
+  # A commit the gate will not review still gets its human review status, unless the event is a
+  # label change: the head did not move, and the status already on it stands.
+  skip() {
+    decide "$1" false
+    case "$(event action)" in labeled|unlabeled) ;; *) cmd_human_review_skip ;; esac
+  }
   if public_repo; then
     out public true
     log "gate: public repository (or visibility unknown): no review artifacts and no report in the job summary"
@@ -102,27 +120,35 @@ cmd_gate() {
   [ -n "$(pr_number)" ] || { decide "not a pull_request event" false; return 0; }
   [ "$(event pull_request.head.repo.full_name)" = "$GITHUB_REPOSITORY" ] \
     || { decide "fork pull request (no secrets)" false; return 0; }
+  # With human-review-check on, a review is not a new head, so it gets no review and no skip status:
+  # the approval step decides whether it clears the human review status, and needs no Claude
+  # credential. With the check off, a review event follows the rules below.
+  if [ "${GITHUB_EVENT_NAME:-}" = pull_request_review ] && [ "${INPUT_HUMAN_REVIEW_CHECK:-off}" = on ]; then
+    decide "review event" false
+    out approval true
+    return 0
+  fi
   # Dependabot and similar runs get no secrets: without Claude credentials there is nothing to run.
   [ "${HAS_CLAUDE_AUTH:-}" = true ] \
-    || { decide "no claude-token or anthropic-api-key (secrets are not available to this run)" false; return 0; }
+    || { skip "no claude-token or anthropic-api-key (secrets are not available to this run)"; return 0; }
   if [ "$(event action)" = labeled ]; then
     if [ "$(event label.name)" = "$INPUT_LABEL" ]; then decide "label '$INPUT_LABEL' forces a review" true
     else decide "label '$(event label.name)' is not '$INPUT_LABEL'" false; fi
     return 0
   fi
   if [ "$(event pull_request.draft)" = true ] && [ "${INPUT_DRAFTS:-false}" != true ]; then
-    decide "draft pull request (drafts: false); add the '$INPUT_LABEL' label to review it" false; return 0
+    skip "draft pull request (drafts: false); add the '$INPUT_LABEL' label to review it"; return 0
   fi
   mkdir -p "$JOB"
   if [ -n "${INPUT_PATHS:-}" ]; then
     changed_files "$JOB/changed-files.txt" || { log "gate: could not list the pull request's files"; return 1; }
     matches_paths "$JOB/changed-files.txt" "$INPUT_PATHS" \
-      || { decide "no changed file matches 'paths'" false; return 0; }
+      || { skip "no changed file matches 'paths'"; return 0; }
   fi
   if [ "${INPUT_ONCE:-true}" = true ]; then
     own_reviews "$JOB/own-reviews.txt" || { log "gate: could not list the pull request's reviews"; return 1; }
     if [ -s "$JOB/own-reviews.txt" ]; then
-      decide "already reviewed (once: true); add the '$INPUT_LABEL' label to review again" false; return 0
+      skip "already reviewed (once: true); add the '$INPUT_LABEL' label to review again"; return 0
     fi
   fi
   decide "$(event action)" true
@@ -148,11 +174,6 @@ target() { # TRIBUNAL_TARGET overrides the detection (tests run on other platfor
     *) log "no tribunal binary for $(uname -s) $(uname -m); use a Linux x64 runner"; return 1 ;;
   esac
 }
-
-# The profile is read at the base branch, then the default branch, so a pull request cannot change
-# the rules it is reviewed under. A repository with neither gets the pull request's own copy (the
-# PR that adds it). Only its `projectRules` file reaches the engine.
-pick_profile() { python3 "$ACTION_DIR/runtime.py" profile; }
 
 gh_at_least() { # MAJOR MINOR
   command -v gh >/dev/null || return 1
@@ -207,7 +228,6 @@ cmd_prepare() {
   [ -n "$bin" ] || { log "no tribunal binary in $asset"; return 1; }
   chmod +x "$bin"; echo "$bin" > "$JOB/bin-path"
 
-  pick_profile
   log "tribunal $tag ($asset)"
 }
 
@@ -241,7 +261,6 @@ tribunal() {
 
 cmd_review() {
   local args=() a expected live rc author
-  while IFS= read -r a; do [ -n "$a" ] && args+=("$a"); done < "$JOB/profile-args"
   while IFS= read -r a; do [ -n "$a" ] && args+=("$a"); done < "$JOB/review-args"
   : > "$JOB/review.log"
   expected="$(event pull_request.head.sha)"
@@ -315,6 +334,70 @@ cmd_findings_check() {
     printf 'Findings status not created (%s). Give the job `statuses: write`.\n' "$(tail -n 1 "$JOB/findings-check.err")" \
       | tee "$JOB/findings-line" >&2
     echo "::warning::tribunal: the findings status was not created; give the job statuses: write"
+  fi
+  return 0
+}
+
+# The "Tribunal human review" commit status on the reviewed head, from the review's needsHuman flag.
+# Best effort like the findings status, and written to its own file so the two never overwrite each other.
+cmd_human_review_check() {
+  local line
+  rm -f "$JOB/human-status.json"
+  if ! line="$(python3 "$ACTION_DIR/runtime.py" human-review-check 2> "$JOB/human-review-check.err")"; then
+    printf 'Human review status not created: %s\n' "$(tail -n 1 "$JOB/human-review-check.err")" >&2
+    return 0
+  fi
+  if gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$(event pull_request.head.sha)" --input "$JOB/human-status.json" > /dev/null 2> "$JOB/human-review-check.err"; then
+    printf 'Human review status: %s\n' "$line" >&2
+  else
+    printf 'Human review status not created (%s).\n' "$(tail -n 1 "$JOB/human-review-check.err")" >&2
+    echo "::warning::tribunal: the human review status was not created; give the job statuses: write"
+  fi
+  return 0
+}
+
+# The "Tribunal human review" status on a head the gate does not review, as `human-review-on-skip`
+# says, so a required status never waits forever and a push after a raised flag does not clear it
+# (`carry`). Best effort, as above, but every failure warns: without the status a required check
+# blocks the pull request.
+cmd_human_review_skip() {
+  local line
+  [ "${INPUT_HUMAN_REVIEW_CHECK:-off}" = on ] || return 0
+  mkdir -p "$JOB"
+  if ! line="$(python3 "$ACTION_DIR/runtime.py" human-review-skip 2> "$JOB/human-review-skip.err")"; then
+    printf 'Human review status not created: %s\n' "$(tail -n 1 "$JOB/human-review-skip.err")" >&2
+    echo "::warning::tribunal: the human review status was not created: $(tail -n 1 "$JOB/human-review-skip.err")"
+    return 0
+  fi
+  if [ ! -f "$JOB/human-status.json" ]; then
+    printf 'Human review status %s\n' "$line" >&2
+  elif gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$(event pull_request.head.sha)" --input "$JOB/human-status.json" > /dev/null 2> "$JOB/human-review-skip.err"; then
+    printf 'Human review status (not reviewed): %s\n' "$line" >&2
+  else
+    printf 'Human review status not created (%s).\n' "$(tail -n 1 "$JOB/human-review-skip.err")" >&2
+    echo "::warning::tribunal: the human review status was not created; give the job statuses: write"
+  fi
+  return 0
+}
+
+# On a `pull_request_review` event: an approval of the current head by a person with write access
+# clears a pending "Tribunal human review" status. Every refusal logs why and posts nothing, and the
+# step never fails the job.
+cmd_human_review_approve() {
+  local line
+  mkdir -p "$JOB"
+  if ! line="$(python3 "$ACTION_DIR/runtime.py" human-review-approve 2> "$JOB/human-review-approve.err")"; then
+    printf 'Human review status not cleared: %s\n' "$(tail -n 1 "$JOB/human-review-approve.err")" >&2
+    echo "::warning::tribunal: the approval could not be checked: $(tail -n 1 "$JOB/human-review-approve.err")"
+    return 0
+  fi
+  if [ ! -f "$JOB/human-status.json" ]; then
+    printf 'Human review status %s\n' "$line" >&2
+  elif gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$(event pull_request.head.sha)" --input "$JOB/human-status.json" > /dev/null 2> "$JOB/human-review-approve.err"; then
+    printf 'Human review status: %s\n' "$line" >&2
+  else
+    printf 'Human review status not created (%s).\n' "$(tail -n 1 "$JOB/human-review-approve.err")" >&2
+    echo "::warning::tribunal: the human review status was not created; give the job statuses: write"
   fi
   return 0
 }
@@ -460,6 +543,8 @@ case "${1:-}" in
   node-check) cmd_node_check ;;
   prepare) cmd_prepare ;;
   findings-check) cmd_findings_check ;;
+  human-review-check) cmd_human_review_check ;;
+  human-review-approve) cmd_human_review_approve ;;
   needs-human) python3 "$ACTION_DIR/runtime.py" needs-human || true ;;
   needs-human-label) cmd_needs_human_label ;;
   review) cmd_review ;;
@@ -467,5 +552,5 @@ case "${1:-}" in
   fallback) cmd_fallback ;;
   summary) cmd_summary ;;
   cleanup) cmd_cleanup ;;
-  *) echo "usage: run.sh gate|node-check|validate|prepare|review|needs-human|post|findings-check|needs-human-label|summary|cleanup" >&2; exit 2 ;;
+  *) echo "usage: run.sh gate|node-check|validate|prepare|review|needs-human|post|findings-check|human-review-check|human-review-approve|needs-human-label|fallback|summary|cleanup" >&2; exit 2 ;;
 esac

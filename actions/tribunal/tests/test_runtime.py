@@ -1,4 +1,4 @@
-"""Offline tests for version resolution, the rules snapshot, the verdict and the findings count."""
+"""Offline tests for version resolution, the verdict, the findings count and the human review status."""
 import importlib.util
 import io
 import json
@@ -137,69 +137,6 @@ class RuntimeTests(unittest.TestCase):
         with patch.dict(os.environ, {"INPUT_TRIBUNAL_VERSION": "115.3.0"}), patch.object(runtime, "api_json", side_effect=ValueError("missing freeze")), self.assertRaisesRegex(ValueError, "missing freeze"):
             runtime.resolve(self.job, Path(__file__).resolve().parents[1])
 
-    def test_profile_without_rules_and_no_default_file_passes_nothing(self):
-        missing = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"gh: Not Found (HTTP 404)")
-        for body in (b"{}", json.dumps({"reviewer": "backend"}).encode()):
-            with self.subTest(body=body):
-                profile = subprocess.CompletedProcess([], 0, stdout=body, stderr=b"")
-                with patch.object(runtime.subprocess, "run", side_effect=[profile, missing, missing, missing]):
-                    runtime.profile(self.job)
-                self.assertEqual("", (self.job / "profile-args").read_text())
-
-    def test_without_project_rules_the_default_file_is_passed(self):
-        missing = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"gh: Not Found (HTTP 404)")
-        rules = subprocess.CompletedProcess([], 0, stdout=b"Never log a token.", stderr=b"")
-        with patch.object(runtime.subprocess, "run", side_effect=[missing, missing, missing, rules]) as run:
-            runtime.profile(self.job)
-        self.assertTrue(run.call_args_list[3].args[0][-1].endswith("contents/.claude/review-rules.md?ref=" + "b" * 40))
-        self.assertEqual(b"Never log a token.", (self.job / "review-rules.md").read_bytes())
-        self.assertEqual(f"--rules\n{self.job / 'review-rules.md'}\n", (self.job / "profile-args").read_text())
-
-    def test_no_profile_anywhere_means_no_rules(self):
-        missing = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"gh: Not Found (HTTP 404)")
-        with patch.dict(os.environ, {"INPUT_REVIEWER": "mobile"}), patch.object(runtime.subprocess, "run", return_value=missing) as run:
-            runtime.profile(self.job)
-        self.assertEqual(6, run.call_count, "base, default branch and head are tried for the profile and for the default rules file")
-        self.assertEqual("", (self.job / "profile-args").read_text())
-        self.assertFalse((self.job / "review-rules.md").exists())
-
-    def test_profile_error_other_than_missing_fails(self):
-        denied = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"gh: Forbidden (HTTP 403)")
-        with patch.object(runtime.subprocess, "run", return_value=denied), self.assertRaisesRegex(ValueError, "could not load"):
-            runtime.profile(self.job)
-
-    def test_missing_project_rules_names_the_file(self):
-        profile = subprocess.CompletedProcess([], 0, stdout=json.dumps({"projectRules": ".claude/review-rules.md"}).encode(), stderr=b"")
-        missing = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"gh: Not Found (HTTP 404)")
-        with patch.object(runtime.subprocess, "run", side_effect=[profile, missing]), self.assertRaisesRegex(ValueError, r"\.claude/review-rules\.md"):
-            runtime.profile(self.job)
-
-    def test_project_rules_must_stay_in_the_repository(self):
-        for path in ("/etc/passwd", "../other/rules.md"):
-            profile = subprocess.CompletedProcess([], 0, stdout=json.dumps({"projectRules": path}).encode(), stderr=b"")
-            with self.subTest(path=path), patch.object(runtime.subprocess, "run", return_value=profile), self.assertRaisesRegex(ValueError, "repository-relative"):
-                runtime.profile(self.job)
-
-    def test_rules_are_read_at_the_profiles_ref_and_passed(self):
-        profile = subprocess.CompletedProcess([], 0, stdout=json.dumps({"projectRules": ".claude/review-rules.md"}).encode(), stderr=b"")
-        rules = subprocess.CompletedProcess([], 0, stdout=b"Use the widget factory.", stderr=b"")
-        with patch.object(runtime.subprocess, "run", side_effect=[profile, rules]) as run:
-            runtime.profile(self.job)
-        self.assertTrue(run.call_args_list[1].args[0][-1].endswith("contents/.claude/review-rules.md?ref=" + "b" * 40))
-        self.assertEqual(b"Use the widget factory.", (self.job / "review-rules.md").read_bytes())
-        self.assertEqual(f"--rules\n{self.job / 'review-rules.md'}\n", (self.job / "profile-args").read_text())
-
-    def test_empty_configured_rules_are_snapshotted_and_passed(self):
-        profile = json.dumps({"projectRules": ".claude/review-rules.md"}).encode()
-        response = subprocess.CompletedProcess([], 0, stdout=profile, stderr=b"")
-        empty = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")
-        with patch.object(runtime.subprocess, "run", side_effect=[response, empty]):
-            runtime.profile(self.job)
-        rules = self.job / "review-rules.md"
-        self.assertTrue(rules.is_file(), "even empty rules must be materialized")
-        self.assertEqual(b"", rules.read_bytes())
-        self.assertIn("--rules\n" + str(rules), (self.job / "profile-args").read_text())
-
     def test_structured_arguments_keep_values_separate(self):
         with patch.dict(os.environ, {"INPUT_MODEL": "claude-model", "INPUT_EFFORT": "high", "INPUT_CONCURRENCY": "2", "INPUT_BOT_COMMENTS": "true", "INPUT_CODEX": "true", "INPUT_LENS_SAMPLES": "2"}):
             self.assertEqual(["--model", "claude-model", "--effort", "high", "--concurrency", "2"], runtime.review_args())
@@ -336,6 +273,183 @@ class RuntimeTests(unittest.TestCase):
         self.run_json(headSha="c" * 40)
         with self.assertRaisesRegex(ValueError, "reviewed HEAD differs"):
             self.check("inform")
+
+    def human_run(self, needs_human, head="a" * 40, reviews=()):
+        """A run.json with `needs_human` as its needsHuman; every review author has write access."""
+        self.run_json(headSha=head, needsHuman=needs_human)
+        for name, value in (("pr_reviews", list(reviews)), ("own_logins", ["github-actions[bot]"])):
+            stub = patch.object(runtime, name, return_value=value)
+            stub.start()
+            self.addCleanup(stub.stop)
+        stub = patch.object(runtime, "call", return_value="write\n")
+        stub.start()
+        self.addCleanup(stub.stop)
+
+    @staticmethod
+    def raised(*signals):
+        return {"raised": True, "reasons": [{"signal": s, "detail": "x"} for s in signals]}
+
+    @staticmethod
+    def approval(login="dev", state="APPROVED", commit="a" * 40, user_type="User"):
+        return {"user": {"login": login, "type": user_type}, "state": state, "commit_id": commit}
+
+    def test_human_review_status_pending_when_raised(self):
+        self.human_run(self.raised("risk-path-touched", "prior-unverified"))
+        with patch.dict(os.environ, {"GITHUB_SERVER_URL": "https://github.com"}):
+            status = runtime.human_review_status(self.job)
+        self.assertEqual({"context": "Tribunal human review", "target_url": "https://github.com/acme/web-app/actions/runs/8", "state": "pending",
+                          "description": "A person should review: risk-path-touched, prior-unverified (#12)"}, status)
+
+    def test_human_review_status_success_when_quiet(self):
+        self.human_run({"raised": False, "reasons": []})
+        status = runtime.human_review_status(self.job)
+        self.assertEqual(("success", "No reason for a human review (#12)"), (status["state"], status["description"]))
+
+    def test_human_review_status_without_risk_paths_is_success(self):
+        self.human_run(None)
+        status = runtime.human_review_status(self.job)
+        self.assertEqual(("success", "No riskPaths in the profile; no human review asked (#12)"), (status["state"], status["description"]))
+        self.run_json()
+        self.assertNotIn("needsHuman", runtime.read(self.job / "run.json"))
+        self.assertEqual("success", runtime.human_review_status(self.job)["state"])
+        runtime.pr_reviews.assert_not_called()
+
+    def test_human_review_status_refuses_a_malformed_flag(self):
+        for flag in ({"raised": "yes"}, {"reasons": []}, True, []):
+            with self.subTest(flag=flag):
+                self.human_run(flag)
+                with self.assertRaisesRegex(ValueError, "malformed"):
+                    runtime.human_review_status(self.job)
+
+    def test_human_review_status_needs_a_run(self):
+        with self.assertRaisesRegex(ValueError, "no review ran"):
+            runtime.human_review_status(self.job)
+
+    def test_human_review_status_refuses_a_moved_head(self):
+        self.human_run(self.raised("risk-path-touched"), head="e" * 40)
+        with self.assertRaisesRegex(ValueError, "reviewed HEAD differs"):
+            runtime.human_review_status(self.job)
+        self.human_run(None, head="e" * 40)
+        with self.assertRaisesRegex(ValueError, "reviewed HEAD differs"):
+            runtime.human_review_status(self.job)
+
+    def test_human_review_status_description_fits_github_limit(self):
+        self.human_run(self.raised(*["s" * 30] * 8))
+        description = runtime.human_review_status(self.job)["description"]
+        self.assertEqual(140, len(description))
+        self.assertTrue(description.endswith("s (#12)"), description)
+
+    def test_human_review_status_counts_an_earlier_approval(self):
+        self.human_run(self.raised("risk-path-touched"), reviews=[self.approval()])
+        status = runtime.human_review_status(self.job)
+        self.assertEqual(("success", "Cleared by @dev's approval (#12)"), (status["state"], status["description"]))
+        runtime.call.assert_called_once_with("gh", "api", "repos/acme/web-app/collaborators/dev/permission", "--jq", ".permission")
+
+    def test_human_review_status_ignores_approvals_that_cannot_clear(self):
+        for reviews in ([self.approval(commit="e" * 40)], [self.approval(user_type="Bot")],
+                        [self.approval(login="github-actions[bot]")], [self.approval(state="COMMENTED")],
+                        [self.approval(), self.approval(state="CHANGES_REQUESTED")]):
+            with self.subTest(reviews=reviews):
+                self.human_run(self.raised("risk-path-touched"), reviews=reviews)
+                self.assertEqual("pending", runtime.human_review_status(self.job)["state"])
+
+    def test_human_review_status_ignores_an_approval_below_write(self):
+        for permission in ("read\n", "triage\n", "none\n", ""):
+            with self.subTest(permission=permission):
+                self.human_run(self.raised("risk-path-touched"), reviews=[self.approval()])
+                runtime.call.return_value = permission
+                self.assertEqual("pending", runtime.human_review_status(self.job)["state"])
+
+    def test_approval_refusal_requires_write_access(self):
+        with patch.object(runtime, "call", return_value="write\n"):
+            self.assertIsNone(runtime.approval_refusal("acme/web-app", self.approval(), "a" * 40, ["github-actions[bot]"]))
+        for permission in ("read\n", "triage\n", "none\n"):
+            with self.subTest(permission=permission), patch.object(runtime, "call", return_value=permission):
+                self.assertIn("not write", runtime.approval_refusal("acme/web-app", self.approval(), "a" * 40, ["github-actions[bot]"]))
+        with patch.object(runtime, "call", side_effect=ValueError("gh request failed (exit 1)")):
+            self.assertIn("could not read", runtime.approval_refusal("acme/web-app", self.approval(), "a" * 40, ["github-actions[bot]"]))
+
+    def test_combined_statuses_reads_every_page(self):
+        statuses = [{"context": f"ci/{i}", "state": "success"} for i in range(130)]
+        asked = []
+
+        def api(path):
+            asked.append(path)
+            page = int(path.rsplit("page=", 1)[1])
+            return json.dumps({"total_count": len(statuses), "statuses": statuses[(page - 1) * 100:page * 100]})
+
+        with patch.object(runtime, "api", side_effect=api):
+            self.assertEqual(statuses, runtime.combined_statuses("acme/web-app", "a" * 40))
+        self.assertEqual([f"repos/acme/web-app/commits/{'a' * 40}/status?per_page=100&page={n}" for n in (1, 2)], asked)
+
+    @staticmethod
+    def human_status(state, description, context="Tribunal human review"):
+        return {"context": context, "state": state, "description": description}
+
+    def test_carry_takes_the_newest_earlier_status(self):
+        history = [
+            ("c" * 40, [self.human_status("success", "x (#12)", context="Tribunal findings")]),
+            ("d" * 40, [self.human_status("pending", "A person should review: risk-path-touched (#12)"), self.human_status("success", "No reason for a human review (#12)")]),
+            ("e" * 40, [self.human_status("success", "No reason for a human review (#12)")]),
+        ]
+        self.assertEqual({"state": "pending", "description": "Carried from ddddddd: A person should review: risk-path-touched (#12)"}, runtime.carried_human_review(history, 12))
+
+    def test_carry_without_history_is_success(self):
+        self.assertEqual({"state": "success", "description": "Not reviewed by Tribunal (#12)"}, runtime.carried_human_review([], 12))
+        only_other = [("c" * 40, [self.human_status("failure", "2 blocking (#12)", context="Tribunal findings")])]
+        self.assertEqual({"state": "success", "description": "Not reviewed by Tribunal (#12)"}, runtime.carried_human_review(only_other, 12))
+
+    def test_carry_cleared_status_carries_success(self):
+        cleared = [("d" * 40, [self.human_status("success", "Cleared by dev's approval (#12)"), self.human_status("pending", "A person should review: risk-path-touched (#12)")])]
+        self.assertEqual({"state": "success", "description": "Carried from ddddddd: Cleared by dev's approval (#12)"}, runtime.carried_human_review(cleared, 12))
+
+    def test_carry_reviewed_commit_without_status_is_pending(self):
+        history = [("b" * 40, []), ("d" * 40, [], True), ("e" * 40, [self.human_status("success", "No reason for a human review (#12)")])]
+        self.assertEqual({"state": "pending", "description": "Reviewed at ddddddd; human review status not posted yet (#12)"}, runtime.carried_human_review(history, 12))
+
+    def test_carry_order_follows_the_candidates(self):
+        history = [("b" * 40, [self.human_status("pending", "A person should review: risk-path-touched (#12)")]), ("d" * 40, [self.human_status("success", "x (#12)")], True)]
+        self.assertEqual("Carried from bbbbbbb: A person should review: risk-path-touched (#12)", runtime.carried_human_review(history, 12)["description"])
+
+    def test_carry_keeps_the_first_origin_and_fits_github_limit(self):
+        carried = [("d" * 40, [self.human_status("pending", "Carried from ccccccc: A person should review: risk-path-touched (#12)")])]
+        self.assertEqual("Carried from ccccccc: A person should review: risk-path-touched (#12)", runtime.carried_human_review(carried, 12)["description"])
+        long = [("d" * 40, [self.human_status("pending", "s" * 200 + " (#12)")])]
+        description = runtime.carried_human_review(long, 12)["description"]
+        self.assertEqual(140, len(description))
+        self.assertTrue(description.endswith("s (#12)"), description)
+
+    def test_carry_never_takes_another_pull_requests_status(self):
+        for foreign in ("No reason for a human review (#7)", "Not reviewed by Tribunal (#7)", "Not reviewed by Tribunal",
+                        "Cleared by @dev's approval (#123)", "Carried from ccccccc: No reason for a human review (#7)",
+                        "No riskPaths in the profile; no human review asked (#7)"):
+            with self.subTest(foreign=foreign):
+                history = [("d" * 40, [self.human_status("success", foreign)]),
+                           ("e" * 40, [self.human_status("success", "No reason for a human review (#12)")])]
+                self.assertEqual({"state": "pending", "description": "Status on ddddddd is another pull request's; a person should review (#12)"},
+                                 runtime.carried_human_review(history, 12))
+
+    def test_status_ownership_reads_the_suffix(self):
+        own, other = self.human_status("success", "x (#12)"), self.human_status("success", "x (#123)")
+        self.assertTrue(runtime.owns_human_status(own, 12))
+        self.assertFalse(runtime.owns_human_status(other, 12))
+        self.assertFalse(runtime.owns_human_status(self.human_status("success", "x (#12)", context="Tribunal findings"), 12))
+        self.assertFalse(runtime.owns_human_status({"context": "Tribunal human review", "state": "success"}, 12))
+
+    def test_latest_own_review_commit_reads_both_footers(self):
+        reviews = [{"user": {"login": "github-actions[bot]"}, "body": "Old\n<sub>tribunal v115.2.0</sub>", "commit_id": "c" * 40},
+                   {"user": {"login": "dev"}, "body": "<sub>tribunal 0.9.0</sub>", "commit_id": "e" * 40},
+                   {"user": {"login": "github-actions[bot]"}, "body": "New\n<sub>tribunal 0.9.0 (plain-parts)</sub>", "commit_id": "d" * 40},
+                   {"user": {"login": "github-actions[bot]"}, "body": "No footer", "commit_id": "f" * 40}]
+        with patch.object(runtime, "pr_reviews", return_value=reviews), patch.object(runtime, "own_logins", return_value=["github-actions[bot]"]):
+            self.assertEqual("d" * 40, runtime.latest_own_review_commit("acme/web-app", 12))
+
+    def test_human_review_modes_are_validated(self):
+        for name, value in (("INPUT_HUMAN_REVIEW_CHECK", "maybe"), ("INPUT_HUMAN_REVIEW_CHECK", "true"), ("INPUT_HUMAN_REVIEW_ON_SKIP", "fail")):
+            with self.subTest(name=name, value=value), patch.dict(os.environ, {name: value}), self.assertRaises(ValueError):
+                runtime.validate()
+        with patch.dict(os.environ, {"INPUT_HUMAN_REVIEW_CHECK": "on", "INPUT_HUMAN_REVIEW_ON_SKIP": "pending"}):
+            runtime.validate()
 
     def test_check_head_reads_the_plain_run(self):
         script = Path(__file__).resolve().parents[1] / "runtime.py"

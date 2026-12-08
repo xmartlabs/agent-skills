@@ -83,15 +83,40 @@ appears as a comment review on the pull request, the label is removed if you add
 run's page in the **Actions**
 tab shows a summary: posted (with a link) or not posted and why, then the report.
 
-### Optional: give it your project's rules
+### Optional: name the paths where a person should look
 
-To give the reviewers your project's rules, add `.claude/review-rules.md` (start from the plugin's
-[templates](../../plugins/tribunal/templates)). A `.claude/review-profile.json` is only needed to
-keep them in another file (`projectRules`) or to list `riskPaths` (see
-[Needs a person](#needs-a-person)). The profile and the rules are read at the pull request's base
-branch, then the default branch, so a pull request cannot change the rules it is reviewed under;
-the pull request that adds them is reviewed with its own copy. Without either file the review runs
-without project rules.
+The review needs no setup in the repository. To have the report say when a person should look at
+a pull request, commit a `.claude/review-profile.json` with `riskPaths` to the base branch:
+
+```json
+{
+  "riskPaths": [
+    {"focus": "payments", "pattern": "(^|/)(billing|payments?)/"},
+    {"focus": "migration", "pattern": "^prisma/migrations/"},
+    "(^|/)auth/"
+  ]
+}
+```
+
+Each entry is a regular expression matched against the path of every file the pull request
+changes, ignoring case. `focus` is optional: it names the area in the report. With this profile, a
+pull request that changes `src/billing/fees.ts` and `prisma/migrations/20261208_add_fee/migration.sql`
+gets this note under the verdict:
+
+> [!IMPORTANT]
+> **Needs a person.** This review cannot settle everything on its own:
+> - changes a payments path: `src/billing/fees.ts`
+> - changes a migration path: `prisma/migrations/20261208_add_fee/migration.sql`
+
+A pull request that touches none of them gets no note. The note also appears when a re-review
+could not verify an earlier critical or important finding. It never changes the verdict, and the
+reviewers do not see the profile, so it does not change what they find.
+
+The engine reads the profile at the pull request's base branch, so a pull request cannot change
+it. Keep the patterns to the few areas where a mistake is expensive: broad ones flag most pull
+requests. With `needs-human-label` or `human-review-check` the action turns the note into a label
+or a commit status ([Needs a person](#needs-a-person)). Tribunal no longer reads a rules file (`projectRules`,
+`.claude/review-rules.md`).
 
 ### Self-hosted runners
 
@@ -131,6 +156,10 @@ in order:
    is a draft and `drafts` is `false`; `paths` is set and no changed file matches it; or `once` is
    `true` and the action already reviewed the pull request. `paths` needs at least one include
    pattern: a list of only `!` exclusions matches nothing.
+5. With `human-review-check: on`, a `pull_request_review` event never reviews: the action only
+   checks whether the review clears the "Tribunal human review" status (see
+   [Human review status](#human-review-status)). With the check off, a review event follows
+   rules 1 to 4 like any other event.
 
 "Already reviewed" means a review on the pull request, by one of the action's own identities, that
 carries tribunal's footer (`<sub>tribunal …`, from any engine version). The action's identities
@@ -187,6 +216,10 @@ jobs:
           claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           paths: ${{ env.REVIEW_PATHS }}
 ```
+
+With `human-review-check: on`, a commit the gate skips gets its "Tribunal human review" status
+from the gate job, so pass both human review inputs to the gate as well and give it
+`statuses: write`.
 
 Pass the secret in each `with:` rather than in workflow `env:`, so only the steps that use it can
 read it. The review job's action checks again with the same rules, so both agree. On
@@ -303,8 +336,9 @@ When the repository's `.claude/review-profile.json` (read at the base branch) li
 each review also says whether a person should look at the pull request. It does when a changed
 file matches one of those patterns, or when a re-review could not verify an earlier critical or
 important finding. The reasons appear in the review under the verdict and in the job summary;
-the verdict does not change. `needs-human-label` keeps a label in step with it, and the
-`needs-human` output carries it to later steps. Without `riskPaths` nothing is said and the label
+the verdict does not change. `needs-human-label` keeps a label in step with it,
+`human-review-check` turns it into a commit status (see [Human review status](#human-review-status)),
+and the `needs-human` output carries it to later steps. Without `riskPaths` nothing is said and the label
 is left alone.
 
 ```json
@@ -317,6 +351,82 @@ is left alone.
 ```
 
 Patterns are regular expressions matched against the file path, ignoring case.
+
+### Human review status
+
+Set `human-review-check: on` and give the review job `statuses: write` to turn the same answer
+into a "Tribunal human review" commit status on the commit the review read: pending, "A person
+should review: <signals>", while a person should look, and success otherwise. Without `riskPaths`
+in the profile it is success, "No riskPaths in the profile; no human review asked". If the head
+moved while the review ran, or the review did not post, it sets nothing. Without
+`statuses: write` the review still posts and the job logs a warning.
+
+Every status ends with the pull request's number, for example "No reason for a human review
+(#12)", because a commit can be in two pull requests. A status with another number is never kept,
+carried or cleared by an approval.
+
+A commit the action does not review (a draft, `paths`, `once`, a missing Claude credential) gets
+its status from `human-review-on-skip`, so a required check never waits forever:
+
+- `carry` (the default) copies an existing status, so a push after a raised flag does not clear
+  it. It looks at the push's previous head, then at the commit of the action's latest review
+  (pending if that commit has no status yet), then at earlier commits of the pull request, newest
+  first. If none has one, it sets success. It sets pending when it meets another pull request's
+  status.
+- `success` sets success, "Not reviewed by Tribunal".
+- `pending` asks for a person.
+
+A head that already has this pull request's status keeps it. Label changes and review events set
+nothing, and fork pull requests get no status because their token is read-only.
+
+A person clears a pending status by approving the pull request's current head. Add a workflow for
+it in its own file, so it never cancels a running review. It needs no Claude credential and runs
+no review:
+
+```yaml
+# .github/workflows/tribunal-approval.yml
+name: Tribunal approval
+on:
+  pull_request_review:
+    types: [submitted]
+jobs:
+  approval:
+    if: github.event.review.state == 'approved'
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write      # set the status
+      pull-requests: read  # read the pull request
+    steps:
+      - uses: xmartlabs/agent-skills/actions/tribunal@tribunal-action-v1
+        with:
+          human-review-check: on
+```
+
+The approval clears it, "Cleared by @<login>'s approval", only when it is a `submitted` approval
+of the head by a user (not a bot, and not the action's own identity) with `write`, `maintain` or
+`admin` access, and the head's status is pending. Otherwise the action logs why and changes
+nothing. An approval given while the review ran counts too: a review that raises the flag sets
+success when a person who passes the same checks already approved the head. The `approval` output
+is `true` when the action made that check.
+
+To require it in a branch rule or ruleset, first make sure `human-review-check: on` runs in every
+job that handles pull request events, the [gate job](#decide-in-a-separate-job) included (it takes
+both human review inputs and then needs `statuses: write` too), and that the workflow listens to
+`synchronize` and `reopened`:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+```
+
+Otherwise a new head gets no status and the pull request stays blocked. `synchronize` fires on
+every push, so decide in the gate job to keep pushes cheap. A cleared status is carried to later
+commits the action does not review; set `once: 'false'` or turn on "Dismiss stale pull request
+approvals when new commits are pushed" if every push should get a fresh look. Fork pull requests
+never get a status, so add the people who may merge to the rule's bypass list. Any workflow with
+`statuses: write` can post this status, so pair the required check with required approvals or
+CODEOWNERS.
 
 ## Troubleshooting
 
@@ -352,6 +462,8 @@ Security).
 | `effort` | empty | `low`, `medium`, `high`, or `max`; empty inherits the engine's default. |
 | `concurrency` | empty | Positive integer: maximum reviewers running at once. |
 | `findings-check` | `off` | `off`, `inform` or `enforce`: set a "Tribunal findings" commit status with the count of open blocking (critical) and should-fix (important) findings; `enforce` fails it only on a blocking one. Needs `statuses: write`. See [Findings check](#findings-check). |
+| `human-review-check` | `off` | `off` or `on`: set a "Tribunal human review" commit status on the reviewed commit, pending while the review says a person should look at the pull request and success when it does not or the profile lists no `riskPaths`. A commit the action does not review gets the status `human-review-on-skip` says. Needs `statuses: write`, also in a separate gate job (the gate action takes this input too). See [Human review status](#human-review-status). |
+| `human-review-on-skip` | `carry` | The "Tribunal human review" status on a commit the action does not review (skipped by `drafts`, `paths`, `once` or a missing Claude credential) while `human-review-check` is `on`. `carry` copies the status of the push's previous head, else of the commit the action last reviewed (pending when that review's status is not posted yet), else of the newest earlier commit that has one, or sets success when none has one; `success` sets success ("Not reviewed by Tribunal"); `pending` asks for a person. Fork pull requests and label changes get none. The gate action takes this input too. |
 | `upload-run` | `true` | Upload the run record and the logs as an artifact (14 days). Never on a public repository (see Security). |
 | `upload-transcripts` | `false` | Also upload every model dispatch's transcript. Never on a public repository (see Security). |
 
@@ -363,6 +475,7 @@ Security).
 | `blocking` | Open blocking (critical) findings after the review, earlier ones still open included. Empty when `findings-check` is `off` or they could not be counted. |
 | `should-fix` | Open should-fix (important) findings after the review. Empty in the same cases. |
 | `needs-human` | `true` when the review says a person should look at the pull request, `false` when it does not, empty when no review ran or the profile lists no `riskPaths`. |
+| `approval` | `true` on a `pull_request_review` event with `human-review-check: on`, when the action checked whether the approval clears the "Tribunal human review" status. Empty otherwise. The gate action has it too. |
 
 ## Runner requirements
 
