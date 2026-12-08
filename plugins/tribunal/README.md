@@ -279,6 +279,10 @@ installer or from npm both work: npm's `claude.cmd` is read for the
 `claude.exe` it starts, which the binary then runs directly. With no build for
 your machine, or when the download fails, the review says why and stops.
 
+Tribunal does not use the homosapiens plugin: the report is posted as the
+reviewers write it, with no rewriting pass. If you installed homosapiens only
+for tribunal, you can uninstall it.
+
 Reviewers run on your Claude Code login. `TRIBUNAL_ANTHROPIC_API_KEY` makes
 them use that API key instead; an `ANTHROPIC_API_KEY` in your shell is not
 used. `TRIBUNAL_CLAUDE_BIN` names another `claude` to run.
