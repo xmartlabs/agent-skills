@@ -86,8 +86,8 @@ four it split.
 | Pull requests | Labels found, `/code-review` / tribunal | Important defects found, `/code-review` / tribunal | Cost of one review, `/code-review` / tribunal |
 |---|---|---|---|
 | all 13 | 82% / 76% | 50% / 61% | US$0.35 / US$0.74 |
-| 9 in one part | 94% / 81% | 52% / 59% | US$0.31 / US$0.35 |
-| 4 split into parts | 50% / 64% | 46% / 64% | US$0.44 / US$1.61 |
+| 9 small (one part) | 94% / 81% | 52% / 59% | US$0.31 / US$0.35 |
+| 4 large (over 1,200 changed lines, split into parts) | 50% / 64% | 46% / 64% | US$0.44 / US$1.61 |
 
 `tribunal compare` finds no difference in detection, in any row, that is outside the run-to-run
 noise. On the nine one-part pull requests the cost is the same as well (1.10x, 0.91x to 1.29x).
