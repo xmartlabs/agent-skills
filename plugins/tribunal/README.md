@@ -11,113 +11,43 @@ Works on any open pull request, including your own, into any base branch.
 
 ## How it compares with `/code-review`
 
-### On TypeScript
+Claude Opus read every finding of every reviewer against the code at the reviewed commit, without
+knowing who wrote it, and kept the real, important defects; these were grouped into distinct
+defects. A reviewer found a defect when any of its findings describes it, at any severity. A
+defect the pull request's own text defers or accepts is left out: tribunal reads that text and is
+told to skip those, the judge does not see it. Until 2026-12-09 only findings judged important
+counted and those defects stayed in, and both choices went against tribunal.
 
-Measured on seven pull requests of a private TypeScript codebase, backend and
-frontend, five of them large (the largest about 8,800 changed lines), each
-pinned at the commit that was reviewed. Claude Opus read every finding against
-the code at that commit without knowing which reviewer wrote it and judged
-whether it was a real and important defect. The important ones of all reviewers
-were then grouped into distinct defects: 47 in all, 39 of them on the five
-large pull requests.
+| Pull requests | Defects | Found per run, tribunal | Found per run, `/code-review` (Sonnet) | Difference, 95% interval | Cost of one review, tribunal / `/code-review` |
+|---|---|---|---|---|---|
+| Private TypeScript product (Node backend, React frontend): 7, five of them large | 46 | 40, 40 | 23, 22, 24 | +37.0 points (+12.5 to +48.6) | US$0.89 / US$0.34 |
+| Same product: 18 small (90 to 1,300 changed lines) | 31 | 26, 25 | 19, 19 | +21.0 (+5.0 to +39.5) | US$0.34 / US$0.28 |
+| Two public Python repositories: 3 large (10,000 to 12,900 lines), Sonnet as judge | 45 | 41, 39 | 18, 18 | +48.9 (+32.1 to +59.6), 3 PRs only | US$3.46 / US$0.67 |
+| Five public Next.js apps: 9 small | 22 | 16, 20 | 20, 21 | -11.4 (-23.2 to +2.9), inside the noise | US$0.35 / US$0.31 |
+| Same apps: 4 large (over 1,200 changed lines) | 13 | 11, 11 | 7, 9 | +23.1 (-1.1 to +44.2), inside the noise, 4 PRs only | US$1.61 / US$0.44 |
 
-| Reviewer | Runs | Distinct important defects per run, all seven | On the five large | Cost of one review of one pull request, mean (cheapest to dearest) |
-|---|---|---|---|---|
-| tribunal (this engine) | 2 | 32, 31 | 27, 26 | US$0.89 (0.37 to 2.34) |
-| Claude Code's `/code-review`, Sonnet | 3 | 13, 14, 14 | 11, 13, 12 | US$0.34 (0.18 to 0.59) |
-| Claude Code's `/code-review`, Fable | 2 | not run | 10, 8 | US$1.63 (five large only) |
-| tribunal 115.13, the pipeline this engine replaces | 1 | 13 | 12 | US$8.14 (3.19 to 15.65), on the five with a recorded cost |
+The difference is `tribunal compare` (paired bootstrap over pull requests). A run is one review of
+each pull request; the cost is one review of one pull request, averaged.
 
-A run is one review of each pull request. The cost column is what a single
-review of a single pull request cost, averaged over every pull request and
-every run, not the total of the runs.
-
-`tribunal compare` (paired bootstrap over pull requests, 95% interval) puts
-tribunal 37.9 points of recall above `/code-review` on Sonnet (+14.5 to +48.8)
-at 2.6 times its cost, and 44.9 points above `/code-review` on Fable on the five
-large pull requests (+3.6 to +58.5) at 0.64 times its cost. Fable found no more
-than Sonnet there (the difference is inside the noise), cost about 4.5 times as
-much and reported more false findings (2 a run against 1 on those five).
-Against tribunal 115.13, the new engine is 39.4 points ahead (+2.0 to +54.8) at
-about an eighth of its cost.
-
-Every cost in the table is high because the sample is mostly large pull
-requests (1,198 to 8,771 changed lines); the largest one is the most expensive
-for every reviewer, and the ratios between reviewers are what carries over. On
-18 pull requests of ordinary size from the same codebase (90 to 1,300 changed
-lines, median 691), this engine cost a median of US$0.29 a review. For tribunal 115.x, 385
-production runs cost a median of US$1.36 each.
-
-Much of the gap comes from the largest pull request, where `/code-review` stops
-at ten findings. On the other six, tribunal found 11 and 14 distinct important
-defects a run, `/code-review` on Sonnet 6, 7 and 7, tribunal 115.13 8; on the
-other four large ones, tribunal 6 and 9, `/code-review` on Fable 5 and 4.
-
-### On Python
-
-Three large pull requests of two public Python repositories (10,000 to 12,900
-changed lines), two runs each, judged and grouped the same way but with Claude
-Sonnet as the judge, so these counts do not add to the ones above. The judges
-grouped 45 distinct important defects.
-
-| Reviewer | Runs | Distinct important defects per run | Cost of one review of one pull request, mean |
-|---|---|---|---|
-| tribunal (this engine) | 2 | 32, 33 | US$3.46 |
-| Claude Code's `/code-review`, Sonnet | 2 | 15, 16 | US$0.67 |
-
-`tribunal compare` puts tribunal 37.8 points of recall above (+17.9 to +50.0,
-indicative with three pull requests). `/code-review` stopped at nine or ten
-findings each time.
-
-### On public Next.js apps, pull requests of ordinary size
-
-Thirteen pull requests of five public Next.js apps (calcom/cal.diy, dubinc/dub.link,
-formbricks/formbricks, lukevella/rallly, FranciscoMoretti/chat-js), 3 to 91 changed files,
-two runs of each reviewer, measured in two ways. Labels: 25 defects that a bot or reviewer
-raised on the pull request, the author fixed, and two blind readers confirmed in the code; two
-blind Claude Sonnet judges decided whether a finding describes each one. Without labels: Claude
-Opus judged and grouped every finding as above, 36 distinct important defects in all.
-
-Tribunal splits a pull request of more than 1,200 changed lines into up to four parts, one
-reviewer each, and `/code-review` reviews every pull request in one session. So the table also
-shows the nine pull requests tribunal reviewed in one part, where both did the same work, and the
-four it split.
-
-| Pull requests | Labels found, `/code-review` / tribunal | Important defects found, `/code-review` / tribunal | Cost of one review, `/code-review` / tribunal |
-|---|---|---|---|
-| all 13 | 82% / 76% | 50% / 61% | US$0.35 / US$0.74 |
-| 9 small (one part) | 94% / 81% | 52% / 59% | US$0.31 / US$0.35 |
-| 4 large (over 1,200 changed lines, split into parts) | 50% / 64% | 46% / 64% | US$0.44 / US$1.61 |
-
-`tribunal compare` finds no difference in detection, in any row, that is outside the run-to-run
-noise. On the nine one-part pull requests the cost is the same as well (1.10x, 0.91x to 1.29x).
-Over all thirteen, tribunal costs 2.09 times as much (1.28x to 2.86x), and the four split pull
-requests account for that (3.7x). Tribunal reported fewer false findings, 0 a run against 1 or 2.
-The report, the verdict and posting call no model and add no cost. On pull requests of this size,
-expect tribunal to find about what `/code-review` finds. The gap in the sections above shows up on
-large pull requests.
-
-### On small pull requests of the private TypeScript project
-
-18 small pull requests, two runs each, run interleaved, judged by Opus as above.
-
-| Reviewer | Distinct important defects per run | Share important | False per run | Cost of one review |
-|---|---|---|---|---|
-| tribunal | 15, 22 | 24%, 39% | 0 | US$0.34 |
-| `/code-review`, Sonnet | 14, 14 | 16%, 18% | 3 | US$0.28 |
-
-As on Next.js: about the same defects (+11 points, inside the noise), more of them important,
-no false findings, 10 to 20% more cost.
+- On large pull requests `/code-review` stops at about ten findings, and tribunal splits a pull
+  request of more than 1,200 changed lines into up to four parts, one reviewer each. That is most
+  of the gap, and most of tribunal's extra cost. A pull request it reviews in one part costs about
+  the same as `/code-review`.
+- `/code-review` on Fable, on the five large TypeScript pull requests: 17 and 14 of 38 found, against
+  32 and 33 for tribunal (+44.7, +5.6 to +54.4), at US$1.63 a review.
+- tribunal 115.13, the pipeline this engine replaces: 40 of 46, the same as this engine, but 180
+  findings to read against about 87, at US$8.14 a review.
+- False findings a run: tribunal 0 on the TypeScript and Next.js pull requests, 2 and 4 on Python;
+  `/code-review` 0 to 3.
+- [Comparing two arms](docs/compare.md) explains the method, to repeat it on your own code.
 
 ### What this does not show
 
-It is one TypeScript codebase and seven pull requests, three Python pull
-requests and thirteen Next.js ones; the Next.js labels come from what bots raised, which may
-favour a reviewer that works like `/code-review`; one judge model decides what is important (its
-grouping moved counts by one between regroupings), and tribunal 115.13 ran
-once. Results drift over hours (the same build once cost half and found less), so only runs
-interleaved in one session are compared; the large-PR runs above were not. [Comparing two arms](docs/compare.md) explains the
-method, to repeat it on your own code.
+It is one TypeScript product, three Python pull requests and thirteen Next.js ones. One judge
+model decides what is important and which findings describe the same defect, and the PR text
+check is one model call per pull request. Results drift over hours (the same build once cost half
+and found less), so only runs interleaved in one session are compared; the large-PR runs were
+not.
 
 ## Quick start
 
