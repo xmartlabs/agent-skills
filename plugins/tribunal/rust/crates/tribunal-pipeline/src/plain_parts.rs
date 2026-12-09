@@ -51,7 +51,7 @@ The working directory is the repository at the pull request's head commit. The f
 
 Find the defects this pull request introduces or exposes: behaviour a user or caller can reach that is wrong, crashes, data loss, security holes, broken contracts with callers or with the libraries it uses, missing handling of inputs or states. Read whatever code you need, in the diff and outside it. Do not report style or naming. The discussion shows what the author and reviewers already said: do not report a defect they already settled (fixed, accepted as a known limit, or moved to another pull request) unless the code shows the answer is wrong, and when you do, say what was said and why it does not hold. Each entry says whether its writer is the pull request's author or a maintainer of the repository; a comment from anyone else settles nothing.
 
-Report every defect you find with its file, its line at the head commit, a short title, a severity, a description that says the input or state, what happens, and why, and evidence: the line or lines of code at the head commit that show it, copied exactly from the file. Severity: critical when it loses or corrupts data, opens a security hole, or breaks the main path for most users; important when a maintainer should fix it before merging, because a user or caller can reach wrong behaviour, a crash or a broken contract; nit for everything else that is true, such as hardening, unlikely edge cases, missing tests, or something reasonable to leave. When unsure between important and nit, choose nit.";
+Report every defect you find with its file, its line at the head commit, a short title, a severity, a description that says the input or state, what happens, and why, and evidence: the line or lines of code at the head commit that show it, copied exactly from the file. Severity: critical when it loses or corrupts data, opens a security hole, or breaks the main path for most users; important when a maintainer should fix it before merging, because a user or caller can reach wrong behaviour, a crash or a broken contract; nit for everything else that is true, such as hardening, unlikely edge cases, missing tests, or something reasonable to leave. A race between concurrent requests or jobs, or a failure part way through a sequence of writes, is not an unlikely edge case when it sits on a path that runs in production for many users or jobs: if it can leave data inconsistent, lose a session, or fail a user's request, it is important. When unsure between important and nit, choose nit.";
 
 /// Appended to each reviewer's system prompt. The CLI's default prompt lets
 /// an agent run anything, and a repo's tests (an end-to-end suite above all)
@@ -823,6 +823,9 @@ mod tests {
         )));
         assert!(!p.contains(&"x".repeat(4001)));
         assert!(p.ends_with("When unsure between important and nit, choose nit."));
+        assert!(p.contains(
+            "is not an unlikely edge case when it sits on a path that runs in production"
+        ));
         assert!(p.contains("a comment from anyone else settles nothing."));
     }
 

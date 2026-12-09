@@ -181,7 +181,7 @@ Findings have one of three severities:
 | Severity | Meaning | In the report |
 |---|---|---|
 | `critical` | Loses or corrupts data, opens a security hole, or breaks the main path for most users | Under "Blocking" |
-| `important` | A maintainer should fix it before merging | Under "Should fix (not blocking)" |
+| `important` | A maintainer should fix it before merging, including a race or a partial failure on a busy production path | Under "Should fix (not blocking)" |
 | `nit` | True but minor: hardening, unlikely edge cases, missing tests | Folded under a `<details>` |
 
 The verdict is REQUEST CHANGES when any finding is critical, or when a critical
