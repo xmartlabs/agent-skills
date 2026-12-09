@@ -23,6 +23,16 @@ For each `tribunal-action-v1.<minor>.<patch>` tag:
 A plugin freeze alone does not move the action's tags: `bundled` is the plugin at the action's
 own commit.
 
+## v1.6.1 — bundles Tribunal 116.0.1
+
+Tag `tribunal-action-v1.6.1` (and `tribunal-action-v1`) at `2b7da43`. Bundled Tribunal plugin
+`116.0.1` with binary `tribunal-rust-v116.0.1`.
+
+The action itself is unchanged. The reviewer now rates a race between concurrent requests or
+jobs, or a failure part way through a sequence of writes, as important when it sits on a busy
+production path and can leave data inconsistent, lose a session or fail a request. Such findings
+used to come out as nits, so expect a few more should-fix findings; nothing new blocks.
+
 ## v1.6.0 — bundles Tribunal 116.0.0
 
 Tag `tribunal-action-v1.6.0` (and `tribunal-action-v1`) at `29557ab`. Bundled Tribunal plugin
