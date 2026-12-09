@@ -69,10 +69,39 @@ grouped 45 distinct important defects.
 indicative with three pull requests). `/code-review` stopped at nine or ten
 findings each time.
 
+### On public Next.js apps, pull requests of ordinary size
+
+Thirteen pull requests of five public Next.js apps (calcom/cal.diy, dubinc/dub.link,
+formbricks/formbricks, lukevella/rallly, FranciscoMoretti/chat-js), 3 to 91 changed files,
+two runs of each reviewer, measured in two ways. Labels: 25 defects that a bot or reviewer
+raised on the pull request, the author fixed, and two blind readers confirmed in the code; two
+blind Claude Sonnet judges decided whether a finding describes each one. Without labels: Claude
+Opus judged and grouped every finding as above, 36 distinct important defects in all.
+
+Tribunal splits a pull request of more than 1,200 changed lines into up to four parts, one
+reviewer each, and `/code-review` reviews every pull request in one session. So the table also
+shows the nine pull requests tribunal reviewed in one part, where both did the same work, and the
+four it split.
+
+| Pull requests | Labels found, `/code-review` / tribunal | Important defects found, `/code-review` / tribunal | Cost of one review, `/code-review` / tribunal |
+|---|---|---|---|
+| all 13 | 82% / 76% | 50% / 61% | US$0.35 / US$0.74 |
+| 9 in one part | 94% / 81% | 52% / 59% | US$0.31 / US$0.35 |
+| 4 split into parts | 50% / 64% | 46% / 64% | US$0.44 / US$1.61 |
+
+`tribunal compare` finds no difference in detection, in any row, that is outside the run-to-run
+noise. On the nine one-part pull requests the cost is the same as well (1.10x, 0.91x to 1.29x).
+Over all thirteen, tribunal costs 2.09 times as much (1.28x to 2.86x), and the four split pull
+requests account for that (3.7x). Tribunal reported fewer false findings, 0 a run against 1 or 2.
+The report, the verdict and posting call no model and add no cost. On pull requests of this size,
+expect tribunal to find about what `/code-review` finds. The gap in the sections above shows up on
+large pull requests.
+
 ### What this does not show
 
-It is one TypeScript codebase and seven pull requests,
-and three Python pull requests; one judge model decides what is important (its
+It is one TypeScript codebase and seven pull requests, three Python pull
+requests and thirteen Next.js ones; the Next.js labels come from what bots raised, which may
+favour a reviewer that works like `/code-review`; one judge model decides what is important (its
 grouping moved counts by one between regroupings), and tribunal 115.13 ran
 once. [Comparing two arms](docs/compare.md) explains the
 method, to repeat it on your own code.
