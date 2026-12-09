@@ -21,7 +21,6 @@ counted and those defects stayed in, and both choices went against tribunal.
 | Pull requests | Defects | Found per run, tribunal | Found per run, `/code-review` (Sonnet) | Difference, 95% interval | Cost of one review, tribunal / `/code-review` |
 |---|---|---|---|---|---|
 | Private TypeScript product (Node backend, React frontend): 7, five of them large | 46 | 40, 40 | 23, 22, 24 | +37.0 points (+12.5 to +48.6) | US$0.89 / US$0.34 |
-| Same product: 18 small (90 to 1,300 changed lines) | 31 | 26, 25 | 19, 19 | +21.0 (+5.0 to +39.5) | US$0.34 / US$0.28 |
 | Two public Python repositories: 3 large (10,000 to 12,900 lines), Sonnet as judge | 45 | 41, 39 | 18, 18 | +48.9 (+32.1 to +59.6), 3 PRs only | US$3.46 / US$0.67 |
 | Five public Next.js apps: 9 small | 22 | 16, 20 | 20, 21 | -11.4 (-23.2 to +2.9), inside the noise | US$0.35 / US$0.31 |
 | Same apps: 4 large (over 1,200 changed lines) | 13 | 11, 11 | 7, 9 | +23.1 (-1.1 to +44.2), inside the noise, 4 PRs only | US$1.61 / US$0.44 |
@@ -45,9 +44,11 @@ each pull request; the cost is one review of one pull request, averaged.
 
 It is one TypeScript product, three Python pull requests and thirteen Next.js ones. One judge
 model decides what is important and which findings describe the same defect, and the PR text
-check is one model call per pull request. Results drift over hours (the same build once cost half
-and found less), so only runs interleaved in one session are compared; the large-PR runs were
-not.
+check is one model call per pull request. Pinned runs read the PR description as it is now. On the
+private product it often describes fixes made after the reviewed commit, so a row of 18 small pull
+requests was removed, and the private large-PR row has not been rechecked. Results drift over
+hours (the same build once cost half and found less), so only runs interleaved in one session are
+compared; the large-PR runs were not.
 
 ## Quick start
 
