@@ -97,13 +97,26 @@ The report, the verdict and posting call no model and add no cost. On pull reque
 expect tribunal to find about what `/code-review` finds. The gap in the sections above shows up on
 large pull requests.
 
+### On small pull requests of the private TypeScript project
+
+18 small pull requests, two runs each, run interleaved, judged by Opus as above.
+
+| Reviewer | Distinct important defects per run | Share important | False per run | Cost of one review |
+|---|---|---|---|---|
+| tribunal | 15, 22 | 24%, 39% | 0 | US$0.34 |
+| `/code-review`, Sonnet | 14, 14 | 16%, 18% | 3 | US$0.28 |
+
+As on Next.js: about the same defects (+11 points, inside the noise), more of them important,
+no false findings, 10 to 20% more cost.
+
 ### What this does not show
 
 It is one TypeScript codebase and seven pull requests, three Python pull
 requests and thirteen Next.js ones; the Next.js labels come from what bots raised, which may
 favour a reviewer that works like `/code-review`; one judge model decides what is important (its
 grouping moved counts by one between regroupings), and tribunal 115.13 ran
-once. [Comparing two arms](docs/compare.md) explains the
+once. Results drift over hours (the same build once cost half and found less), so only runs
+interleaved in one session are compared; the large-PR runs above were not. [Comparing two arms](docs/compare.md) explains the
 method, to repeat it on your own code.
 
 ## Quick start
