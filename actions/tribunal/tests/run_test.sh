@@ -226,6 +226,11 @@ new_job labeled tribunal
 prepare mobile; RC=$?
 assert_ok "an unknown reviewer kind fails" test "$RC" -ne 0
 
+new_job labeled tribunal; touch "$FX/profile-base"
+INPUT_REVIEWER=frontend INPUT_FAIL_ON=blockers bash "$RUN" prepare >/dev/null 2>&1; RC=$?
+assert_ok "an unknown fail-on level fails prepare, before the review spends tokens" test "$RC" -ne 0
+assert_fail "and downloads nothing" test -s "$FX/curl.log"
+
 # A PATH with the basic tools only, so no gh from the machine running the tests leaks in.
 mkdir -p "$TMP/nogh"
 for c in bash sh env python3 tar gzip xz sha256sum shasum perl cut sed grep cat mkdir find cp ln chmod date head tail tr rm dirname basename uname sort wc awk touch ls xargs mktemp readlink tee; do
@@ -290,6 +295,37 @@ new_job labeled tribunal
 fallback
 assert_ok "a run that failed before the review says the setup failed" \
   grep -qF "the action's setup failed before the review started" "$FX/posted-body.md"
+
+# --- fail-on ------------------------------------------------------------------------------------
+# run_json SEVERITY...: a run record whose surviving findings have these severities.
+run_json() {
+  mkdir -p "$(job)"
+  python3 -c 'import json,sys;print(json.dumps({"surviving":[{"finding":{"severity":s,"title":"t"}} for s in sys.argv[1:]]}))' \
+    "$@" > "$(job)/run.json"
+}
+fail_on() { INPUT_FAIL_ON="$1" bash "$RUN" fail-on 2>"$TMP/fail-on.err"; echo $?; }
+new_job labeled tribunal; run_json critical important nit
+assert_eq "fail-on none never fails, even with blockers" 0 "$(fail_on none)"
+assert_eq "an empty fail-on is none" 0 "$(fail_on '')"
+assert_eq "fail-on blocker fails on a critical finding" 1 "$(fail_on blocker)"
+assert_ok "it says how many of each it found" grep -qF "1 blocker, 1 should, 1 nit" "$TMP/fail-on.err"
+assert_eq "fail-on should fails on a critical finding too" 1 "$(fail_on should)"
+assert_eq "fail-on nit fails on any finding" 1 "$(fail_on nit)"
+new_job labeled tribunal; run_json important nit
+assert_eq "fail-on blocker passes with only shoulds and nits" 0 "$(fail_on blocker)"
+assert_eq "fail-on should fails on an important finding" 1 "$(fail_on should)"
+new_job labeled tribunal; run_json nit nit
+assert_eq "fail-on should passes with only nits" 0 "$(fail_on should)"
+assert_eq "fail-on nit fails on a nit" 1 "$(fail_on nit)"
+new_job labeled tribunal; run_json
+assert_eq "no findings pass fail-on nit" 0 "$(fail_on nit)"
+new_job labeled tribunal; mkdir -p "$(job)"; echo '{"skipped":true,"reason":"deployment branch"}' > "$(job)/run.json"
+assert_eq "a skipped run has no findings to fail on" 0 "$(fail_on nit)"
+new_job labeled tribunal; run_json nit
+assert_eq "an unknown fail-on level fails" 2 "$(fail_on nits)"
+assert_ok "and names the accepted levels" grep -qF "none, blocker, should or nit" "$TMP/fail-on.err"
+new_job labeled tribunal
+assert_eq "a missing run record fails a strict level" 1 "$(fail_on blocker)"
 
 # --- node check ---------------------------------------------------------------------------------
 node_check() { : > "$GITHUB_OUTPUT"; bash "$RUN" node-check >/dev/null 2>&1; sed -n 's/^missing=//p' "$GITHUB_OUTPUT"; }

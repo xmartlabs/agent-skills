@@ -189,8 +189,14 @@ cmd_node_check() {
   if command -v npm >/dev/null 2>&1; then out missing false; else out missing true; fi
 }
 
+check_fail_on() {
+  case "${INPUT_FAIL_ON:-none}" in '' | none | blocker | should | nit) return 0 ;; esac
+  log "fail-on must be none, blocker, should or nit, not '$INPUT_FAIL_ON'"; return 1
+}
+
 cmd_prepare() {
   set -e
+  check_fail_on
   rm -rf "$JOB"
   mkdir -p "$JOB/home/.claude/skills" "$JOB/tmp" "$JOB/data" "$JOB/work" "$JOB/bin"
   date -u +%Y-%m-%dT%H:%M:%SZ > "$JOB/started-at"
@@ -303,6 +309,32 @@ if r.get("skipped"): print(r.get("reason") or "no reason given")' "$JOB/run.json
 }
 
 # The label is a one-shot request: remove it so adding it again starts a new review.
+# Fails the job when the review has findings at or above INPUT_FAIL_ON. The counts come from the
+# run record's surviving findings: critical is a blocker, important a should, nit a nit.
+cmd_fail_on() {
+  check_fail_on || return 2
+  local level="${INPUT_FAIL_ON:-none}"
+  [ "$level" = none ] || [ -z "$level" ] && return 0
+  [ -f "$JOB/run.json" ] || { log "fail-on $level: no run record to count findings from"; return 1; }
+  python3 - "$JOB/run.json" "$level" <<'PY'
+import json, sys
+run, level = json.load(open(sys.argv[1])), sys.argv[2]
+names = {"critical": "blocker", "important": "should", "nit": "nit"}
+counts = {"blocker": 0, "should": 0, "nit": 0}
+for s in run.get("surviving") or []:
+    kind = names.get(((s or {}).get("finding") or {}).get("severity"))
+    if kind:
+        counts[kind] += 1
+order = ["blocker", "should", "nit"]
+failing = sum(counts[k] for k in order[: order.index(level) + 1])
+summary = ", ".join(f"{counts[k]} {k}" for k in order)
+if failing:
+    print(f"tribunal: fail-on {level}: the review has {summary}", file=sys.stderr)
+    sys.exit(1)
+print(f"tribunal: fail-on {level}: passes ({summary})", file=sys.stderr)
+PY
+}
+
 cmd_cleanup() {
   local label pr slug head
   label="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$INPUT_LABEL")"
@@ -325,6 +357,7 @@ case "${1:-}" in
   post) cmd_post ;;
   fallback) cmd_fallback ;;
   summary) cmd_summary ;;
+  fail-on) cmd_fail_on ;;
   cleanup) cmd_cleanup ;;
-  *) echo "usage: run.sh gate|node-check|prepare|review|post|fallback|summary|cleanup" >&2; exit 2 ;;
+  *) echo "usage: run.sh gate|node-check|prepare|review|post|fallback|summary|fail-on|cleanup" >&2; exit 2 ;;
 esac

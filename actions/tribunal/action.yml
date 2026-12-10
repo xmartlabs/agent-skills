@@ -44,6 +44,12 @@ inputs:
       `frontend` or `backend`: the reviewer kind used when the repository has no
       `.claude/review-profile.json` of its own.
     default: frontend
+  fail-on:
+    description: >-
+      Fail the job when the posted review has findings at this level or above: `none`, `blocker`
+      (critical findings), `should` (blockers or important findings) or `nit` (any finding). The
+      review is posted either way.
+    default: none
   upload-run:
     description: Upload the run record, the report and the logs as a workflow artifact.
     default: 'true'
@@ -88,6 +94,7 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         INPUT_REVIEWER: ${{ inputs.reviewer }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
       run: bash "$GITHUB_ACTION_PATH/run.sh" prepare
 
     - id: review
@@ -115,6 +122,13 @@ runs:
         GH_TOKEN: ${{ inputs.github-token }}
         INPUT_LABEL: ${{ inputs.label }}
       run: bash "$GITHUB_ACTION_PATH/run.sh" fallback
+
+    # Runs after the post, so a failing level still leaves the review on the pull request.
+    - if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && steps.post.outcome == 'success' }}
+      shell: bash
+      env:
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+      run: bash "$GITHUB_ACTION_PATH/run.sh" fail-on
 
     - if: ${{ always() && steps.gate.outputs.run == 'true' }}
       shell: bash

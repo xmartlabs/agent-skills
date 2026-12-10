@@ -65,6 +65,7 @@ jobs:
           # paths: |            # review only pull requests that touch these files
           #   src/*
           # reviewer: backend   # the generic profile to use when the repo has none
+          # fail-on: blocker    # fail the job when the review has blockers
 ```
 
 The action is the only step: it decides by itself whether to review (see
@@ -183,6 +184,26 @@ Pass the secret in each `with:` rather than in workflow `env:`, so only the step
 read it. The review job's action checks again with the same rules, so both agree. On
 GitHub-hosted runners in a private repository the gate job bills its own minute on every event.
 
+## Failing the job
+
+By default the action only comments: the job passes whatever the review finds. With `fail-on`,
+it fails after posting the review when there are findings at that level or above, so a required
+check can block the merge:
+
+| `fail-on` | Fails when the review has |
+| --- | --- |
+| `none` (default) | never |
+| `blocker` | a blocker |
+| `should` | a blocker or a should-fix |
+| `nit` | any finding |
+
+The counts come from the run record (`run.json`): the findings that survived their panel, where
+`critical` is a blocker, `important` a should-fix and `nit` a nit. The posted comment groups the
+same findings, but its writer may move one out of 🔴 Blocking when the finding's own text calls it
+non-blocking, so the job can fail on a blocker that the comment lists under 🟡 Should fix. The
+failing step's log says how many of each it counted. A skipped or unposted review fails nothing
+through `fail-on`.
+
 ## Troubleshooting
 
 | What you see | Why | What to do |
@@ -210,6 +231,7 @@ transcript).
 | `once` | `true` | Skip a pull request the action already reviewed (a review of its own with tribunal's footer). |
 | `drafts` | `false` | Also review draft pull requests. |
 | `reviewer` | `frontend` | `frontend` or `backend`: the generic profile used when the repository has none. |
+| `fail-on` | `none` | Fail the job when the review has findings at this level or above: `blocker`, `should` or `nit` (see [Failing the job](#failing-the-job)). The review is posted either way. |
 | `upload-run` | `true` | Upload the run record, the report and the logs as an artifact (14 days). |
 | `upload-transcripts` | `false` | Also upload every model dispatch's transcript (see Security). |
 
