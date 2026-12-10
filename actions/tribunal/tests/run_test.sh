@@ -334,6 +334,10 @@ new_job labeled tribunal; mkdir -p "$(job)"; echo '[1, 2]' > "$(job)/run.json"
 assert_eq "a malformed run record fails" 1 "$(fail_on blocker)"
 assert_ok "with a clear message, not a traceback" grep -qF "fail-on blocker: the run record has no readable findings" "$TMP/fail-on.err"
 assert_fail "and no traceback" grep -qF "Traceback" "$TMP/fail-on.err"
+new_job labeled tribunal; mkdir -p "$(job)"
+echo '{"surviving":[null,{"finding":{"severity":"important","title":"Slow query","file":"src/db.ts"}}]}' > "$(job)/run.json"
+assert_eq "an unreadable entry is skipped and the others still count" 1 "$(fail_on should)"
+assert_ok "a finding without a line shows its file alone" grep -qF "should: Slow query (src/db.ts)" "$TMP/fail-on.err"
 
 # --- node check ---------------------------------------------------------------------------------
 node_check() { : > "$GITHUB_OUTPUT"; bash "$RUN" node-check >/dev/null 2>&1; sed -n 's/^missing=//p' "$GITHUB_OUTPUT"; }

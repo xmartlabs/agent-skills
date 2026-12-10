@@ -321,7 +321,9 @@ level = sys.argv[2]
 try:
     run = json.load(open(sys.argv[1]))
     surviving = run.get("surviving") or []
-    findings = [s["finding"] for s in surviving if isinstance(s.get("finding"), dict)]
+    # An entry that is not a finding object is skipped; the others still count.
+    findings = [s["finding"] for s in surviving
+                if isinstance(s, dict) and isinstance(s.get("finding"), dict)]
 except (ValueError, AttributeError, TypeError):
     print(f"tribunal: fail-on {level}: the run record has no readable findings", file=sys.stderr)
     sys.exit(1)
@@ -336,7 +338,9 @@ for f in findings:
         continue
     counts[kind] += 1
     if kind in fails:
-        where = f"{f.get('file')}:{f.get('line')}" if f.get("file") else "no location"
+        where = f.get("file") or "no location"
+        if f.get("file") and f.get("line") is not None:
+            where += f":{f['line']}"
         counted.append(f"  {kind}: {f.get('title') or 'untitled'} ({where})")
 summary = ", ".join(f"{counts[k]} {k}" for k in order)
 if counted:
