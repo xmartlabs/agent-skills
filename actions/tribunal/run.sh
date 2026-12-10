@@ -308,33 +308,46 @@ if r.get("skipped"): print(r.get("reason") or "no reason given")' "$JOB/run.json
   return 0
 }
 
-# The label is a one-shot request: remove it so adding it again starts a new review.
 # Fails the job when the review has findings at or above INPUT_FAIL_ON. The counts come from the
 # run record's surviving findings: critical is a blocker, important a should, nit a nit.
 cmd_fail_on() {
   check_fail_on || return 2
   local level="${INPUT_FAIL_ON:-none}"
-  [ "$level" = none ] || [ -z "$level" ] && return 0
+  case "$level" in '' | none) return 0 ;; esac
   [ -f "$JOB/run.json" ] || { log "fail-on $level: no run record to count findings from"; return 1; }
   python3 - "$JOB/run.json" "$level" <<'PY'
 import json, sys
-run, level = json.load(open(sys.argv[1])), sys.argv[2]
+level = sys.argv[2]
+try:
+    run = json.load(open(sys.argv[1]))
+    surviving = run.get("surviving") or []
+    findings = [s["finding"] for s in surviving if isinstance(s.get("finding"), dict)]
+except (ValueError, AttributeError, TypeError):
+    print(f"tribunal: fail-on {level}: the run record has no readable findings", file=sys.stderr)
+    sys.exit(1)
 names = {"critical": "blocker", "important": "should", "nit": "nit"}
-counts = {"blocker": 0, "should": 0, "nit": 0}
-for s in run.get("surviving") or []:
-    kind = names.get(((s or {}).get("finding") or {}).get("severity"))
-    if kind:
-        counts[kind] += 1
 order = ["blocker", "should", "nit"]
-failing = sum(counts[k] for k in order[: order.index(level) + 1])
+fails = set(order[: order.index(level) + 1])
+counts = {k: 0 for k in order}
+counted = []
+for f in findings:
+    kind = names.get(f.get("severity"))
+    if not kind:
+        continue
+    counts[kind] += 1
+    if kind in fails:
+        where = f"{f.get('file')}:{f.get('line')}" if f.get("file") else "no location"
+        counted.append(f"  {kind}: {f.get('title') or 'untitled'} ({where})")
 summary = ", ".join(f"{counts[k]} {k}" for k in order)
-if failing:
+if counted:
     print(f"tribunal: fail-on {level}: the review has {summary}", file=sys.stderr)
+    print("\n".join(counted), file=sys.stderr)
     sys.exit(1)
 print(f"tribunal: fail-on {level}: passes ({summary})", file=sys.stderr)
 PY
 }
 
+# The label is a one-shot request: remove it so adding it again starts a new review.
 cmd_cleanup() {
   local label pr slug head
   label="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$INPUT_LABEL")"

@@ -326,6 +326,14 @@ assert_eq "an unknown fail-on level fails" 2 "$(fail_on nits)"
 assert_ok "and names the accepted levels" grep -qF "none, blocker, should or nit" "$TMP/fail-on.err"
 new_job labeled tribunal
 assert_eq "a missing run record fails a strict level" 1 "$(fail_on blocker)"
+new_job labeled tribunal; mkdir -p "$(job)"
+echo '{"surviving":[{"finding":{"severity":"critical","title":"Token leaks","file":"src/auth.ts","line":7}}]}' > "$(job)/run.json"
+fail_on blocker >/dev/null
+assert_ok "a failing level lists the findings it counted" grep -qF "blocker: Token leaks (src/auth.ts:7)" "$TMP/fail-on.err"
+new_job labeled tribunal; mkdir -p "$(job)"; echo '[1, 2]' > "$(job)/run.json"
+assert_eq "a malformed run record fails" 1 "$(fail_on blocker)"
+assert_ok "with a clear message, not a traceback" grep -qF "fail-on blocker: the run record has no readable findings" "$TMP/fail-on.err"
+assert_fail "and no traceback" grep -qF "Traceback" "$TMP/fail-on.err"
 
 # --- node check ---------------------------------------------------------------------------------
 node_check() { : > "$GITHUB_OUTPUT"; bash "$RUN" node-check >/dev/null 2>&1; sed -n 's/^missing=//p' "$GITHUB_OUTPUT"; }

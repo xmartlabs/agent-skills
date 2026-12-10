@@ -201,7 +201,8 @@ The counts come from the run record (`run.json`): the findings that survived the
 `critical` is a blocker, `important` a should-fix and `nit` a nit. The posted comment groups the
 same findings, but its writer may move one out of 🔴 Blocking when the finding's own text calls it
 non-blocking, so the job can fail on a blocker that the comment lists under 🟡 Should fix. The
-failing step's log says how many of each it counted. A skipped or unposted review fails nothing
+failing step's log says how many of each it counted and lists the findings that failed the job,
+with their file and line. A skipped or unposted review fails nothing
 through `fail-on`.
 
 ## Troubleshooting
