@@ -1,0 +1,28 @@
+name: Tribunal
+
+# Reviews a pull request with the released tribunal action when someone adds the `tribunal` label.
+# Label-only so every pull request does not spend a review. Pull requests from forks get no
+# secrets, so they cannot be reviewed. Do not make it a required check (see CLAUDE.md).
+on:
+  pull_request:
+    types: [labeled]
+
+jobs:
+  review:
+    # Other labels would start a runner for nothing and cancel a running review. Fork pull
+    # requests get no secrets, so they are skipped instead of failing on an empty token.
+    if: >-
+      github.event.label.name == 'tribunal' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: tribunal-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: xmartlabs/agent-skills/actions/tribunal@tribunal-action-v1
+        with:
+          claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

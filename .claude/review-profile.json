@@ -1,0 +1,8 @@
+{
+  "riskPaths": [
+    {"focus": "CI workflow", "pattern": "^\\.github/workflows/"},
+    {"focus": "GitHub Action", "pattern": "^actions/[^/]+/(.+/)?action\\.ya?ml$"},
+    {"focus": "release", "pattern": "(^|/)release\\.(sh|json)$"},
+    {"focus": "shared Claude hooks", "pattern": "^\\.claude/(settings\\.json|hooks/)"}
+  ]
+}
