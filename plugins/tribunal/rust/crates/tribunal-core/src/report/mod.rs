@@ -6,5 +6,3 @@
 pub mod carry_forward;
 pub mod draft_comments_strip;
 pub mod js_ext;
-pub mod merged_locations_check;
-pub mod report_fidelity_checks;

@@ -14,12 +14,14 @@ oxc_ast.workspace = true
 oxc_ast_visit.workspace = true
 oxc_parser.workspace = true
 oxc_span.workspace = true
-rquickjs.workspace = true
 regex.workspace = true
 tribunal-core = { path = "../tribunal-core" }
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

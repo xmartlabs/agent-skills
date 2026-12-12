@@ -21,6 +21,68 @@ const GRACE: Duration = Duration::from_secs(5);
 
 const STDERR_TAIL_BYTES: usize = 4096;
 
+/// Commands that walk a directory tree. With one of [`WALK_ROOTS`] as the
+/// first argument they search the whole disk or a whole home directory: a lens
+/// looking for a library's source ran `find / -name cloudflare` on a
+/// reviewer's machine, again and again, until another process killed them.
+const WALKERS: &[&str] = &["find", "bfs", "fd", "rg", "ls -R", "du"];
+const WALK_ROOTS: &[&str] = &[
+    "/",
+    "~",
+    "~/",
+    "$HOME",
+    "/Users",
+    "/home",
+    "/root",
+    "/usr",
+    "/opt",
+    "/Library",
+    "/System",
+    "/Applications",
+    "/Volumes",
+    "/private",
+    "/nix",
+];
+
+/// Told to every child that has `Bash`, after its own system prompt.
+pub const NO_DISK_WALK: &str = "Your Bash tool runs on the reviewer's own machine. Search only inside the working directory and in directories your instructions name, such as unpacked dependency sources. Never walk the whole disk, a home directory or a system directory (`find /`, `find ~`, `cd /` and the like): those commands are refused. When the source of a library is in none of those places, say you could not read it.";
+
+/// The `--disallowedTools` rules that refuse a walk from a root, and a `cd` to
+/// one, which would let a relative walk start there.
+#[must_use]
+pub fn disk_walk_rules() -> Vec<String> {
+    let mut v = Vec::new();
+    for w in WALKERS {
+        for r in WALK_ROOTS {
+            v.push(format!("Bash({w} {r}:*)"));
+        }
+    }
+    for r in WALK_ROOTS {
+        v.push(format!("Bash(cd {r}:*)"));
+        v.push(format!("Bash(pushd {r}:*)"));
+    }
+    v
+}
+
+/// The text appended to the CLI's default system prompt when the request asks
+/// to append rather than replace: its own system prompt, then [`NO_DISK_WALK`]
+/// for a child with `Bash`, as one block.
+fn appended_system_prompt(req: &DispatchRequest) -> Option<String> {
+    if !req.append_system_prompt {
+        return None;
+    }
+    let sp = req.system_prompt.as_deref()?;
+    Some(if req.tools.iter().any(|t| t == "Bash") {
+        if sp.is_empty() {
+            NO_DISK_WALK.to_owned()
+        } else {
+            format!("{sp}\n\n{NO_DISK_WALK}")
+        }
+    } else {
+        sp.to_owned()
+    })
+}
+
 /// A system prompt longer than this goes to the child in a file instead of on
 /// the command line. Windows caps a whole command line at 32,767 characters
 /// and Linux caps one argument at 128 KiB, and a lens prompt that carries the
@@ -61,6 +123,13 @@ impl Drop for PromptFile {
 
 /// Variables a parent Claude Code session sets for itself. A child that
 /// inherits them believes it is part of that session.
+/// The CLI's prompt-cache lifetime. Unset, it is 1 hour on a subscription,
+/// and 1-hour cache writes cost 2x input against 1.25x for 5 minutes. A
+/// dispatch's turns run seconds apart, so the engine asks for 5 minutes
+/// unless the operator set the variable.
+const PROMPT_CACHE_TTL: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
+const DEFAULT_PROMPT_CACHE_TTL: &str = "5m";
+
 const SESSION_VARS: &[&str] = &[
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
@@ -77,22 +146,21 @@ const SESSION_VARS: &[&str] = &[
 /// What else a child loads besides the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Isolation {
-    /// Only the working directory's project settings and no MCP server: the
-    /// operator's global CLAUDE.md, plugins, skills and servers stay out.
-    /// Measured on 2.1.308, a one-file task loaded 4,570 input tokens this way
-    /// against 188,430 inheriting everything.
+    /// No settings file and no MCP server: the operator's global CLAUDE.md,
+    /// plugins, skills and servers stay out, and so does everything the
+    /// reviewed repository's `.claude/` carries. Measured on 2.1.308, a
+    /// one-file task loaded 4,570 input tokens this way against 188,430
+    /// inheriting everything.
     #[default]
     Isolated,
-    /// Everything the operator's own sessions load, as a Workflow subagent
-    /// does. Kept to compare the two.
+    /// The operator's own settings, plugins, skills and servers, as a
+    /// Workflow subagent has them. Kept to compare the two.
     Inherit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaudeAgent {
     pub bin: PathBuf,
-    /// Arguments before the CLI's own: the script when `bin` is node.
-    pub lead: Vec<PathBuf>,
     pub credentials: Credentials,
     pub isolation: Isolation,
     /// A directory each dispatch's event stream is saved to, as
@@ -105,7 +173,6 @@ impl ClaudeAgent {
     pub fn new(bin: impl Into<PathBuf>) -> Self {
         Self {
             bin: bin.into(),
-            lead: Vec::new(),
             credentials: Credentials::Session,
             isolation: Isolation::Isolated,
             transcripts: None,
@@ -127,6 +194,23 @@ impl ClaudeAgent {
         agent
     }
 
+    /// The first line `claude --version` prints, such as `2.1.316 (Claude
+    /// Code)`, for the metrics row. `None` when the CLI cannot be started or
+    /// prints nothing; a run does not depend on it.
+    #[must_use]
+    pub fn cli_version(&self) -> Option<String> {
+        let out = std::process::Command::new(&self.bin)
+            .arg("--version")
+            .env_clear()
+            .envs(self.env(std::env::vars_os()))
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let line = text.lines().next()?.trim();
+        (out.status.success() && !line.is_empty()).then(|| line.to_owned())
+    }
+
     /// On Windows, points `bin` at what an npm or pnpm `claude.cmd` starts,
     /// since that launcher cannot carry the CLI's arguments (see
     /// [`crate::launch`]). Elsewhere it changes nothing. An error says why
@@ -135,9 +219,7 @@ impl ClaudeAgent {
         #[cfg(windows)]
         {
             let path = std::env::var_os("PATH");
-            let found = crate::launch::resolve(&self.bin, path.as_deref())?;
-            self.bin = found.program;
-            self.lead = found.lead;
+            self.bin = crate::launch::resolve(&self.bin, path.as_deref())?;
         }
         Ok(())
     }
@@ -167,13 +249,19 @@ impl ClaudeAgent {
             "--verbose".to_owned(),
             "--no-session-persistence".to_owned(),
         ];
-        match (prompt_file, &req.system_prompt) {
-            (Some(path), _) => a.extend([
+        let appended = appended_system_prompt(req);
+        match (prompt_file, &req.system_prompt, &appended) {
+            (Some(path), _, Some(_)) => a.extend([
+                "--append-system-prompt-file".to_owned(),
+                path.to_string_lossy().into_owned(),
+            ]),
+            (Some(path), _, None) => a.extend([
                 "--system-prompt-file".to_owned(),
                 path.to_string_lossy().into_owned(),
             ]),
-            (None, Some(sp)) => a.extend(["--system-prompt".to_owned(), sp.clone()]),
-            (None, None) => {}
+            (None, _, Some(text)) => a.extend(["--append-system-prompt".to_owned(), text.clone()]),
+            (None, Some(sp), None) => a.extend(["--system-prompt".to_owned(), sp.clone()]),
+            (None, None, None) => {}
         }
         if let Some(m) = req.model.as_deref().filter(|m| !m.is_empty()) {
             a.extend(["--model".to_owned(), m.to_owned()]);
@@ -186,15 +274,28 @@ impl ClaudeAgent {
         if !tools.is_empty() {
             a.extend(["--allowedTools".to_owned(), tools]);
         }
+        if req.tools.iter().any(|t| t == "Bash") {
+            a.push("--disallowedTools".to_owned());
+            a.extend(disk_walk_rules());
+            if appended.is_none() {
+                a.extend(["--append-system-prompt".to_owned(), NO_DISK_WALK.to_owned()]);
+            }
+        }
         if let Some(schema) = &req.schema {
             a.extend(["--json-schema".to_owned(), schema.to_string()]);
         }
+        // A child's working directory is the checkout of the pull request
+        // under review, so its project and local settings are the PR's own:
+        // their hooks, `env` and MCP servers would run on the reviewer's
+        // machine. No child loads them, inheriting or not.
         if self.isolation == Isolation::Isolated && !req.inherit_settings {
             a.extend([
                 "--setting-sources".to_owned(),
-                "project".to_owned(),
+                String::new(),
                 "--strict-mcp-config".to_owned(),
             ]);
+        } else {
+            a.extend(["--setting-sources".to_owned(), "user".to_owned()]);
         }
         a
     }
@@ -212,13 +313,18 @@ impl ClaudeAgent {
             .into_iter()
             .filter(|(k, _)| {
                 let k = k.to_string_lossy();
-                !SESSION_VARS.contains(&k.as_ref())
+                // The binary removes it at startup; a library caller may not.
+                k != "TRIBUNAL_CONVENTIONS_TOKEN"
+                    && !SESSION_VARS.contains(&k.as_ref())
                     && !(drop_keys && (k == "ANTHROPIC_API_KEY" || k == "ANTHROPIC_AUTH_TOKEN"))
             })
             .collect();
         if let Credentials::ApiKey(key) = &self.credentials {
             env.retain(|(k, _)| k != "ANTHROPIC_API_KEY");
             env.push(("ANTHROPIC_API_KEY".into(), key.into()));
+        }
+        if !env.iter().any(|(k, _)| k == PROMPT_CACHE_TTL) {
+            env.push((PROMPT_CACHE_TTL.into(), DEFAULT_PROMPT_CACHE_TTL.into()));
         }
         env
     }
@@ -236,8 +342,8 @@ impl Agent for ClaudeAgent {
                 req.cwd.display()
             ));
         }
-        let prompt_file = match req
-            .system_prompt
+        let system_text = appended_system_prompt(req).or_else(|| req.system_prompt.clone());
+        let prompt_file = match system_text
             .as_deref()
             .filter(|sp| sp.len() > SYSTEM_PROMPT_ARG_BYTES)
         {
@@ -253,8 +359,7 @@ impl Agent for ClaudeAgent {
             None => None,
         };
         let mut cmd = Command::new(&self.bin);
-        cmd.args(&self.lead)
-            .args(self.args_with_prompt_file(req, prompt_file.as_ref().map(|f| f.0.as_path())))
+        cmd.args(self.args_with_prompt_file(req, prompt_file.as_ref().map(|f| f.0.as_path())))
             .env_clear()
             .envs(self.env(std::env::vars_os()))
             .current_dir(&req.cwd)
@@ -430,6 +535,32 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[cfg(unix)]
+    #[test]
+    fn cli_version_is_the_first_line_the_cli_prints() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("tribunal-cli-version-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = |name: &str, body: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let ok = script(
+            "claude-ok",
+            "echo '2.1.316 (Claude Code)'; echo second line",
+        );
+        let failing = script("claude-fail", "echo 'oops'; exit 1");
+        assert_eq!(
+            ClaudeAgent::new(&ok).cli_version().as_deref(),
+            Some("2.1.316 (Claude Code)")
+        );
+        assert_eq!(ClaudeAgent::new(&failing).cli_version(), None);
+        assert_eq!(ClaudeAgent::new(dir.join("missing")).cli_version(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn req() -> DispatchRequest {
         let mut r = DispatchRequest::new("lens:1", "review this", "/tmp");
         r.model = Some("claude-sonnet-5-5".into());
@@ -448,7 +579,7 @@ mod tests {
         assert!(has(["--tools", "Read,Bash"]));
         assert!(has(["--allowedTools", "Read,Bash"]));
         assert!(has(["--json-schema", r#"{"type":"object"}"#]));
-        assert!(has(["--setting-sources", "project"]));
+        assert!(has(["--setting-sources", ""]));
         assert!(a.contains(&"--strict-mcp-config".to_owned()));
         assert!(!a.iter().any(|x| x == "--agent" || x == "--bare"));
     }
@@ -474,6 +605,48 @@ mod tests {
     }
 
     #[test]
+    fn an_appended_system_prompt_keeps_the_default_one_and_carries_the_disk_rule() {
+        let replaces = |a: &[String]| {
+            a.iter()
+                .any(|x| x == "--system-prompt" || x == "--system-prompt-file")
+        };
+        let appends = |a: &[String]| {
+            a.windows(2)
+                .filter(|w| w[0] == "--append-system-prompt")
+                .map(|w| w[1].clone())
+                .collect::<Vec<_>>()
+        };
+        let mut r = req();
+        r.system_prompt = Some("plain text".into());
+        r.append_system_prompt = true;
+        let a = ClaudeAgent::new("claude").args(&r);
+        assert!(!replaces(&a));
+        assert_eq!(appends(&a), [format!("plain text\n\n{NO_DISK_WALK}")]);
+
+        r.tools = vec!["Read".into()];
+        let a = ClaudeAgent::new("claude").args(&r);
+        assert!(!replaces(&a));
+        assert_eq!(appends(&a), ["plain text"]);
+
+        let long = "x".repeat(SYSTEM_PROMPT_ARG_BYTES + 1);
+        r.system_prompt = Some(long.clone());
+        let a = ClaudeAgent::new("claude").args_with_prompt_file(&r, Some(Path::new("/t/sp.md")));
+        assert!(a
+            .windows(2)
+            .any(|w| w[0] == "--append-system-prompt-file" && w[1] == "/t/sp.md"));
+        assert!(!replaces(&a) && appends(&a).is_empty());
+        assert!(!a.iter().any(|x| x.contains(&long)));
+
+        let mut r = req();
+        r.system_prompt = Some("plain text".into());
+        let a = ClaudeAgent::new("claude").args(&r);
+        assert!(a
+            .windows(2)
+            .any(|w| w[0] == "--system-prompt" && w[1] == "plain text"));
+        assert_eq!(appends(&a), [NO_DISK_WALK]);
+    }
+
+    #[test]
     fn tool_calls_are_read_from_the_stream() {
         let stream = concat!(
             r#"{"type":"system","subtype":"init"}"#,
@@ -492,6 +665,34 @@ mod tests {
     }
 
     #[test]
+    fn a_child_with_bash_may_not_walk_the_disk() {
+        let a = ClaudeAgent::new("claude").args(&req());
+        let at = a.iter().position(|x| x == "--disallowedTools").unwrap();
+        let rules: Vec<&String> = a[at + 1..]
+            .iter()
+            .take_while(|x| !x.starts_with("--"))
+            .collect();
+        for r in [
+            "Bash(find /:*)",
+            "Bash(find ~:*)",
+            "Bash(bfs /:*)",
+            "Bash(rg /Users:*)",
+            "Bash(cd /:*)",
+        ] {
+            assert!(rules.iter().any(|x| *x == r), "{r}");
+        }
+        assert!(a
+            .windows(2)
+            .any(|w| w[0] == "--append-system-prompt" && w[1] == NO_DISK_WALK));
+
+        let mut read_only = req();
+        read_only.tools = vec!["Read".into()];
+        let a = ClaudeAgent::new("claude").args(&read_only);
+        assert!(!a.contains(&"--disallowedTools".to_owned()));
+        assert!(!a.contains(&"--append-system-prompt".to_owned()));
+    }
+
+    #[test]
     fn no_tools_is_an_explicit_empty_list() {
         let mut r = req();
         r.tools.clear();
@@ -501,11 +702,14 @@ mod tests {
     }
 
     #[test]
-    fn inherit_loads_the_operator_settings() {
+    fn inherit_loads_the_operator_settings_and_not_the_repository() {
         let mut agent = ClaudeAgent::new("claude");
         agent.isolation = Isolation::Inherit;
         let a = agent.args(&req());
-        assert!(!a.contains(&"--setting-sources".to_owned()));
+        assert!(a
+            .windows(2)
+            .any(|w| w[0] == "--setting-sources" && w[1] == "user"));
+        assert!(!a.contains(&"--strict-mcp-config".to_owned()));
     }
 
     #[test]
@@ -514,9 +718,32 @@ mod tests {
         let mut r = req();
         r.inherit_settings = true;
         let a = agent.args(&r);
-        assert!(!a.contains(&"--setting-sources".to_owned()));
+        assert!(a
+            .windows(2)
+            .any(|w| w[0] == "--setting-sources" && w[1] == "user"));
         assert!(!a.contains(&"--strict-mcp-config".to_owned()));
-        assert!(agent.args(&req()).contains(&"--setting-sources".to_owned()));
+        let isolated = agent.args(&req());
+        assert!(isolated
+            .windows(2)
+            .any(|w| w[0] == "--setting-sources" && w[1].is_empty()));
+    }
+
+    #[test]
+    fn children_get_a_five_minute_cache_unless_the_operator_set_one() {
+        let ttl = |env: &[(OsString, OsString)]| -> Vec<String> {
+            env.iter()
+                .filter(|(k, _)| k == "CLAUDE_CODE_PROMPT_CACHE_TTL")
+                .map(|(_, v)| v.to_string_lossy().into_owned())
+                .collect()
+        };
+        let agent = ClaudeAgent::new("claude");
+        let unset: Vec<(OsString, OsString)> = vec![("PATH".into(), "/bin".into())];
+        assert_eq!(ttl(&agent.env(unset)), ["5m"]);
+        let set: Vec<(OsString, OsString)> = vec![
+            ("PATH".into(), "/bin".into()),
+            ("CLAUDE_CODE_PROMPT_CACHE_TTL".into(), "1h".into()),
+        ];
+        assert_eq!(ttl(&agent.env(set)), ["1h"]);
     }
 
     #[test]
@@ -536,7 +763,14 @@ mod tests {
             .iter()
             .map(|(k, _)| k.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(keys, ["PATH", "CLAUDE_CODE_USE_BEDROCK"]);
+        assert_eq!(
+            keys,
+            [
+                "PATH",
+                "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_PROMPT_CACHE_TTL"
+            ]
+        );
 
         let mut keyed = ClaudeAgent::new("claude");
         keyed.credentials = Credentials::ApiKey("mine".into());
@@ -557,6 +791,16 @@ mod tests {
                 .find(|(n, _)| *n == k)
                 .map(|(_, v)| (*v).to_owned())
         }
+    }
+
+    #[test]
+    fn a_child_never_gets_the_conventions_token() {
+        let env = ClaudeAgent::new("claude").env([
+            ("TRIBUNAL_CONVENTIONS_TOKEN".into(), "docs".into()),
+            ("PATH".into(), "/bin".into()),
+        ]);
+        assert!(!env.iter().any(|(k, _)| k == "TRIBUNAL_CONVENTIONS_TOKEN"));
+        assert!(env.contains(&("PATH".into(), "/bin".into())));
     }
 
     #[test]

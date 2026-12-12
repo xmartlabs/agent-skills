@@ -243,10 +243,16 @@ async fn ok(fut: impl std::future::Future<Output = std::io::Result<crate::exec::
     fut.await.is_ok_and(|o| o.ok())
 }
 
-/// Builds the pinned checkout as [`head_worktree_bash`] does, run in `cwd`
-/// with `${TMPDIR:-/tmp}` = `tmpdir`, and returns what the bash prints:
-/// `CREATED_WORKTREE <path>`, `CLONED:<path>` or `WORKTREE_FAILED`, with its
-/// newline.
+/// Builds the pinned checkout in a temporary directory and returns what
+/// [`head_worktree_bash`] prints: `CLONED:<path>` or `WORKTREE_FAILED`, with
+/// its newline.
+///
+/// Declared difference from the bash: the bash made a worktree in the working
+/// directory's repo when its `origin` was the reviewed repo, and fetched the
+/// commit into it when it was missing. That wrote to the reviewer's own `.git`
+/// (a `worktrees/` entry, fetched objects), so the checkout is always a clone
+/// of the remote now and the review never touches the working directory's repo.
+/// `CREATED_WORKTREE` is still understood by [`parse_head_worktree`].
 pub async fn build_head_worktree(
     tools: &Tools,
     sha: &str,
@@ -256,29 +262,13 @@ pub async fn build_head_worktree(
     tmpdir: &str,
 ) -> String {
     let wt = mktemp_then_rmdir(tmpdir, pr_number, cwd);
+    if wt.is_empty() {
+        // `mktemp` failed: there is no directory to clone into, and an empty
+        // destination must not reach `gh`.
+        return "WORKTREE_FAILED\n".to_owned();
+    }
     let sha_words = words(sha);
     let repo_words = words(repo);
-    let add_args: Vec<&str> = ["worktree", "add", "--force", "--detach", wt.as_str()]
-        .into_iter()
-        .chain(sha_words.iter().copied())
-        .collect();
-
-    let ambient = tools
-        .git(&["remote", "get-url", "origin"], cwd)
-        .await
-        .is_ok_and(|o| input_lines(&o.stdout).any(|l| grep_i(l, repo)));
-    if ambient && !ok(tools.git(&add_args, cwd)).await {
-        let fetch: Vec<&str> = ["fetch", "origin"]
-            .into_iter()
-            .chain(sha_words.iter().copied())
-            .collect();
-        let _ = tools.git(&fetch, cwd).await;
-        let _ = tools.git(&add_args, cwd).await;
-    }
-    if ok(tools.git(&["-C", &wt, "rev-parse", "HEAD"], cwd)).await {
-        return format!("CREATED_WORKTREE {wt}\n");
-    }
-    rm_rf(&wt, cwd);
     let clone: Vec<&str> = ["repo", "clone"]
         .into_iter()
         .chain(repo_words.iter().copied())
@@ -422,9 +412,51 @@ pub async fn prepare_head_worktree(
     Ok(Some(js::trim(&out).to_owned()))
 }
 
+/// The teardown of a tree the run made: `git worktree remove --force` for a
+/// worktree, `rm -rf` for a plain clone. Best effort, as in the workflow.
+/// Whatever an agent left running inside the tree is killed first.
+pub async fn remove_tree(tools: &Tools, path: &str, plain_clone: bool, cwd: &Path) {
+    crate::proc::kill_inside(&in_cwd(Some(cwd), path)).await;
+    if plain_clone {
+        rm_rf(path, Some(cwd));
+    } else {
+        let _ = tools
+            .git(&["worktree", "remove", "--force", path], Some(cwd))
+            .await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn removing_a_tree_kills_what_an_agent_left_running_in_it() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let tree = std::env::temp_dir().join(format!(
+            "tribunal-remove-tree-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tree).unwrap();
+        let mut left = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(&tree)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+
+        let parent = tree.parent().unwrap().to_path_buf();
+        let name = tree.file_name().unwrap().to_str().unwrap().to_owned();
+        remove_tree(&Tools::default(), &name, true, &parent).await;
+
+        assert!(left.wait().unwrap().signal().is_some());
+        assert!(!tree.exists());
+    }
     use serde_json::json;
 
     #[test]

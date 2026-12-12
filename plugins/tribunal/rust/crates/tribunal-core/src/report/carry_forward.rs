@@ -53,20 +53,29 @@ fn file_or_empty(f: &Value) -> Value {
     }
 }
 
-/// Ports `cfSameFinding`: same file, and either lines within the window or
-/// enough shared title tokens.
+fn same_file(a: &Value, b: &Value) -> bool {
+    js::truthy(Some(a))
+        && js::truthy(Some(b))
+        && js_ext::strict_eq(Some(&file_or_empty(a)), Some(&file_or_empty(b)))
+}
+
+/// Whether a current finding raises the same defect as a prior one: same
+/// file, enough shared title tokens, and lines within `CF_LINE_WINDOW`.
+/// `cfSameFinding` took either condition alone, and a match reports the prior
+/// as still open without verification. Place alone matched any other defect
+/// raised near a fixed prior. A title alone matched a defect hundreds of
+/// lines away that shared the file's vocabulary, such as a missing guard in
+/// one test taken for the guard just added to another. A finding without a
+/// line matches nothing, so its prior goes to verification.
 pub fn cf_same_finding(a: &Value, b: &Value) -> bool {
-    if !js::truthy(Some(a)) || !js::truthy(Some(b)) {
+    cf_same_title(a, b) && cf_same_place(a, b)
+}
+
+/// The title branch of `cfSameFinding`: same file and enough shared title
+/// tokens.
+pub fn cf_same_title(a: &Value, b: &Value) -> bool {
+    if !same_file(a, b) {
         return false;
-    }
-    if !js_ext::strict_eq(Some(&file_or_empty(a)), Some(&file_or_empty(b))) {
-        return false;
-    }
-    let la = js_ext::to_number(js::get(a, "line"));
-    let lb = js_ext::to_number(js::get(b, "line"));
-    if la.is_finite() && lb.is_finite() && la > 0.0 && lb > 0.0 && (la - lb).abs() <= CF_LINE_WINDOW
-    {
-        return true;
     }
     let ta = cf_tokens(js::get(a, "title"));
     let tb = cf_tokens(js::get(b, "title"));
@@ -75,6 +84,17 @@ pub fn cf_same_finding(a: &Value, b: &Value) -> bool {
     }
     let shared = ta.iter().filter(|t| tb.contains(t)).count();
     shared as f64 / ta.len().min(tb.len()) as f64 >= CF_TITLE_OVERLAP_MIN
+}
+
+/// The place branch of `cfSameFinding`: same file and lines within
+/// `CF_LINE_WINDOW`.
+pub fn cf_same_place(a: &Value, b: &Value) -> bool {
+    if !same_file(a, b) {
+        return false;
+    }
+    let la = js_ext::to_number(js::get(a, "line"));
+    let lb = js_ext::to_number(js::get(b, "line"));
+    la.is_finite() && lb.is_finite() && la > 0.0 && lb > 0.0 && (la - lb).abs() <= CF_LINE_WINDOW
 }
 
 /// Ports `incrementalFallbackFor`. `None` when there was no baseline or the
@@ -231,13 +251,24 @@ pub fn verdict_for(
             js::truthy(Some(f))
                 && !js::truthy(js::get(f, "verifiedByGateNote"))
                 && js::get(f, "adjudicated") != Some(&Value::Bool(false))
+                // Not from the workflow: a scenario-question finding the
+                // ranking placed below the blocking bar stays in the report
+                // but does not block (`--scenario-questions`).
+                && !js::truthy(js::get(f, "rankedBelowBlocking"))
+                // Not from the workflow: every line the finding quotes is
+                // code this pull request did not change.
+                && !js::truthy(js::get(f, "preExistingCode"))
         })
         .collect();
     let critical_survivor = blocking.iter().any(|f| severity_is(f, "critical"));
+    // Not from the workflow: `rankedAtBlocking` marks a finding the ranking
+    // put at or above `--block-min-worth`, which the report lists under
+    // "Blocking"; without it the verdict could say COMMENT under a blocker.
     let escalated_important = blocking.iter().any(|f| {
         severity_is(f, "important")
             && (js::truthy(js::get(f, "isBehaviorChanging"))
-                || js::truthy(js::get(f, "touchesHighRiskSurface")))
+                || js::truthy(js::get(f, "touchesHighRiskSurface"))
+                || js::truthy(js::get(f, "rankedAtBlocking")))
     });
     let critical_prior = priors.contains(&s("critical"));
     if critical_survivor || escalated_important || critical_prior {
@@ -366,12 +397,30 @@ fn with(p: &Value, extra: &[(&str, Value)]) -> Value {
 /// JavaScript throws: a `null` prior finding, a findings list that is not
 /// iterable, a scope list that is neither an array nor a string, an
 /// adjacency entry that has a length but no `map`, or a `null` adjacency
-/// item.
+/// item. A prior finding matches a current one by [`cf_same_finding`].
 pub fn classify_prior_findings(
     scope: Option<&Value>,
     prior_findings: Option<&Value>,
     current_findings: &[Value],
     import_adjacency: Option<&Map<String, Value>>,
+) -> Result<PriorClassification, String> {
+    classify_prior_findings_by(
+        scope,
+        prior_findings,
+        current_findings,
+        import_adjacency,
+        cf_same_finding,
+    )
+}
+
+/// [`classify_prior_findings`] with the match between a prior and a current
+/// finding given, so the differential test can run the Workflow's.
+pub fn classify_prior_findings_by(
+    scope: Option<&Value>,
+    prior_findings: Option<&Value>,
+    current_findings: &[Value],
+    import_adjacency: Option<&Map<String, Value>>,
+    same: impl Fn(&Value, &Value) -> bool,
 ) -> Result<PriorClassification, String> {
     let mut out = PriorClassification::default();
     let Some(scope) = scope.filter(|s| js::truthy(Some(s))) else {
@@ -416,7 +465,7 @@ pub fn classify_prior_findings(
             continue;
         }
         if in_list(list("changed"), file)? || in_list(list("added"), file)? {
-            match current_findings.iter().find(|c| cf_same_finding(&p, c)) {
+            match current_findings.iter().find(|c| same(&p, c)) {
                 Some(m) => {
                     let mut spread = js_ext::spread(&p);
                     // `matchedTitle: undefined` keeps the key, and JSON drops it.
@@ -447,6 +496,27 @@ pub fn classify_prior_findings(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_question_finding_ranked_below_blocking_does_not_request_changes() {
+        let f = json!({"severity": "critical", "adjudicated": true, "rankedBelowBlocking": true});
+        assert_eq!(verdict_for(Some(&[f]), None), "COMMENT");
+        let g = json!({"severity": "critical", "adjudicated": true});
+        assert_eq!(verdict_for(Some(&[g]), None), "REQUEST CHANGES");
+    }
+
+    #[test]
+    fn an_important_finding_ranked_at_the_blocking_bar_requests_changes() {
+        let f = json!({"severity": "important", "adjudicated": true, "rankedAtBlocking": true});
+        assert_eq!(verdict_for(Some(&[f]), None), "REQUEST CHANGES");
+        let unranked = json!({"severity": "important", "adjudicated": true});
+        assert_eq!(verdict_for(Some(&[unranked]), None), "COMMENT");
+        let nit = json!({"severity": "nit", "adjudicated": true, "rankedAtBlocking": true});
+        assert_eq!(verdict_for(Some(&[nit]), None), "APPROVE");
+        let demoted = json!({"severity": "important", "adjudicated": true, "rankedAtBlocking": true,
+            "verifiedByGateNote": "Downgraded from Blocking: verifiedBy is missing"});
+        assert_eq!(verdict_for(Some(&[demoted]), None), "COMMENT");
+    }
     use super::*;
 
     #[test]
@@ -466,7 +536,45 @@ mod tests {
         assert!(!cf_same_finding(&a, &b));
         let c = json!({"file": "w.ts", "line": "0x1E", "title": "x"});
         let d = json!({"file": "w.ts", "line": 60, "title": "y"});
-        assert!(cf_same_finding(&c, &d));
+        assert!(!cf_same_finding(&c, &d));
+        assert!(cf_same_place(&c, &d));
+    }
+
+    #[test]
+    fn a_fixed_prior_near_another_defect_goes_to_verification() {
+        let scope = json!({"changed": ["w.ts"], "unchanged": [], "gone": [], "added": []});
+        let prior = json!([{"file": "w.ts", "line": 100, "title": "Retry flips the row to error", "severity": "critical"}]);
+        let current = [
+            json!({"file": "w.ts", "line": 120, "title": "Log message names the wrong queue", "severity": "nit"}),
+        ];
+        let out = classify_prior_findings(Some(&scope), Some(&prior), &current, None).unwrap();
+        assert!(out.still_open.is_empty());
+        assert_eq!(
+            out.not_resurfaced[0]["title"],
+            json!("Retry flips the row to error")
+        );
+        let reraised = [
+            json!({"file": "w.ts", "line": 140, "title": "The retry still flips the row to error"}),
+        ];
+        let out = classify_prior_findings(Some(&scope), Some(&prior), &reraised, None).unwrap();
+        assert_eq!(out.still_open.len(), 1);
+        assert!(out.not_resurfaced.is_empty());
+    }
+
+    #[test]
+    fn a_shared_title_far_away_or_without_a_line_goes_to_verification() {
+        let scope = json!({"changed": ["w.ts"], "unchanged": [], "gone": [], "added": []});
+        let prior = json!([{"file": "w.ts", "line": 492, "title": "Upload retry can re-send a request while the first attempt's response is still pending"}]);
+        let far = [
+            json!({"file": "w.ts", "line": 840, "title": "Delete retries have no guard against a late request from the previous attempt (the upload retry test has one)"}),
+        ];
+        assert!(cf_same_title(&prior[0], &far[0]));
+        let out = classify_prior_findings(Some(&scope), Some(&prior), &far, None).unwrap();
+        assert!(out.still_open.is_empty());
+        assert_eq!(out.not_resurfaced.len(), 1);
+        let unplaced = [json!({"file": "w.ts", "title": "Upload retry re-sends a request"})];
+        let out = classify_prior_findings(Some(&scope), Some(&prior), &unplaced, None).unwrap();
+        assert!(out.still_open.is_empty());
     }
 
     #[test]

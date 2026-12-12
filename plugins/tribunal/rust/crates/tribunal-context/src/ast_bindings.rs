@@ -1,5 +1,5 @@
-//! The parser half of `lib/blast-radius.mjs` (`bindingRefs`,
-//! `returnsPromise`) and the syntax layer `lib/attention-facts.mjs` stands on.
+//! `bindingRefs`, the parser half of the retired `lib/blast-radius.mjs`, which
+//! the pre-existing label uses to find where a pull request calls a binding.
 //!
 //! The script parses with the reviewed repo's `typescript` package
 //! (`ts.createSourceFile`, syntax only). This port parses with oxc and reads
@@ -36,9 +36,9 @@ use std::sync::Mutex;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, ArrowFunctionBody, AssignmentOperator, BindingPattern, ChainElement, Expression,
-    Function, FunctionType, ImportDeclarationSpecifier, JSXMemberExpressionObject,
-    MethodDefinitionKind, ModuleExportName, PropertyKey, PropertyKind, TSTypeName, UnaryOperator,
+    Argument, ArrowFunctionBody, BindingPattern, ChainElement, Expression, Function, FunctionType,
+    ImportDeclarationSpecifier, JSXMemberExpressionObject, MethodDefinitionKind, ModuleExportName,
+    PropertyKey, PropertyKind, TSTypeName,
 };
 use oxc_ast::AstKind;
 use oxc_ast_visit::Visit;
@@ -46,11 +46,8 @@ use oxc_parser::{ParseOptions, Parser};
 use oxc_span::{GetSpan, SourceType, Span};
 use tribunal_core::js;
 
-use crate::blast_radius::{spec_points_at, utf16_prefix};
+use crate::ts_scan::{spec_points_at, utf16_prefix};
 
-/// What the port names in `attention.parser`, where the script names
-/// `typescript <version>`.
-pub const PARSER: &str = "oxc_parser 0.155.0";
 const TEXT_CHARS: usize = 100;
 
 /// TypeScript's `ScriptKind` for a path, which picks JSX or not.
@@ -67,9 +64,7 @@ fn js_ext(file: &str) -> bool {
 }
 
 impl ScriptKind {
-    /// `bindingRefs`, `returnsPromise`, `factsForFile` and attention-facts'
-    /// `parse`:
-    /// `.tsx`, `.jsx`, `.js|.mjs|.cjs`, else TS.
+    /// `bindingRefs`: `.tsx`, `.jsx`, `.js|.mjs|.cjs`, else TS.
     #[must_use]
     pub fn of(file: &str) -> Self {
         if file.ends_with(".tsx") {
@@ -97,7 +92,7 @@ impl ScriptKind {
 /// The TypeScript node kinds the script tests for. Everything else is
 /// [`Tag::Other`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tag {
+pub(crate) enum Tag {
     Identifier,
     /// `PropertyAccessExpression`: `a.b`, `a.#b`, and `<a.b>` in JSX.
     PropertyAccess,
@@ -125,7 +120,7 @@ pub enum Tag {
     Other,
 }
 
-pub struct Node<'a> {
+pub(crate) struct Node<'a> {
     pub kind: AstKind<'a>,
     pub tag: Tag,
     pub start: u32,
@@ -144,26 +139,9 @@ impl Node<'_> {
 }
 
 /// A parsed file seen as TypeScript would shape it.
-pub struct Tree<'a> {
-    pub src: &'a str,
+pub(crate) struct Tree<'a> {
     pub nodes: Vec<Node<'a>>,
     line_starts: Vec<usize>,
-}
-
-/// A function-like node's body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Body {
-    Block(usize),
-    Expr(usize),
-}
-
-impl Body {
-    #[must_use]
-    pub fn node(self) -> usize {
-        match self {
-            Self::Block(i) | Self::Expr(i) => i,
-        }
-    }
 }
 
 fn line_starts(src: &str) -> Vec<usize> {
@@ -195,7 +173,7 @@ fn line_starts(src: &str) -> Vec<usize> {
 /// `RangeError` and the file yields nothing); oxc's would abort the process,
 /// so a file nested deeper is not parsed at all, which yields the same
 /// nothing.
-pub const MAX_NESTING: usize = 1000;
+pub(crate) const MAX_NESTING: usize = 1000;
 /// The stack a parse runs on: deep enough for [`MAX_NESTING`] levels of any
 /// construct in a debug build, reserved rather than committed.
 const PARSE_STACK: usize = 256 << 20;
@@ -209,7 +187,7 @@ const PARSE_STACK: usize = 256 << 20;
 /// bracket in a regular expression or in JSX text hid a closing bracket on
 /// every such line, and a long but shallow file passed the limit.
 #[must_use]
-pub fn nesting_depth(src: &str) -> usize {
+pub(crate) fn nesting_depth(src: &str) -> usize {
     #[derive(PartialEq)]
     enum Mode {
         Code,
@@ -332,7 +310,7 @@ fn regex_end(b: &[u8], i: usize) -> Option<usize> {
 /// Parses `content` as TypeScript would for `file` with `kind`, and hands the
 /// tree to `f`. A file oxc cannot parse at all, or nested deeper than
 /// [`MAX_NESTING`], is an empty program.
-pub fn with_tree<R: Send>(
+pub(crate) fn with_tree<R: Send>(
     file: &str,
     content: &str,
     kind: ScriptKind,
@@ -348,28 +326,7 @@ pub fn with_tree<R: Send>(
     })
 }
 
-/// Runs one per-file step the way the script's `try { … } catch {}` around it
-/// does: a panic on that file (a parser bug, say) yields `None` and the run
-/// goes on with the next file. [`with_tree`] re-raises a parse thread's panic
-/// in the caller, so this is where it stops.
-pub fn guarded<R>(f: impl FnOnce() -> R) -> Option<R> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
-}
-
 static PANIC_MARKERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// Test hook: while `marker` is set, parsing any file whose text contains it
-/// panics, so a test can show a parser panic costs only that file. Each test
-/// sets its own marker, so tests running in parallel do not interfere.
-#[doc(hidden)]
-pub fn set_panic_marker(marker: &str, on: bool) {
-    if let Ok(mut m) = PANIC_MARKERS.lock() {
-        m.retain(|x| x != marker);
-        if on {
-            m.push(marker.to_owned());
-        }
-    }
-}
 
 fn parse_and<R>(file: &str, content: &str, kind: ScriptKind, f: impl FnOnce(&Tree<'_>) -> R) -> R {
     let markers = PANIC_MARKERS.lock().map(|m| m.clone()).unwrap_or_default();
@@ -406,29 +363,10 @@ fn parse_and<R>(file: &str, content: &str, kind: ScriptKind, f: impl FnOnce(&Tre
         n.children.sort_by_key(|&c| starts[c]);
     }
     let tree = Tree {
-        src: content,
         nodes,
         line_starts: line_starts(content),
     };
     f(&tree)
-}
-
-/// The syntax errors oxc reports for `content` parsed as [`with_tree`]
-/// parses it, and whether the error was fatal (an empty program).
-#[must_use]
-pub fn parse_errors(file: &str, content: &str, kind: ScriptKind) -> (Vec<String>, bool) {
-    let alloc = Allocator::default();
-    let ret = Parser::new(&alloc, content, kind.source_type(file))
-        .with_options(ParseOptions {
-            preserve_parens: true,
-            allow_return_outside_function: true,
-            ..ParseOptions::default()
-        })
-        .parse();
-    (
-        ret.diagnostics.iter().map(ToString::to_string).collect(),
-        ret.fatal_error,
-    )
 }
 
 struct Builder<'a> {
@@ -622,7 +560,7 @@ impl<'a> Visit<'a> for Builder<'a> {
 /// `ts.isStringLiteralLike(e)` and its `.text`: a string literal or a
 /// template with no substitutions.
 #[must_use]
-pub fn string_like(e: &Expression<'_>) -> Option<String> {
+pub(crate) fn string_like(e: &Expression<'_>) -> Option<String> {
     match e {
         Expression::StringLiteral(s) => Some(js_string!(s.value)),
         Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
@@ -634,14 +572,14 @@ pub fn string_like(e: &Expression<'_>) -> Option<String> {
 
 /// [`string_like`] for a call argument; a spread is not one.
 #[must_use]
-pub fn arg_string_like(a: &Argument<'_>) -> Option<String> {
+pub(crate) fn arg_string_like(a: &Argument<'_>) -> Option<String> {
     a.as_expression().and_then(string_like)
 }
 
 /// A JavaScript string as Rust holds it: a lone surrogate becomes U+FFFD.
 /// Called through [`js_string!`] with oxc's string value.
 #[must_use]
-pub fn wtf_string(utf8: Option<&str>, units: impl Iterator<Item = u16>) -> String {
+pub(crate) fn wtf_string(utf8: Option<&str>, units: impl Iterator<Item = u16>) -> String {
     match utf8 {
         Some(t) => t.to_owned(),
         None => String::from_utf16_lossy(&units.collect::<Vec<_>>()),
@@ -680,17 +618,6 @@ impl<'a> Tree<'a> {
     }
 
     #[must_use]
-    pub fn span_text(&self, s: Span) -> &'a str {
-        &self.src[s.start as usize..s.end as usize]
-    }
-
-    /// `n.getText(sf)`.
-    #[must_use]
-    pub fn text(&self, i: usize) -> &'a str {
-        self.span_text(self.nodes[i].span())
-    }
-
-    #[must_use]
     pub fn tag(&self, i: usize) -> Tag {
         self.nodes[i].tag
     }
@@ -698,24 +625,6 @@ impl<'a> Tree<'a> {
     #[must_use]
     pub fn parent(&self, i: usize) -> Option<usize> {
         self.nodes[i].parent
-    }
-
-    /// The direct child of `i` whose oxc node spans exactly `span` (a
-    /// declaration's own span, before the view moves its start to `export`).
-    #[must_use]
-    pub fn child_at(&self, i: usize, span: Span) -> Option<usize> {
-        self.nodes[i]
-            .children
-            .iter()
-            .copied()
-            .find(|&c| self.nodes[c].tag != Tag::Identifier && self.nodes[c].kind.span() == span)
-            .or_else(|| {
-                self.nodes[i]
-                    .children
-                    .iter()
-                    .copied()
-                    .find(|&c| self.nodes[c].span() == span)
-            })
     }
 
     /// Pre-order from `root`, the order `ts.forEachChild` recursion visits;
@@ -750,36 +659,6 @@ impl<'a> Tree<'a> {
         )
     }
 
-    /// The oxc `Function` behind a declaration, an expression or a method.
-    #[must_use]
-    pub fn function(&self, i: usize) -> Option<&'a Function<'a>> {
-        match self.nodes[i].kind {
-            AstKind::Function(f) => Some(f),
-            AstKind::MethodDefinition(m) => Some(&m.value),
-            AstKind::ObjectProperty(p) => match &p.value {
-                Expression::FunctionExpression(f) => Some(f),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    /// `fn.body`.
-    #[must_use]
-    pub fn body(&self, i: usize) -> Option<Body> {
-        if let AstKind::ArrowFunctionExpression(a) = self.nodes[i].kind {
-            return match &a.body {
-                ArrowFunctionBody::FunctionBody(b) => self.child_at(i, b.span).map(Body::Block),
-                e => self.child_at(i, e.to_expression().span()).map(Body::Expr),
-            };
-        }
-        if !self.is_function_like(i) {
-            return None;
-        }
-        let b = self.function(i)?.body.as_ref()?;
-        self.child_at(i, b.span).map(Body::Block)
-    }
-
     /// The expression body of an arrow function, as a span.
     #[must_use]
     pub fn arrow_expr_body(&self, i: usize) -> Option<Span> {
@@ -790,18 +669,6 @@ impl<'a> Tree<'a> {
             },
             _ => None,
         }
-    }
-
-    /// `n.left.getText(sf)` for an assignment, or `None` where TypeScript's
-    /// left side is parenthesized (oxc keeps no node for those parentheses,
-    /// so the text TypeScript reads would start with `(`).
-    #[must_use]
-    pub fn assign_left_text(&self, i: usize) -> Option<&'a str> {
-        let AstKind::AssignmentExpression(a) = self.nodes[i].kind else {
-            return None;
-        };
-        let l = a.left.span();
-        (l.start == a.span.start).then(|| self.span_text(l))
     }
 
     /// Is `i` the name of the property access above it?
@@ -826,85 +693,6 @@ impl<'a> Tree<'a> {
             AstKind::CallExpression(c) => c.callee.span() == self.nodes[node].span(),
             _ => false,
         }
-    }
-
-    /// The program's statements, with `export` and `export default` around a
-    /// declaration unwrapped, and whether each was exported. TypeScript keeps
-    /// those as modifiers of the declaration itself.
-    #[must_use]
-    pub fn top_level(&self) -> Vec<(usize, bool)> {
-        let mut out = Vec::new();
-        if self.nodes.is_empty() {
-            return out;
-        }
-        for &c in &self.nodes[0].children {
-            let inner = match self.nodes[c].kind {
-                AstKind::ExportDeclaration(e) => self.child_at(c, e.declaration.span()),
-                AstKind::ExportDefaultDeclaration(e) => match &e.declaration {
-                    oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
-                        self.child_at(c, f.span)
-                    }
-                    _ => None,
-                },
-                _ => None,
-            };
-            match inner {
-                Some(d) => out.push((d, true)),
-                None => out.push((c, false)),
-            }
-        }
-        out
-    }
-
-    /// For a `VariableDeclarator` whose name is an identifier: that name and
-    /// the initializer node when it is an arrow function or a function
-    /// expression (not parenthesized).
-    #[must_use]
-    pub fn declared_function(&self, i: usize) -> Option<(&'a str, Option<usize>)> {
-        let AstKind::VariableDeclarator(v) = self.nodes[i].kind else {
-            return None;
-        };
-        let BindingPattern::BindingIdentifier(id) = &v.id else {
-            return None;
-        };
-        let init = match &v.init {
-            Some(
-                e @ (Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)),
-            ) => self.child_at(i, e.span()),
-            _ => None,
-        };
-        Some((id.name.as_str(), init))
-    }
-
-    /// The node of an assignment's right side when it is an arrow function or
-    /// a function expression.
-    #[must_use]
-    pub fn assigned_function(&self, i: usize) -> Option<usize> {
-        let AstKind::AssignmentExpression(a) = self.nodes[i].kind else {
-            return None;
-        };
-        match &a.right {
-            e @ (Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)) => {
-                self.child_at(i, e.span())
-            }
-            _ => None,
-        }
-    }
-}
-
-/// `textOf(sf, n)`: the source text with every JavaScript whitespace
-/// character removed.
-#[must_use]
-pub fn squeeze(s: &str) -> String {
-    s.chars().filter(|&c| !js::is_js_whitespace(c)).collect()
-}
-
-/// Whether a function-like node carries `async` (TypeScript's
-/// `ModifierFlags.Async`).
-fn is_async(t: &Tree<'_>, i: usize) -> bool {
-    match t.nodes[i].kind {
-        AstKind::ArrowFunctionExpression(a) => a.r#async,
-        _ => t.function(i).is_some_and(|f| f.r#async),
     }
 }
 
@@ -1144,137 +932,6 @@ fn binding_refs_in(
 // ---------------------------------------------------------------------------
 // returnsPromise
 
-/// `plain(e)`: a returned value that is plainly not a promise.
-fn plain(e: Option<&Expression<'_>>) -> bool {
-    let Some(e) = e else { return true };
-    match e {
-        Expression::ArrowFunctionExpression(_)
-        | Expression::FunctionExpression(_)
-        | Expression::ObjectExpression(_)
-        | Expression::ArrayExpression(_)
-        | Expression::NumericLiteral(_)
-        | Expression::BigIntLiteral(_)
-        | Expression::StringLiteral(_)
-        | Expression::RegExpLiteral(_)
-        | Expression::TemplateLiteral(_)
-        | Expression::BooleanLiteral(_)
-        | Expression::NullLiteral(_)
-        | Expression::BinaryExpression(_)
-        | Expression::LogicalExpression(_)
-        | Expression::AssignmentExpression(_)
-        | Expression::SequenceExpression(_)
-        | Expression::PrivateInExpression(_) => true,
-        Expression::UnaryExpression(u) => matches!(
-            u.operator,
-            UnaryOperator::UnaryNegation
-                | UnaryOperator::UnaryPlus
-                | UnaryOperator::LogicalNot
-                | UnaryOperator::BitwiseNot
-        ),
-        Expression::UpdateExpression(u) => u.prefix,
-        _ => false,
-    }
-}
-
-/// `/^Promise\b/`.
-fn promise_type(text: &str) -> bool {
-    text.strip_prefix("Promise").is_some_and(|r| {
-        r.bytes()
-            .next()
-            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == b'_'))
-    })
-}
-
-/// `returnsPromise(ts, file, content, name)`: `Some(true)` for a promise,
-/// `Some(false)` for plainly none, `None` when unknown or not found.
-#[must_use]
-pub fn returns_promise(file: &str, content: &str, name: &str) -> Option<bool> {
-    with_tree(file, content, ScriptKind::of(file), |t| {
-        returns_promise_in(t, name)
-    })
-}
-
-fn returns_promise_in(t: &Tree<'_>, name: &str) -> Option<bool> {
-    let suffix = format!(".{name}");
-    let mut found: Option<usize> = None;
-    t.walk(0, |i| {
-        if found.is_some() {
-            return false;
-        }
-        let n = &t.nodes[i];
-        match n.kind {
-            AstKind::Function(f) if n.tag == Tag::FunctionDecl => {
-                if f.id.as_ref().is_some_and(|id| id.name.as_str() == name) {
-                    found = Some(i);
-                }
-            }
-            AstKind::VariableDeclarator(_) => {
-                if let Some((id, Some(init))) = t.declared_function(i) {
-                    if id == name {
-                        found = Some(init);
-                    }
-                }
-            }
-            AstKind::AssignmentExpression(a) if a.operator == AssignmentOperator::Assign => {
-                let cjs = t.assign_left_text(i).is_some_and(|l| {
-                    (l.starts_with("exports.") || l.starts_with("module.exports."))
-                        && l.ends_with(&suffix)
-                });
-                if cjs {
-                    found = t.assigned_function(i);
-                }
-            }
-            _ => {}
-        }
-        found.is_none()
-    });
-    let f = found?;
-    if is_async(t, f) {
-        return Some(true);
-    }
-    let ret_type = match t.nodes[f].kind {
-        AstKind::ArrowFunctionExpression(a) => a.return_type.as_ref(),
-        _ => t.function(f).and_then(|x| x.return_type.as_ref()),
-    };
-    if let Some(rt) = ret_type {
-        return Some(promise_type(t.span_text(rt.type_annotation.span())));
-    }
-    let body = match t.nodes[f].kind {
-        AstKind::ArrowFunctionExpression(a) => match &a.body {
-            ArrowFunctionBody::FunctionBody(_) => t.body(f),
-            e => {
-                return if plain(Some(e.to_expression())) {
-                    Some(false)
-                } else {
-                    None
-                }
-            }
-        },
-        _ => t.body(f),
-    };
-    let Some(Body::Block(b)) = body else {
-        // No body and no return type (an overload or a `declare`): the
-        // script's `ts.isBlock(fn.body)` throws on `undefined`, and its caller
-        // reads the throw as not known to be synchronous.
-        return None;
-    };
-    let mut all_plain = true;
-    t.walk(b, |m| {
-        if m != b && matches!(t.tag(m), Tag::Arrow | Tag::FunctionExpr | Tag::FunctionDecl) {
-            return false;
-        }
-        if let AstKind::ReturnStatement(r) = t.nodes[m].kind {
-            all_plain &= plain(r.argument.as_ref());
-        }
-        true
-    });
-    if all_plain {
-        Some(false)
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1306,7 +963,7 @@ mod tests {
     }
 
     // Shapes where TypeScript's tree differs from oxc's, with the answers the
-    // script gives (TypeScript 6.0.3); `tests/diff_blast_radius_ast.rs`
+    // script gives (TypeScript 6.0.3); `tests/diff_ast_bindings.rs`
     // compares the two directly.
     #[test]
     fn typescript_shapes() {
@@ -1337,20 +994,10 @@ mod tests {
             )),
             Some(vec![4])
         );
-        // The script throws on an overload with neither body nor return
-        // type, and its caller reads that as not known to be synchronous.
-        assert_eq!(
-            returns_promise(
-                "x.ts",
-                "export function f(a: string);\nexport function f(a: any) { return a; }",
-                "f"
-            ),
-            None
-        );
     }
 
     // The expectations of `eval/replay-binding-graph.mjs`, which the script
-    // meets; `tests/diff_blast_radius_ast.rs` compares the two directly.
+    // meets; `tests/diff_ast_bindings.rs` compares the two directly.
     const ALIASED: &str = "import { getAccount as fetchAccount } from '@services/auth';\n\nexport async function handle(req) {\n  const a = await fetchAccount(req.id);\n  try {\n    fetchAccount(req.other);\n  } catch (e) {}\n  return a;\n}\n";
 
     fn aliases() -> Vec<(String, String)> {
@@ -1455,41 +1102,5 @@ mod tests {
             r.refs.iter().map(|x| x.awaited).collect::<Vec<_>>(),
             [Some(true), Some(true)]
         );
-    }
-
-    #[test]
-    fn replay_binding_graph_returns_promise() {
-        let rp = |src: &str| returns_promise("x.ts", src, "f");
-        assert_eq!(rp("export const f = async () => 1;"), Some(true));
-        assert_eq!(
-            rp("export function f(): Promise<number> { return g(); }"),
-            Some(true)
-        );
-        assert_eq!(
-            rp("export const f = (e): boolean => e.status === 404;"),
-            Some(false)
-        );
-        assert_eq!(
-            rp("export const f = (roles) => async (req) => roles;"),
-            Some(false)
-        );
-        assert_eq!(
-            rp("export const f = (input) => queue.add('x', input);"),
-            None
-        );
-        assert_eq!(rp("export function f(x) { cache.delete(x); }"), Some(false));
-        assert_eq!(
-            returns_promise("x.js", "exports.f = async (x) => x;", "f"),
-            Some(true)
-        );
-        assert_eq!(rp("export const g = 1;"), None);
-    }
-
-    #[test]
-    fn promise_word() {
-        assert!(promise_type("Promise<void>"));
-        assert!(promise_type("Promise"));
-        assert!(!promise_type("PromiseLike<void>"));
-        assert!(!promise_type("(Promise<void>)"));
     }
 }

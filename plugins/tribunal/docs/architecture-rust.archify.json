@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "Tribunal with --engine rust: one PR review, step by step",
+    "title": "Tribunal: one PR review, step by step",
     "locale": "en",
     "quality_profile": "showcase",
     "output": "plugins/tribunal/docs/architecture-rust.html",
@@ -13,19 +13,13 @@
           "label": "Model call: Sonnet, through claude -p"
         },
         "backend": {
-          "label": "Deterministic: Rust, node, git, gh"
+          "label": "Deterministic: Rust, git, gh"
         },
         "database": {
           "label": "Written to disk"
         },
-        "cloud": {
-          "label": "Model call: other family, run by the binary"
-        },
-        "messagebus": {
-          "label": "Model call: Haiku, through claude -p"
-        },
         "external": {
-          "label": "Repo, GitHub or the session"
+          "label": "Session, repo or GitHub"
         }
       }
     }
@@ -35,556 +29,360 @@
       "id": "skill",
       "type": "external",
       "label": "/tribunal:review-pr",
-      "sublabel": "MODEL · your Claude Code session",
-      "tag": "with --engine rust",
+      "sublabel": "MODEL · your session, or the Action",
       "pos": [
-        60,
+        40,
         40
       ],
       "size": [
-        280,
+        250,
         76
-      ]
+      ],
+      "tag": "asks before posting"
     },
     {
       "id": "launcher",
       "type": "backend",
-      "label": "rust-engine.mjs",
-      "sublabel": "DETERMINISTIC · node script",
-      "tag": "finds the binary for this machine",
+      "label": "bin/tribunal-engine",
+      "sublabel": "DETERMINISTIC · bash",
       "pos": [
-        380,
+        330,
         40
       ],
       "size": [
-        280,
+        250,
         76
-      ]
+      ],
+      "tag": "starts the pinned binary"
     },
     {
       "id": "release",
       "type": "external",
       "label": "GitHub release",
-      "sublabel": "DETERMINISTIC · gh, called by the launcher",
-      "tag": "pinned in rust/release.json",
+      "sublabel": "rust/release.json names it",
       "pos": [
-        700,
+        620,
         40
       ],
       "size": [
-        280,
+        250,
         76
-      ]
-    },
-    {
-      "id": "workflow",
-      "type": "external",
-      "label": "the Workflow",
-      "sublabel": "fallback: the Workflow path",
-      "tag": "no build for this machine",
-      "pos": [
-        700,
-        170
       ],
-      "size": [
-        280,
-        76
-      ]
-    },
-    {
-      "id": "profile",
-      "type": "external",
-      "label": "Repo profile",
-      "sublabel": "DETERMINISTIC · Rust + gh, at the base ref",
-      "tag": "rules, conventions, documentation bundles",
-      "pos": [
-        60,
-        300
-      ],
-      "size": [
-        280,
-        76
-      ]
+      "tag": "downloaded once, sha256 checked"
     },
     {
       "id": "fetch",
       "type": "backend",
-      "label": "fetch_pr_context",
-      "sublabel": "DETERMINISTIC · Rust + gh",
-      "tag": "PR, thread, diff, pinned sha",
+      "label": "fetch-pr",
+      "sublabel": "DETERMINISTIC · Rust, gh",
       "pos": [
-        380,
-        300
+        40,
+        170
       ],
       "size": [
-        280,
+        250,
         76
-      ]
-    },
-    {
-      "id": "harvest",
-      "type": "messagebus",
-      "label": "thread harvest",
-      "sublabel": "MODEL · haiku",
-      "tag": "decisions already taken",
-      "pos": [
-        60,
-        430
       ],
-      "size": [
-        280,
-        76
-      ]
+      "tag": "title, description, diff, comments; none after --thread-before"
     },
     {
       "id": "worktree",
       "type": "backend",
-      "label": "head worktree",
-      "sublabel": "DETERMINISTIC · Rust + git",
+      "label": "Head checkout",
+      "sublabel": "DETERMINISTIC · git",
       "pos": [
-        380,
+        330,
+        170
+      ],
+      "size": [
+        250,
+        76
+      ],
+      "tag": "a worktree at the head; removed at the end"
+    },
+    {
+      "id": "maint",
+      "type": "backend",
+      "label": "Who wrote each comment",
+      "sublabel": "DETERMINISTIC · gh",
+      "pos": [
+        620,
+        170
+      ],
+      "size": [
+        250,
+        76
+      ],
+      "tag": "author, maintainer or anyone else"
+    },
+    {
+      "id": "thread",
+      "type": "backend",
+      "label": "Discussion",
+      "sublabel": "DETERMINISTIC · Rust",
+      "pos": [
+        920,
+        170
+      ],
+      "size": [
+        250,
+        76
+      ],
+      "tag": "oldest first, newest 12,000 characters; no bots"
+    },
+    {
+      "id": "parse",
+      "type": "backend",
+      "label": "Parse the diff",
+      "sublabel": "DETERMINISTIC · Rust",
+      "pos": [
+        40,
+        300
+      ],
+      "size": [
+        250,
+        76
+      ],
+      "tag": "files and changed lines"
+    },
+    {
+      "id": "light",
+      "type": "backend",
+      "label": "Leave out light files",
+      "sublabel": "DETERMINISTIC · Rust",
+      "pos": [
+        330,
+        300
+      ],
+      "size": [
+        250,
+        76
+      ],
+      "tag": "lock, snapshot, image, map, minified, generated"
+    },
+    {
+      "id": "split",
+      "type": "backend",
+      "label": "Split in parts",
+      "sublabel": "DETERMINISTIC · Rust",
+      "pos": [
+        620,
+        300
+      ],
+      "size": [
+        250,
+        76
+      ],
+      "tag": "by path; max(1,200, total / 4) changed lines each"
+    },
+    {
+      "id": "failed",
+      "type": "backend",
+      "label": "Failed parts",
+      "sublabel": "DETERMINISTIC · Rust",
+      "pos": [
+        40,
         430
       ],
       "size": [
-        280,
-        64
+        250,
+        76
       ],
-      "tag": "source at the pinned sha"
+      "tag": "a part that returned nothing: exit non-zero, no post"
     },
     {
-      "id": "facts",
-      "type": "backend",
-      "label": "callers and attention facts",
-      "sublabel": "DETERMINISTIC · Rust + git, oxc, QuickJS",
-      "tag": "oxc, TypeScript in QuickJS",
+      "id": "parts",
+      "type": "frontend",
+      "label": "Part reviewers",
+      "sublabel": "MODEL · sonnet at high, 4 at once",
       "pos": [
-        700,
+        330,
         430
       ],
       "size": [
-        280,
+        250,
         76
-      ]
+      ],
+      "tag": "read only; findings with a quote from the head"
     },
     {
-      "id": "probe",
+      "id": "prompt",
       "type": "backend",
-      "label": "incremental probe",
+      "label": "Reviewer prompt",
       "sublabel": "DETERMINISTIC · Rust",
       "pos": [
-        60,
+        620,
+        430
+      ],
+      "size": [
+        250,
+        76
+      ],
+      "tag": "PR text, discussion, the part's files and diff"
+    },
+    {
+      "id": "rules",
+      "type": "external",
+      "label": "Review profile",
+      "sublabel": "riskPaths at the base branch",
+      "pos": [
+        920,
+        820
+      ],
+      "size": [
+        250,
+        76
+      ],
+      "tag": "optional; a match adds Needs a person"
+    },
+    {
+      "id": "label",
+      "type": "backend",
+      "label": "Pre-existing label",
+      "sublabel": "DETERMINISTIC · Rust, parsers",
+      "pos": [
+        330,
         560
       ],
       "size": [
-        280,
-        64
-      ],
-      "tag": "earlier review of this PR"
-    },
-    {
-      "id": "partition",
-      "type": "backend",
-      "label": "lens plan",
-      "sublabel": "DETERMINISTIC · Rust",
-      "tag": "by churn; each forced focus gets a lens",
-      "pos": [
-        380,
-        560
-      ],
-      "size": [
-        280,
+        250,
         76
-      ]
+      ],
+      "tag": "quoted lines all old, and the PR does not newly call them"
     },
     {
-      "id": "marker",
-      "type": "database",
-      "label": "start marker",
-      "sublabel": "DETERMINISTIC · written by Rust",
-      "tag": "inflight-runs.jsonl",
+      "id": "prior",
+      "type": "external",
+      "label": "Earlier review",
+      "sublabel": "hidden marker of --prior-author's review",
       "pos": [
-        60,
-        670
+        40,
+        690
       ],
       "size": [
-        280,
-        64
-      ]
+        250,
+        76
+      ],
+      "tag": "or an earlier run JSON"
     },
     {
-      "id": "lens1",
-      "type": "frontend",
-      "label": "lens 1",
-      "sublabel": "MODEL · sonnet, backend/frontend/e2e/python",
-      "tag": "own files, callers, facts",
+      "id": "match",
+      "type": "backend",
+      "label": "Match earlier findings",
+      "sublabel": "DETERMINISTIC · Rust",
       "pos": [
-        60,
+        620,
+        690
+      ],
+      "size": [
+        250,
+        76
+      ],
+      "tag": "raised again: still open"
+    },
+    {
+      "id": "verify",
+      "type": "frontend",
+      "label": "finding-verifier",
+      "sublabel": "MODEL · sonnet, one per finding",
+      "pos": [
+        920,
+        690
+      ],
+      "size": [
+        250,
+        76
+      ],
+      "tag": "fixed, still open or moot, with a quote"
+    },
+    {
+      "id": "report",
+      "type": "backend",
+      "label": "Report",
+      "sublabel": "DETERMINISTIC · Rust",
+      "pos": [
+        330,
         820
       ],
       "size": [
-        280,
+        250,
         76
-      ]
-    },
-    {
-      "id": "lensn",
-      "type": "frontend",
-      "label": "lens N",
-      "sublabel": "MODEL · sonnet, in parallel",
-      "tag": "N in parallel, after a cache warm-up",
-      "pos": [
-        380,
-        820
       ],
-      "size": [
-        280,
-        76
-      ]
-    },
-    {
-      "id": "botvet",
-      "type": "frontend",
-      "label": "bot-vetting",
-      "sublabel": "MODEL · sonnet, --bot-comments only",
-      "tag": "bot comments, if asked",
-      "pos": [
-        700,
-        820
-      ],
-      "size": [
-        280,
-        76
-      ]
-    },
-    {
-      "id": "empty",
-      "type": "backend",
-      "label": "empty-lens check",
-      "sublabel": "DETERMINISTIC · Rust",
-      "tag": "nothing back is not a clean pass",
-      "pos": [
-        60,
-        990
-      ],
-      "size": [
-        280,
-        76
-      ]
-    },
-    {
-      "id": "reanchor",
-      "type": "backend",
-      "label": "out-of-diff gate",
-      "sublabel": "DETERMINISTIC · Rust",
-      "pos": [
-        380,
-        990
-      ],
-      "size": [
-        280,
-        64
-      ],
-      "tag": "re-anchor on the changed file, else drop"
-    },
-    {
-      "id": "evidence",
-      "type": "backend",
-      "label": "evidence resolver",
-      "sublabel": "DETERMINISTIC · Rust",
-      "pos": [
-        380,
-        1100
-      ],
-      "size": [
-        280,
-        64
-      ],
-      "tag": "is the quoted code really there?"
-    },
-    {
-      "id": "dedup",
-      "type": "messagebus",
-      "label": "dedup-candidates",
-      "sublabel": "MODEL · haiku, tribunal-scribe",
-      "pos": [
-        380,
-        1210
-      ],
-      "size": [
-        280,
-        64
-      ],
-      "tag": "one claim from several lenses"
-    },
-    {
-      "id": "tsc",
-      "type": "backend",
-      "label": "grounded typecheck",
-      "sublabel": "DETERMINISTIC · Rust runs tsc, mypy or pyright",
-      "pos": [
-        380,
-        1326
-      ],
-      "size": [
-        280,
-        64
-      ],
-      "tag": "a hit confirms; only a clean tsc kills"
-    },
-    {
-      "id": "sweep",
-      "type": "cloud",
-      "label": "clean-verdict sweep",
-      "sublabel": "MODEL · Codex, other family",
-      "tag": "only when none reach a panel",
-      "pos": [
-        700,
-        1320
-      ],
-      "size": [
-        280,
-        76
-      ]
-    },
-    {
-      "id": "critic",
-      "type": "frontend",
-      "label": "completeness-critic",
-      "sublabel": "MODEL · sonnet, asked for 20 tool calls at most",
-      "tag": "audits unnamed files, lens gaps, siblings",
-      "pos": [
-        380,
-        1450
-      ],
-      "size": [
-        280,
-        76
-      ]
-    },
-    {
-      "id": "codex",
-      "type": "cloud",
-      "label": "Codex / Gemini",
-      "sublabel": "MODEL · Codex or Gemini",
-      "tag": "one outside vote, from its file",
-      "pos": [
-        60,
-        1620
-      ],
-      "size": [
-        280,
-        76
-      ]
-    },
-    {
-      "id": "claude",
-      "type": "frontend",
-      "label": "Claude refuter x 1-2",
-      "sublabel": "MODEL · sonnet, tribunal-refuter",
-      "tag": "try to kill the finding",
-      "pos": [
-        380,
-        1620
-      ],
-      "size": [
-        280,
-        76
-      ]
-    },
-    {
-      "id": "escalate",
-      "type": "frontend",
-      "label": "escalate, refine, debate",
-      "sublabel": "MODEL · sonnet",
-      "pos": [
-        700,
-        1620
-      ],
-      "size": [
-        280,
-        64
-      ],
-      "tag": "split or borderline votes"
-    },
-    {
-      "id": "classify",
-      "type": "backend",
-      "label": "classify artifacts",
-      "sublabel": "DETERMINISTIC · Rust",
-      "pos": [
-        60,
-        1740
-      ],
-      "size": [
-        280,
-        64
-      ],
-      "tag": "reads each outside model's file"
-    },
-    {
-      "id": "tally",
-      "type": "backend",
-      "label": "tallyVotes",
-      "sublabel": "DETERMINISTIC · Rust",
-      "tag": "weighted refute fraction, kill at 0.45, a lower severity needs two votes",
-      "pos": [
-        380,
-        1740
-      ],
-      "size": [
-        280,
-        76
-      ]
-    },
-    {
-      "id": "refcheck",
-      "type": "backend",
-      "label": "wrong-ref audit",
-      "sublabel": "DETERMINISTIC · Rust reads the checkout",
-      "pos": [
-        60,
-        1910
-      ],
-      "size": [
-        280,
-        64
-      ],
-      "tag": "refutations citing missing code"
+      "tag": "Blocking, Should fix, nits folded; files left out"
     },
     {
       "id": "verdict",
       "type": "backend",
-      "label": "verdictFor",
-      "sublabel": "DETERMINISTIC · Rust, fixed rules",
-      "tag": "APPROVE, COMMENT or REQUEST CHANGES; an unread risk path blocks APPROVE",
-      "pos": [
-        380,
-        1910
-      ],
-      "size": [
-        280,
-        76
-      ]
-    },
-    {
-      "id": "anchor",
-      "type": "backend",
-      "label": "anchor resolver",
-      "sublabel": "DETERMINISTIC · Rust + gh",
-      "pos": [
-        700,
-        1910
-      ],
-      "size": [
-        280,
-        64
-      ],
-      "tag": "pins each cited line"
-    },
-    {
-      "id": "synth",
-      "type": "frontend",
-      "label": "synthesize",
-      "sublabel": "MODEL · sonnet, tribunal-scribe",
-      "tag": "writes the report around it",
-      "pos": [
-        380,
-        2030
-      ],
-      "size": [
-        280,
-        64
-      ]
-    },
-    {
-      "id": "persist",
-      "type": "backend",
-      "label": "persist",
+      "label": "Verdict",
       "sublabel": "DETERMINISTIC · Rust",
-      "tag": "row, self-audit, vote reconciliation",
       "pos": [
-        380,
-        2140
+        620,
+        820
       ],
       "size": [
-        280,
+        250,
         76
-      ]
+      ],
+      "tag": "REQUEST_CHANGES when a critical finding is open, else COMMENT"
     },
     {
-      "id": "row",
+      "id": "runjson",
       "type": "database",
-      "label": "metrics row and run JSON",
-      "sublabel": "DETERMINISTIC · written by Rust",
+      "label": "run JSON",
+      "sublabel": "--out",
       "pos": [
-        380,
-        2270
+        40,
+        950
       ],
       "size": [
-        280,
-        64
+        250,
+        76
       ],
-      "tag": "per-lens cost, stage seconds, completed marker"
+      "tag": "report, findings, leftOut, needsHuman, costUsd"
     },
     {
       "id": "post",
-      "type": "frontend",
+      "type": "backend",
       "label": "tribunal post",
-      "sublabel": "MODEL · sonnet, then gh",
-      "tag": "homosapiens, fidelity check, footer",
+      "sublabel": "DETERMINISTIC · gh",
       "pos": [
-        700,
-        2140
+        330,
+        950
       ],
       "size": [
-        280,
+        250,
         76
-      ]
+      ],
+      "tag": "on the reviewed commit; footer and hidden marker"
     },
     {
       "id": "github",
       "type": "external",
       "label": "GitHub review",
-      "sublabel": "posted through gh",
+      "sublabel": "on the PR",
       "pos": [
-        700,
-        2270
+        620,
+        950
       ],
       "size": [
-        280,
+        250,
         64
-      ],
-      "tag": "on the PR"
-    },
-    {
-      "id": "override",
-      "type": "backend",
-      "label": "tribunal override",
-      "sublabel": "DETERMINISTIC · Rust, run by you",
-      "tag": "your call on one finding, with a reason",
-      "pos": [
-        380,
-        2420
-      ],
-      "size": [
-        280,
-        76
       ]
     },
     {
-      "id": "cost",
-      "type": "backend",
-      "label": "tribunal cost",
-      "sublabel": "DETERMINISTIC · Rust, reads the rows",
-      "tag": "where the money went, by agent kind and lens",
+      "id": "row",
+      "type": "database",
+      "label": "metrics row",
+      "sublabel": "metrics.jsonl, engine plain-parts",
       "pos": [
-        60,
-        2420
+        40,
+        1080
       ],
       "size": [
-        280,
+        250,
         76
-      ]
+      ],
+      "tag": "counts and cost, no finding text"
     }
   ],
   "boundaries": [
@@ -594,77 +392,52 @@
       "wraps": [
         "skill",
         "launcher",
-        "release",
-        "workflow"
+        "release"
       ]
     },
     {
       "kind": "region",
-      "label": "Pin and prepare",
+      "label": "Read the pull request",
       "wraps": [
-        "profile",
         "fetch",
-        "harvest",
         "worktree",
-        "facts",
-        "probe",
-        "partition",
-        "marker"
+        "maint",
+        "thread",
+        "parse",
+        "light",
+        "split"
       ]
     },
     {
       "kind": "region",
-      "label": "Review, one shared system prompt",
+      "label": "Review the parts",
       "wraps": [
-        "lens1",
-        "lensn",
-        "botvet"
+        "failed",
+        "parts",
+        "prompt",
+        "label"
       ]
     },
     {
       "kind": "region",
-      "label": "Check",
+      "label": "Re-review, only with --prior",
       "wraps": [
-        "empty",
-        "reanchor",
-        "evidence",
-        "dedup",
-        "tsc",
-        "sweep",
-        "critic"
+        "prior",
+        "match",
+        "verify"
       ]
     },
     {
       "kind": "region",
-      "label": "Refuter panel, per finding",
+      "label": "Report and post",
       "wraps": [
-        "codex",
-        "claude",
-        "escalate",
-        "classify",
-        "tally"
-      ]
-    },
-    {
-      "kind": "region",
-      "label": "Decide and write",
-      "wraps": [
-        "refcheck",
+        "report",
         "verdict",
-        "anchor",
-        "synth",
-        "persist",
-        "row",
+        "runjson",
         "post",
-        "github"
-      ]
-    },
-    {
-      "kind": "region",
-      "label": "After the run",
-      "wraps": [
-        "override",
-        "cost"
+        "github",
+        "row",
+        "rules"
       ]
     }
   ],
@@ -672,200 +445,118 @@
     {
       "id": "skill-launcher",
       "from": "skill",
-      "to": "launcher",
-      "label": "--engine rust"
+      "to": "launcher"
     },
     {
       "id": "launcher-release",
       "from": "launcher",
       "to": "release",
-      "label": "first run"
-    },
-    {
-      "id": "launcher-workflow",
-      "from": "launcher",
-      "to": "workflow",
-      "label": "no binary",
+      "label": "first use",
       "variant": "dashed"
     },
     {
-      "id": "launcher-profile",
+      "id": "launcher-fetch",
       "from": "launcher",
-      "to": "profile",
-      "label": "runs the binary"
-    },
-    {
-      "id": "profile-fetch",
-      "from": "profile",
-      "to": "fetch",
-      "label": "profile"
-    },
-    {
-      "id": "fetch-harvest",
-      "from": "fetch",
-      "to": "harvest",
-      "label": "thread"
+      "to": "fetch"
     },
     {
       "id": "fetch-worktree",
       "from": "fetch",
       "to": "worktree",
-      "label": "head sha"
+      "label": "head commit"
     },
     {
-      "id": "worktree-facts",
-      "from": "worktree",
-      "to": "facts"
+      "id": "maint-thread",
+      "from": "maint",
+      "to": "thread"
     },
     {
-      "id": "facts-partition",
-      "from": "facts",
-      "to": "partition",
-      "label": "callers"
+      "id": "fetch-parse",
+      "from": "fetch",
+      "to": "parse"
     },
     {
-      "id": "probe-partition",
-      "from": "probe",
-      "to": "partition",
-      "label": "scope",
-      "variant": "dashed"
+      "id": "parse-light",
+      "from": "parse",
+      "to": "light"
     },
     {
-      "id": "probe-marker",
-      "from": "probe",
-      "to": "marker",
-      "label": "started"
+      "id": "light-split",
+      "from": "light",
+      "to": "split"
     },
     {
-      "id": "partition-lens1",
-      "from": "partition",
-      "to": "lens1"
+      "id": "split-prompt",
+      "from": "split",
+      "to": "prompt"
     },
     {
-      "id": "partition-lensn",
-      "from": "partition",
-      "to": "lensn"
-    },
-    {
-      "id": "lens1-empty",
-      "from": "lens1",
-      "to": "empty"
-    },
-    {
-      "id": "lensn-reanchor",
-      "from": "lensn",
-      "to": "reanchor",
-      "label": "findings"
-    },
-    {
-      "id": "empty-reanchor",
-      "from": "empty",
-      "to": "reanchor"
-    },
-    {
-      "id": "botvet-reanchor",
-      "from": "botvet",
-      "to": "reanchor"
-    },
-    {
-      "id": "reanchor-evidence",
-      "from": "reanchor",
-      "to": "evidence"
-    },
-    {
-      "id": "evidence-dedup",
-      "from": "evidence",
-      "to": "dedup"
-    },
-    {
-      "id": "dedup-tsc",
-      "from": "dedup",
-      "to": "tsc"
-    },
-    {
-      "id": "tsc-sweep",
-      "from": "tsc",
-      "to": "sweep"
-    },
-    {
-      "id": "tsc-critic",
-      "from": "tsc",
-      "to": "critic"
-    },
-    {
-      "id": "sweep-critic",
-      "from": "sweep",
-      "to": "critic",
-      "label": "new candidates"
-    },
-    {
-      "id": "critic-claude",
-      "from": "critic",
-      "to": "claude",
-      "label": "findings and gaps"
-    },
-    {
-      "id": "codex-classify",
-      "from": "codex",
-      "to": "classify",
-      "label": "vote file"
-    },
-    {
-      "id": "classify-tally",
-      "from": "classify",
-      "to": "tally",
-      "label": "vote"
-    },
-    {
-      "id": "claude-tally",
-      "from": "claude",
-      "to": "tally",
-      "label": "votes"
-    },
-    {
-      "id": "tally-escalate",
-      "from": "tally",
-      "to": "escalate",
-      "label": "split, close"
-    },
-    {
-      "id": "tally-verdict",
-      "from": "tally",
-      "to": "verdict",
-      "label": "kept"
-    },
-    {
-      "id": "refcheck-verdict",
-      "from": "refcheck",
+      "id": "rules-verdict",
+      "from": "rules",
       "to": "verdict"
     },
     {
-      "id": "verdict-synth",
-      "from": "verdict",
-      "to": "synth",
-      "label": "verdict"
+      "id": "prompt-parts",
+      "from": "prompt",
+      "to": "parts"
     },
     {
-      "id": "anchor-synth",
-      "from": "anchor",
-      "to": "synth"
-    },
-    {
-      "id": "synth-persist",
-      "from": "synth",
-      "to": "persist"
-    },
-    {
-      "id": "persist-row",
-      "from": "persist",
-      "to": "row"
-    },
-    {
-      "id": "persist-post",
-      "from": "persist",
-      "to": "post",
-      "label": "report",
+      "id": "parts-failed",
+      "from": "parts",
+      "to": "failed",
+      "label": "nothing back",
       "variant": "dashed"
+    },
+    {
+      "id": "parts-label",
+      "from": "parts",
+      "to": "label",
+      "label": "findings"
+    },
+    {
+      "id": "label-match",
+      "from": "label",
+      "to": "match",
+      "label": "--prior",
+      "variant": "dashed"
+    },
+    {
+      "id": "prior-match",
+      "from": "prior",
+      "to": "match"
+    },
+    {
+      "id": "match-verify",
+      "from": "match",
+      "to": "verify",
+      "label": "the rest"
+    },
+    {
+      "id": "verify-verdict",
+      "from": "verify",
+      "to": "verdict"
+    },
+    {
+      "id": "label-report",
+      "from": "label",
+      "to": "report"
+    },
+    {
+      "id": "report-verdict",
+      "from": "report",
+      "to": "verdict"
+    },
+    {
+      "id": "report-runjson",
+      "from": "report",
+      "to": "runjson",
+      "label": "--out"
+    },
+    {
+      "id": "verdict-post",
+      "from": "verdict",
+      "to": "post",
+      "label": "after a yes"
     },
     {
       "id": "post-github",
@@ -873,17 +564,24 @@
       "to": "github"
     },
     {
-      "id": "override-row",
-      "from": "override",
-      "to": "row",
-      "label": "direction or severity",
-      "variant": "dashed"
-    },
+      "id": "runjson-row",
+      "from": "runjson",
+      "to": "row"
+    }
+  ],
+  "cards": [
     {
-      "id": "row-cost",
-      "from": "row",
-      "to": "cost",
-      "label": "read"
+      "dot": "slate",
+      "title": "What a metrics row records",
+      "items": [
+        "repo, PR, head commit, model, engine version and when it ran",
+        "verdict and whether it was posted",
+        "parts and changed lines",
+        "findings by severity: critical, important, nit",
+        "preExisting and newlyCalled: findings the label marked or spared",
+        "rereview: the earlier commit, and how many were fixed, still open, moot and verified",
+        "failed parts and the cost of the run"
+      ]
     }
   ]
 }

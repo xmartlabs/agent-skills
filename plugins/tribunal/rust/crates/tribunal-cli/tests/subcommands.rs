@@ -1,0 +1,281 @@
+//! The subcommands that need no model: `post`'s refusals, `compare`,
+//! `corpus`, and the retired subcommands, which are refused.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+fn tribunal(args: &[&str], data_dir: &std::path::Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_tribunal"))
+        .args(args)
+        .env("TRIBUNAL_DATA_DIR", data_dir)
+        .env(
+            "TRIBUNAL_PLUGIN_ROOT",
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."),
+        )
+        .output()
+        .expect("tribunal runs")
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("tribunal-cli-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[test]
+fn retired_subcommands_are_refused() {
+    let dir = scratch("usage");
+    for sub in [
+        "panel",
+        "selfcheck",
+        "cost",
+        "metrics",
+        "audit",
+        "override",
+        "lost-runs",
+        "harness-version",
+        "load-profile",
+        "assemble-methodology",
+    ] {
+        let o = tribunal(&[sub], &dir);
+        assert_eq!(o.status.code(), Some(2), "{sub}");
+    }
+}
+
+#[test]
+fn post_refuses_a_run_it_cannot_post() {
+    let dir = scratch("post");
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = dir.join("lens-run.json");
+    std::fs::write(&old, r#"{"report": "x", "metrics": {"pr": 7}}"#).unwrap();
+    let o = tribunal(&["post", "--from", old.to_str().unwrap()], &dir);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("NOT POSTED: the run has no report, headSha, pr or repo"));
+    let failed = dir.join("failed-run.json");
+    std::fs::write(
+        &failed,
+        r#"{"report": "r", "headSha": "h", "pr": "7", "repo": "acme/widgets", "failedParts": ["p1"]}"#,
+    )
+    .unwrap();
+    let o = tribunal(&["post", "--from", failed.to_str().unwrap()], &dir);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("NOT POSTED: the run has failed parts"));
+    let o = tribunal(
+        &[
+            "post",
+            "--from",
+            failed.to_str().unwrap(),
+            "--verdict",
+            "nope",
+        ],
+        &dir,
+    );
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("--verdict is request-changes, comment or approve, not nope"));
+}
+
+fn json_line(o: &Output) -> serde_json::Value {
+    serde_json::from_str(stdout(o).trim()).expect("one JSON line")
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+#[test]
+fn compare_reads_two_arm_files() {
+    let dir = scratch("compare");
+    let arm = |name: &str, found: bool| {
+        let rows: Vec<_> = (0..6)
+            .flat_map(|u| {
+                (0..8).map(move |r| {
+                    serde_json::json!({"unit": format!("p{u}"), "run": r, "item": "d", "found": found})
+                })
+            })
+            .collect();
+        serde_json::json!({"arm": name, "detections": rows}).to_string()
+    };
+    let (a, b) = (dir.join("a.json"), dir.join("b.json"));
+    std::fs::write(&a, arm("base", false)).unwrap();
+    std::fs::write(&b, arm("edit", true)).unwrap();
+    let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
+
+    let o = tribunal(
+        &["compare", "--a", a, "--b", b, "--json", "--seed", "7"],
+        &dir,
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let j = json_line(&o);
+    assert_eq!(j["recall"]["verdict"], "b-higher");
+    assert_eq!(j["seed"], 7);
+    assert_eq!(j["cost"]["recorded"], false);
+
+    let text = stdout(&tribunal(&["compare", "--a", a, "--b", b], &dir));
+    assert!(
+        text.starts_with("tribunal compare: A (base) against B (edit)\n"),
+        "{text}"
+    );
+    assert!(text.contains("B minus A  +100.0 points"), "{text}");
+    assert!(text.contains("verdict: B found more"), "{text}");
+
+    let missing = tribunal(&["compare", "--a", a], &dir);
+    assert_eq!(missing.status.code(), Some(2));
+    let nofile = tribunal(&["compare", "--a", a, "--b", "no-such.json"], &dir);
+    assert_eq!(nofile.status.code(), Some(1));
+    assert!(
+        stderr(&nofile).contains("no-such.json"),
+        "{}",
+        stderr(&nofile)
+    );
+    for bad in [["--resamples", "x"], ["--seed", "-1"]] {
+        let o = tribunal(&["compare", "--a", a, "--b", b, bad[0], bad[1]], &dir);
+        assert_eq!(o.status.code(), Some(2), "{bad:?}");
+    }
+}
+
+#[test]
+fn corpus_commands_refuse_missing_flags() {
+    let dir = scratch("corpus-flags");
+    let collect = tribunal(
+        &["corpus", "collect", "--checkout", ".", "--out", "x"],
+        &dir,
+    );
+    assert_eq!(collect.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&collect.stderr).contains("--repo is required"));
+    let read = tribunal(&["corpus", "read", "--in", "x", "--checkout", "."], &dir);
+    assert_eq!(read.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&read.stderr).contains("--max-usd is required"));
+    let bad = tribunal(&["corpus", "collect", "--bogus", "1"], &dir);
+    assert_eq!(bad.status.code(), Some(2));
+    let source = tribunal(
+        &[
+            "corpus",
+            "collect",
+            "--repo",
+            "acme/widgets",
+            "--checkout",
+            ".",
+            "--out",
+            "x",
+            "--source",
+            "nobody",
+        ],
+        &dir,
+    );
+    assert_eq!(source.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&source.stderr)
+        .contains("known: coderabbit, author-reply, line-changed, author-rebuttal"));
+}
+
+/// The CLI reaches `gh` through `PATH`; a stand-in that lists no comments
+/// shows the wiring and the summary without a network.
+#[cfg(unix)]
+#[test]
+fn corpus_collect_runs_end_to_end_on_an_empty_listing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("corpus-collect");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let gh = bin.join("gh");
+    std::fs::write(&gh, "#!/bin/sh\necho '[]'\n").unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = dir.join("out");
+    let run = Command::new(env!("CARGO_BIN_EXE_tribunal"))
+        .args(["corpus", "collect", "--repo", "acme/widgets", "--checkout"])
+        .arg(&dir)
+        .arg("--out")
+        .arg(&out)
+        .arg("--json")
+        .env("PATH", path)
+        .env("TRIBUNAL_DATA_DIR", &dir)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let summary: serde_json::Value = serde_json::from_str(stdout(&run).trim()).unwrap();
+    assert_eq!(summary["commentsRead"], 0);
+    assert_eq!(summary["pullRequestsWritten"], 0);
+    assert!(out.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn post_refuses_when_the_head_moved() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("post-moved");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let gh = bin.join("gh");
+    std::fs::write(&gh, "#!/bin/sh\necho bbbb2222\n").unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = dir.join("run.json");
+    std::fs::write(
+        &run,
+        r#"{"report": "r", "headSha": "aaaa1111", "pr": "7", "repo": "acme/widgets", "failedParts": []}"#,
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let o = Command::new(env!("CARGO_BIN_EXE_tribunal"))
+        .args(["post", "--from", run.to_str().unwrap()])
+        .env("PATH", path)
+        .env("TRIBUNAL_DATA_DIR", &dir)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("the pull request's head is bbbb2222 now and the review read aaaa1111"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn review_without_repo_uses_the_current_directorys() {
+    use std::os::unix::fs::PermissionsExt;
+    for (gh, want) in [
+        (
+            "#!/bin/sh\n[ \"$1 $2\" = \"repo view\" ] && echo acme/widgets && exit 0\nexit 1\n",
+            "tribunal: --repo acme/widgets (the current directory's repository)",
+        ),
+        ("#!/bin/sh\nexit 1\n", "tribunal: pass --repo <owner/name>"),
+    ] {
+        let dir = scratch("no-repo");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("gh");
+        std::fs::write(&fake, gh).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let o = Command::new(env!("CARGO_BIN_EXE_tribunal"))
+            .args(["review", "--pr", "7", "--no-post"])
+            .current_dir(&dir)
+            .env("PATH", path)
+            .env("TRIBUNAL_DATA_DIR", &dir)
+            .output()
+            .unwrap();
+        assert!(stderr(&o).contains(want), "{}", stderr(&o));
+        assert_ne!(o.status.code(), Some(0));
+    }
+}
