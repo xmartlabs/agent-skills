@@ -87,6 +87,12 @@ inputs:
       or sets success when none has one; `success` marks it not reviewed; `pending` asks for a
       person. Not set on fork pull requests or for a label change.
     default: 'carry'
+  fail-on:
+    description: >-
+      Fail the job when the posted review has findings at this level or above: `none`, `blocker`
+      (critical findings), `should` (blockers or important findings) or `nit` (any finding). It
+      counts the same findings as `findings-check`, nits included. The review is posted either way.
+    default: none
   upload-run:
     description: >-
       Upload the run record and the logs as a workflow artifact. Never on a public repository (or
@@ -167,6 +173,7 @@ runs:
         INPUT_MODEL: ${{ inputs.model }}
         INPUT_EFFORT: ${{ inputs.effort }}
         INPUT_CONCURRENCY: ${{ inputs.concurrency }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
       run: bash "$GITHUB_ACTION_PATH/run.sh" prepare
 
     - id: review
@@ -219,6 +226,13 @@ runs:
         GH_TOKEN: ${{ inputs.github-token }}
         INPUT_LABEL: ${{ inputs.label }}
       run: bash "$GITHUB_ACTION_PATH/run.sh" fallback
+
+    # Runs after the post, so a failing level still leaves the review on the pull request.
+    - if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && steps.post.outcome == 'success' }}
+      shell: bash
+      env:
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+      run: bash "$GITHUB_ACTION_PATH/run.sh" fail-on
 
     - if: ${{ always() && steps.gate.outputs.run == 'true' }}
       shell: bash
