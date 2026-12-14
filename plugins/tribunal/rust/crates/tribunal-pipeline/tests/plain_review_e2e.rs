@@ -1,0 +1,373 @@
+//! `plain_parts::review` from the fetch to the report, with the compiled
+//! `tribunal-test-gh` answering `gh` (and cloning from a bare repo) and a
+//! scripted agent answering for each part.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::{json, Value};
+use tribunal_agent::{Exit, FakeAgent, FakeAnswer};
+use tribunal_context::exec::Tools;
+use tribunal_context::operator::OperatorEnv;
+use tribunal_pipeline::context::Runtime;
+use tribunal_pipeline::plain_parts::{review, PlainArgs, EFFORT, MODEL};
+use tribunal_pipeline::plain_rereview::Prior;
+
+mod common;
+use common::test_gh;
+
+const REPO: &str = "acme/widgets";
+const PR: &str = "7";
+const BASE: &str = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0";
+const VIEW_FIELDS: &str =
+    "title,body,author,baseRefName,baseRefOid,headRefName,headRefOid,files,additions,deletions,reviews";
+const RAW: &str = "Accept: application/vnd.github.raw";
+const ROLES: &str = ".[] | [.user.login, .author_association] | @tsv";
+
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "user.name=dev", "-c", "user.email=dev@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn rec(args: &[&str], stdout: &str, stderr: &str, code: i32) -> Value {
+    json!({"args": args, "stdout": stdout, "stderr": stderr, "code": code})
+}
+
+/// The text of a new file of `n` lines, and its diff.
+fn new_file(path: &str, n: usize) -> (String, String) {
+    let text: String = (0..n)
+        .map(|i| format!("export const v{i} = {i};\n"))
+        .collect();
+    let mut diff = format!(
+        "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{n} @@\n"
+    );
+    for l in text.lines() {
+        diff.push('+');
+        diff.push_str(l);
+        diff.push('\n');
+    }
+    (text, diff)
+}
+
+struct Setup {
+    rt: Runtime,
+    head: String,
+    tmp: PathBuf,
+    _scratch: Scratch,
+}
+
+/// A bare repo whose `main` holds `files` (path, line count), and the `gh`
+/// answers a review of pull request 7 over them reads.
+fn setup(name: &str, files: &[(&str, usize)]) -> Setup {
+    let root =
+        std::env::temp_dir().join(format!("tribunal-plain-e2e-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let work = root.join("work");
+    let tmp = root.join("tmp");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&tmp).unwrap();
+    let scratch = Scratch(root.clone());
+
+    git(&work, &["init", "-q", "-b", "main"]);
+    let mut diff = String::new();
+    for (path, n) in files {
+        let (text, d) = new_file(path, *n);
+        let full = work.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+        diff.push_str(&d);
+    }
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "widgets"]);
+    let head = git(&work, &["rev-parse", "HEAD"]);
+    let bare = root.join("bare.git");
+    git(
+        &root,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            work.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
+    );
+
+    let view = json!({
+        "title": "Add the widget values",
+        "body": "Adds the values.",
+        "author": {"login": "alice"},
+        "baseRefName": "main",
+        "baseRefOid": BASE,
+        "headRefName": "feature/values",
+        "headRefOid": head,
+        "files": files.iter().map(|(p, n)| json!({"path": p, "additions": n, "deletions": 0})).collect::<Vec<_>>(),
+        "additions": files.iter().map(|(_, n)| n).sum::<usize>(),
+        "deletions": 0,
+        "reviews": [],
+    });
+    let thread = json!([[
+        {"user": {"login": "dev"}, "body": "Please keep the values sorted.", "created_at": "2026-10-02T08:00:00Z"},
+        {"user": {"login": "eve"}, "body": "Looks fine to me.", "created_at": "2026-10-03T08:00:00Z"},
+    ]]);
+    let profile = format!("repos/{REPO}/contents/.claude/review-profile.json?ref=main");
+    let calls = vec![
+        rec(
+            &["pr", "view", PR, "--repo", REPO, "--json", VIEW_FIELDS],
+            &view.to_string(),
+            "",
+            0,
+        ),
+        rec(
+            &[
+                "api",
+                "--paginate",
+                "--slurp",
+                &format!("repos/{REPO}/pulls/{PR}/comments"),
+            ],
+            "[[]]",
+            "",
+            0,
+        ),
+        rec(
+            &[
+                "api",
+                "--paginate",
+                "--slurp",
+                &format!("repos/{REPO}/issues/{PR}/comments"),
+            ],
+            &thread.to_string(),
+            "",
+            0,
+        ),
+        rec(&["api", "user", "--jq", ".login"], "dev\n", "", 0),
+        rec(&["pr", "diff", PR, "--repo", REPO], &diff, "", 0),
+        rec(
+            &["api", "-H", RAW, &profile],
+            "",
+            "gh: Not Found (HTTP 404)",
+            1,
+        ),
+        // The roles: one page read, one that fails with output a reader must
+        // not trust, and one that is empty.
+        rec(
+            &[
+                "api",
+                "--paginate",
+                &format!("repos/{REPO}/pulls/{PR}/reviews"),
+                "--jq",
+                ROLES,
+            ],
+            "dev\tMEMBER\n",
+            "",
+            0,
+        ),
+        rec(
+            &[
+                "api",
+                "--paginate",
+                &format!("repos/{REPO}/pulls/{PR}/comments"),
+                "--jq",
+                ROLES,
+            ],
+            "eve\tOWNER\n",
+            "gh: boom",
+            1,
+        ),
+        rec(
+            &[
+                "api",
+                "--paginate",
+                &format!("repos/{REPO}/issues/{PR}/comments"),
+                "--jq",
+                ROLES,
+            ],
+            "",
+            "",
+            0,
+        ),
+    ];
+    let recordings = root.join("gh.json");
+    std::fs::write(&recordings, json!({ "calls": calls }).to_string()).unwrap();
+    let rt = Runtime {
+        plugin_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."),
+        tmpdir: tmp.to_string_lossy().into_owned(),
+        tools: Tools {
+            gh: test_gh().to_string_lossy().into_owned(),
+            git: "git".into(),
+            env: vec![
+                (OsString::from("TRIBUNAL_TEST_GH"), OsString::new()),
+                (OsString::from("GH_RECORDINGS"), recordings.into_os_string()),
+                (OsString::from("GH_BARE"), bare.into_os_string()),
+                (
+                    OsString::from("GH_CALL_LOG"),
+                    root.join("calls.log").into_os_string(),
+                ),
+            ],
+            ..Tools::default()
+        },
+        operator: OperatorEnv {
+            review_harness_config: None,
+            home: root.to_string_lossy().into_owned(),
+            cwd: root.clone(),
+        },
+        data_dir: root.join("data"),
+    };
+    Setup {
+        rt,
+        head,
+        tmp,
+        _scratch: scratch,
+    }
+}
+
+fn args(prior: Option<Prior>) -> PlainArgs {
+    PlainArgs {
+        pr: PR.into(),
+        repo: REPO.into(),
+        head_sha: String::new(),
+        thread_before: String::new(),
+        model: MODEL.into(),
+        effort: EFFORT.into(),
+        concurrency: 2,
+        node_modules: None,
+        prior,
+    }
+}
+
+fn finding(file: &str) -> Value {
+    json!({"file": file, "line": 3, "title": "Off by one", "severity": "important",
+           "description": "The value is one too high.", "evidence": "export const v2 = 2;"})
+}
+
+/// Whatever a run leaves in the temp dir besides the diffs: the checkout must
+/// be gone.
+fn left_checkouts(tmp: &Path) -> Vec<String> {
+    std::fs::read_dir(tmp)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("peer-review-wt-"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_split_review_runs_each_part_and_keeps_a_failed_one_apart() {
+    let s = setup("split", &[("src/a.ts", 700), ("src/b.ts", 700)]);
+    let agent = FakeAgent::new()
+        .answer(
+            "part:1",
+            FakeAnswer::Structured(json!({"findings": [finding("src/a.ts")]})),
+        )
+        .answer("part:2", FakeAnswer::Exit(Exit::Code(1)));
+    let prior = Prior {
+        sha: s.head.clone(),
+        findings: Vec::new(),
+    };
+    let mut logs = Vec::new();
+    let run = review(&agent, &s.rt, &args(Some(prior)), &mut logs)
+        .await
+        .unwrap_or_else(|e| panic!("{e}\n{logs:#?}"));
+
+    assert_eq!(run["parts"], json!([["src/a.ts"], ["src/b.ts"]]));
+    assert_eq!(run["headSha"], json!(s.head));
+    assert_eq!(run["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(run["findings"][0]["part"], json!(1));
+    assert_eq!(run["findings"][0]["file"], json!("src/a.ts"));
+    assert_eq!(run["failedParts"].as_array().unwrap().len(), 1);
+    assert_eq!(run["failedParts"][0]["part"], json!(2));
+    assert_eq!(
+        run["dispatches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["label"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["part:1", "part:2"]
+    );
+    // A re-review waits for every part to answer.
+    assert!(run["rereview"].is_null());
+
+    let calls = agent.calls();
+    assert_eq!(calls.len(), 2);
+    for (call, (own, other)) in calls
+        .iter()
+        .zip([("src/a.ts", "src/b.ts"), ("src/b.ts", "src/a.ts")])
+    {
+        let p = &call.prompt;
+        assert!(p.contains("split in 2 parts"), "{p}");
+        assert!(p.ends_with(&format!("cause.\n{own}")), "{p}");
+        let diff_at = p
+            .lines()
+            .find_map(|l| l.split("whose diff is in ").nth(1))
+            .and_then(|rest| rest.split(". Read any other code").next())
+            .unwrap();
+        let part = std::fs::read_to_string(diff_at).unwrap();
+        assert!(part.contains(&format!("+++ b/{own}")));
+        assert!(!part.contains(&format!("+++ b/{other}")));
+        // The thread names the maintainers the role pages that answered gave.
+        assert!(
+            p.contains("dev (maintainer): Please keep the values sorted."),
+            "{p}"
+        );
+        assert!(p.contains("] eve: Looks fine to me."), "{p}");
+        assert!(call
+            .cwd
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("peer-review-wt-"));
+    }
+    assert!(
+        left_checkouts(&s.tmp).is_empty(),
+        "{:?}",
+        left_checkouts(&s.tmp)
+    );
+}
+
+#[tokio::test]
+async fn a_small_review_is_one_part_and_re_reviews_its_prior() {
+    let s = setup("single", &[("src/a.ts", 40)]);
+    let agent = FakeAgent::new().answer(
+        "part:1",
+        FakeAnswer::Structured(json!({"findings": [finding("src/a.ts")]})),
+    );
+    let prior = Prior {
+        sha: s.head.clone(),
+        findings: Vec::new(),
+    };
+    let mut logs = Vec::new();
+    let run = review(&agent, &s.rt, &args(Some(prior)), &mut logs)
+        .await
+        .unwrap_or_else(|e| panic!("{e}\n{logs:#?}"));
+
+    assert_eq!(run["parts"], json!([["src/a.ts"]]));
+    assert_eq!(run["findings"].as_array().unwrap().len(), 1);
+    assert!(run["failedParts"].as_array().unwrap().is_empty());
+    assert_eq!(run["rereview"]["priorSha"], json!(s.head));
+    let calls = agent.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].prompt.contains("split in"), "{}", calls[0].prompt);
+    assert!(
+        left_checkouts(&s.tmp).is_empty(),
+        "{:?}",
+        left_checkouts(&s.tmp)
+    );
+}
