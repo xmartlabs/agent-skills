@@ -932,4 +932,123 @@ diff --git \"a/caf\\303\\251.py\" \"b/caf\\303\\251.py\"\n--- \"a/caf\\303\\251.
             1
         );
     }
+
+    #[test]
+    fn added_lines_number_runs_of_added_and_removed_lines() {
+        let d = "diff --git a/src/r.ts b/src/r.ts\n--- a/src/r.ts\n+++ b/src/r.ts\n@@ -10,4 +10,5 @@\n ctx\n+a\n+b\n-gone\n+c\n ctx2\n+d\n";
+        assert_eq!(added_lines(d)["src/r.ts"], HashSet::from([11, 12, 13, 15]));
+    }
+
+    #[test]
+    fn a_path_outside_the_checkout_gets_no_label() {
+        let a = added_lines(DIFF);
+        let root = head("outside");
+        // From `src/`, `../src/a.ts` is a real file, but outside the checkout
+        // the label is given for.
+        assert!(!is_pre_existing_code(
+            &finding("../src/a.ts", "const old = legacy(x);"),
+            &root.join("src"),
+            &a
+        ));
+    }
+
+    #[test]
+    fn a_finding_with_no_quote_on_the_last_line_is_judged() {
+        let a = added_lines(DIFF);
+        let root = head("last_line");
+        let plain = json!({"file": "src/a.ts", "line": 4, "title": "t"});
+        assert!(is_pre_existing_code(&plain, &root, &a));
+    }
+
+    #[test]
+    fn an_undefined_quote_is_no_quote_for_the_label() {
+        let root = head("undefined_quote");
+        let mut rows =
+            vec![json!({"finding": {"file": "src/a.ts", "line": 3, "evidence": "undefined"}})];
+        assert_eq!(
+            label_pre_existing(&mut rows, &root, DIFF),
+            Marked::default()
+        );
+    }
+
+    #[test]
+    fn a_bracket_that_is_not_a_lens_tag_stays_in_the_quote() {
+        let d = "diff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1,2 +1,3 @@\n const x = 1;\n+[second] = pair(x);\n [first, second] = pair(x);\n";
+        let root = head("not_a_tag");
+        std::fs::write(
+            root.join("src/b.ts"),
+            "const x = 1;\n[second] = pair(x);\n[first, second] = pair(x);\n",
+        )
+        .unwrap();
+        let f = merged(
+            "src/b.ts",
+            "[correctness] const x = 1;\n[first, second] = pair(x);",
+        );
+        assert!(is_pre_existing_code(&f, &root, &added_lines(d)));
+    }
+
+    fn recursion_head(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "tribunal-pre-existing-rec-{}-{name}",
+            std::process::id()
+        ));
+        let files = [
+            (
+                "src/rec.ts",
+                "export const walk = (n) => {\n  const old = fetchOld(n);\n  return n ? walk(n - 1) : old; };\nexport const other = () => 2;\n",
+            ),
+            (
+                "pkg/rec.py",
+                "def walk(n):\n    old = fetch_old(n)\n    return walk(n - 1) if n else old\ndef other():\n    return 2\n",
+            ),
+            (
+                "pkg/caller.py",
+                "from pkg.rec import other\n\ndef run():\n    return other()\n",
+            ),
+        ];
+        for (f, body) in files {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), body).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn a_declaration_naming_itself_is_not_a_new_call() {
+        let root = recursion_head("self");
+        for (file, quote) in [
+            ("src/rec.ts", "const old = fetchOld(n);"),
+            ("pkg/rec.py", "old = fetch_old(n)"),
+        ] {
+            // Its own first line and its own last line both name it.
+            for line in [1, 3] {
+                let diff = adds(&[(file, line)]);
+                let (m, _) = outcome(&root, kept(file, quote, 2), &diff);
+                assert_eq!(
+                    m,
+                    Marked {
+                        pre_existing: 1,
+                        newly_called: 0
+                    },
+                    "{diff}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_to_the_next_declaration_spares_nothing() {
+        let root = recursion_head("next");
+        // The quote is the last line of `walk`; the added call is to `other`,
+        // which starts on the line after it.
+        let quote = kept("pkg/rec.py", "return walk(n - 1) if n else old", 3);
+        let (m, _) = outcome(&root, quote, &adds(&[("pkg/caller.py", 4)]));
+        assert_eq!(
+            m,
+            Marked {
+                pre_existing: 1,
+                newly_called: 0
+            }
+        );
+    }
 }

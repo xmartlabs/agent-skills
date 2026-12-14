@@ -978,4 +978,79 @@ mod tests {
         assert!(n.contains("You review part 2: the files below, whose diff is in /tmp/p2.diff."));
         assert!(n.ends_with("cause.\na.ts\nb.ts"));
     }
+
+    #[test]
+    fn part_diff_joins_the_part_files_in_diff_order() {
+        let files = [fd("a.ts", 1), fd("b.ts", 1), fd("c.ts", 1)];
+        assert_eq!(
+            part_diff(&files, &["c.ts".into(), "a.ts".into()]),
+            "diff --git a/a.ts b/a.ts\ndiff --git a/c.ts b/c.ts\n"
+        );
+    }
+
+    #[test]
+    fn the_dispatch_row_sums_tokens_across_models() {
+        let usage = |n: u64| {
+            json!({"inputTokens": n, "outputTokens": 2 * n, "thinkingTokens": 3 * n,
+                   "cacheReadInputTokens": 4 * n, "cacheCreationInputTokens": 5 * n,
+                   "cacheCreationEphemeral5mInputTokens": 6 * n,
+                   "cacheCreationEphemeral1hInputTokens": 7 * n})
+        };
+        let output = serde_json::from_value(json!({
+            "num_turns": 9, "duration_ms": 1200, "total_cost_usd": 0.5,
+            "permission_denials": [{"tool_name": "Edit"}],
+            "modelUsage": {"opus": usage(1), "haiku": usage(10)},
+        }))
+        .unwrap();
+        let r = DispatchResult {
+            exit: Exit::Code(0),
+            output: Some(output),
+            stderr_tail: String::new(),
+            tool_calls: Vec::new(),
+            transcript: None,
+        };
+        assert_eq!(
+            dispatch_row(&r, "part:2"),
+            json!({"label": "part:2", "exit": 0, "costUsd": 0.5, "numTurns": 9,
+                   "durationMs": 1200, "permissionDenials": 1,
+                   "tokens": {"input": 11, "output": 22, "thinking": 33, "cacheRead": 44,
+                              "cacheWrite": 55, "cacheWrite5m": 66, "cacheWrite1h": 77}})
+        );
+    }
+
+    #[test]
+    fn the_reviewer_prompt_carries_the_pull_request() {
+        let args = PlainArgs {
+            pr: "7".into(),
+            repo: "acme/web-app".into(),
+            head_sha: String::new(),
+            thread_before: String::new(),
+            model: MODEL.into(),
+            effort: EFFORT.into(),
+            concurrency: 1,
+            node_modules: None,
+            prior: None,
+        };
+        let p = reviewer_prompt(&args, "Fix totals", "Body", "(none)", "/tmp/pr.diff");
+        assert_eq!(
+            p,
+            base_prompt(
+                "7",
+                "acme/web-app",
+                "Fix totals",
+                "Body",
+                "(none)",
+                "/tmp/pr.diff"
+            )
+        );
+        assert!(p.contains("Fix totals") && p.contains("/tmp/pr.diff"));
+    }
+
+    #[test]
+    fn the_schema_requires_every_finding_field() {
+        assert_eq!(
+            schema()["properties"]["findings"]["items"]["required"],
+            json!(["file", "title", "severity", "description", "evidence"])
+        );
+    }
 }
