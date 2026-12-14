@@ -2,7 +2,7 @@
 //! branch, read through the compiled `tribunal-test-gh`.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{json, Value};
 use tribunal_context::exec::Tools;
@@ -10,51 +10,11 @@ use tribunal_context::operator::OperatorEnv;
 use tribunal_pipeline::context::Runtime;
 use tribunal_pipeline::plain_parts::repo_profile;
 
+mod common;
+use common::test_gh;
+
 const REPO: &str = "acme/widgets";
 const RAW: &str = "Accept: application/vnd.github.raw";
-
-/// The recorded `gh` belongs to `tribunal-context`, so a test run of this
-/// package alone (`cargo test -p tribunal-pipeline`, or cargo-mutants) does
-/// not build it: it is built here once when it is missing, with the profile
-/// whose directory this test runs from.
-fn test_gh() -> PathBuf {
-    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    BUILT
-        .get_or_init(|| {
-            let exe = std::env::current_exe().unwrap();
-            let dir = exe.parent().and_then(Path::parent).unwrap();
-            let gh = dir.join(format!("tribunal-test-gh{}", std::env::consts::EXE_SUFFIX));
-            if !gh.exists() {
-                let profile = match dir.file_name().and_then(|n| n.to_str()) {
-                    Some("debug") | None => "dev",
-                    Some(p) => p,
-                };
-                let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-                let status = std::process::Command::new(cargo)
-                    .args([
-                        "build",
-                        "-p",
-                        "tribunal-context",
-                        "--bin",
-                        "tribunal-test-gh",
-                        "--locked",
-                        "--profile",
-                        profile,
-                    ])
-                    .status()
-                    .expect("run cargo build for tribunal-test-gh");
-                assert!(status.success(), "cargo build tribunal-test-gh: {status}");
-                assert!(
-                    gh.exists(),
-                    "{} is missing after the build (a --target run puts it elsewhere): \
-                     build it with the same flags as this test run",
-                    gh.display()
-                );
-            }
-            gh
-        })
-        .clone()
-}
 
 fn contents(path: &str, stdout: &str, code: i32) -> Value {
     contents_at(path, "main", stdout, code)
