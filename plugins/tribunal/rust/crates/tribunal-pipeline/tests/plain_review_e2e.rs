@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{json, Value};
-use tribunal_agent::{Exit, FakeAgent, FakeAnswer};
+use tribunal_agent::{Agent, DispatchRequest, DispatchResult, Exit, FakeAgent, FakeAnswer};
 use tribunal_context::exec::Tools;
 use tribunal_context::operator::OperatorEnv;
 use tribunal_pipeline::context::Runtime;
@@ -257,6 +257,67 @@ fn finding(file: &str) -> Value {
            "description": "The value is one too high.", "evidence": "export const v2 = 2;"})
 }
 
+/// What a reviewer's checkout held when the reviewer started.
+#[derive(Debug, PartialEq)]
+struct Seen {
+    cwd: PathBuf,
+    head: String,
+    files: Vec<String>,
+}
+
+/// The scripted agent, plus a look at the checkout each reviewer is given
+/// while it still exists: the run removes it before `review` returns.
+struct Inspecting {
+    inner: FakeAgent,
+    seen: std::sync::Mutex<Vec<Seen>>,
+}
+
+impl Inspecting {
+    fn new(inner: FakeAgent) -> Self {
+        Self {
+            inner,
+            seen: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn seen(&self) -> Vec<Seen> {
+        std::mem::take(&mut *self.seen.lock().unwrap())
+    }
+}
+
+impl Agent for Inspecting {
+    async fn run(&self, req: &DispatchRequest) -> DispatchResult {
+        let mut files: Vec<String> = git(&req.cwd, &["ls-files"])
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        files.sort();
+        let seen = Seen {
+            cwd: req.cwd.clone(),
+            head: git(&req.cwd, &["rev-parse", "HEAD"]),
+            files,
+        };
+        self.seen.lock().unwrap().push(seen);
+        self.inner.run(req).await
+    }
+}
+
+/// Checks each reviewer ran in a clone of the head commit made in the run's
+/// temp dir, and that the clone is gone.
+fn check_checkouts(seen: &[Seen], s: &Setup, files: &[&str]) {
+    let tmp = s.tmp.canonicalize().unwrap();
+    for v in seen {
+        assert_eq!(
+            v.cwd.parent().unwrap().canonicalize().unwrap(),
+            tmp,
+            "{v:?}"
+        );
+        assert_eq!(v.head, s.head, "{v:?}");
+        assert_eq!(v.files, files, "{v:?}");
+        assert!(!v.cwd.exists(), "{} is left behind", v.cwd.display());
+    }
+}
+
 /// Whatever a run leaves in the temp dir besides the diffs: the checkout must
 /// be gone.
 fn left_checkouts(tmp: &Path) -> Vec<String> {
@@ -271,12 +332,14 @@ fn left_checkouts(tmp: &Path) -> Vec<String> {
 #[tokio::test]
 async fn a_split_review_runs_each_part_and_keeps_a_failed_one_apart() {
     let s = setup("split", &[("src/a.ts", 700), ("src/b.ts", 700)]);
-    let agent = FakeAgent::new()
-        .answer(
-            "part:1",
-            FakeAnswer::Structured(json!({"findings": [finding("src/a.ts")]})),
-        )
-        .answer("part:2", FakeAnswer::Exit(Exit::Code(1)));
+    let agent = Inspecting::new(
+        FakeAgent::new()
+            .answer(
+                "part:1",
+                FakeAnswer::Structured(json!({"findings": [finding("src/a.ts")]})),
+            )
+            .answer("part:2", FakeAnswer::Exit(Exit::Code(1))),
+    );
     let prior = Prior {
         sha: s.head.clone(),
         findings: Vec::new(),
@@ -305,7 +368,10 @@ async fn a_split_review_runs_each_part_and_keeps_a_failed_one_apart() {
     // A re-review waits for every part to answer.
     assert!(run["rereview"].is_null());
 
-    let calls = agent.calls();
+    let seen = agent.seen();
+    assert_eq!(seen.len(), 2);
+    check_checkouts(&seen, &s, &["src/a.ts", "src/b.ts"]);
+    let calls = agent.inner.calls();
     assert_eq!(calls.len(), 2);
     for (call, (own, other)) in calls
         .iter()
@@ -328,12 +394,6 @@ async fn a_split_review_runs_each_part_and_keeps_a_failed_one_apart() {
             "{p}"
         );
         assert!(p.contains("] eve: Looks fine to me."), "{p}");
-        assert!(call
-            .cwd
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("peer-review-wt-"));
     }
     assert!(
         left_checkouts(&s.tmp).is_empty(),
@@ -345,10 +405,10 @@ async fn a_split_review_runs_each_part_and_keeps_a_failed_one_apart() {
 #[tokio::test]
 async fn a_small_review_is_one_part_and_re_reviews_its_prior() {
     let s = setup("single", &[("src/a.ts", 40)]);
-    let agent = FakeAgent::new().answer(
+    let agent = Inspecting::new(FakeAgent::new().answer(
         "part:1",
         FakeAnswer::Structured(json!({"findings": [finding("src/a.ts")]})),
-    );
+    ));
     let prior = Prior {
         sha: s.head.clone(),
         findings: Vec::new(),
@@ -362,9 +422,16 @@ async fn a_small_review_is_one_part_and_re_reviews_its_prior() {
     assert_eq!(run["findings"].as_array().unwrap().len(), 1);
     assert!(run["failedParts"].as_array().unwrap().is_empty());
     assert_eq!(run["rereview"]["priorSha"], json!(s.head));
-    let calls = agent.calls();
+    check_checkouts(&agent.seen(), &s, &["src/a.ts"]);
+    let calls = agent.inner.calls();
     assert_eq!(calls.len(), 1);
-    assert!(!calls[0].prompt.contains("split in"), "{}", calls[0].prompt);
+    let p = &calls[0].prompt;
+    assert!(!p.contains("split in"), "{p}");
+    assert!(
+        p.contains("dev (maintainer): Please keep the values sorted."),
+        "{p}"
+    );
+    assert!(p.contains("] eve: Looks fine to me."), "{p}");
     assert!(
         left_checkouts(&s.tmp).is_empty(),
         "{:?}",
