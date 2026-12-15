@@ -249,6 +249,7 @@ fn args(prior: Option<Prior>) -> PlainArgs {
         concurrency: 2,
         node_modules: None,
         prior,
+        local: None,
     }
 }
 
@@ -437,4 +438,102 @@ async fn a_small_review_is_one_part_and_re_reviews_its_prior() {
         "{:?}",
         left_checkouts(&s.tmp)
     );
+}
+
+/// `--local`: a repository with no remote and no `gh`, two commits on top of
+/// the base, a modified file and a new untracked one. The reviewer gets a
+/// checkout of the snapshot with all of it, the prompt names no pull
+/// request, the profile is read at the base, and nothing is left behind.
+#[tokio::test]
+async fn a_local_review_runs_on_the_work_tree_without_github() {
+    let root = std::env::temp_dir().join(format!("tribunal-local-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let scratch = Scratch(root.clone());
+    let repo = root.join("widgets");
+    let tmp = root.join("tmp");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::create_dir_all(repo.join(".claude")).unwrap();
+    std::fs::create_dir_all(&tmp).unwrap();
+    let repo = if cfg!(windows) {
+        repo
+    } else {
+        repo.canonicalize().unwrap()
+    };
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("src/a.ts"), "export const v0 = 0;\n").unwrap();
+    std::fs::write(
+        repo.join(".claude/review-profile.json"),
+        json!({"riskPaths": ["src/auth/"]}).to_string(),
+    )
+    .unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "Start"]);
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    std::fs::write(repo.join("src/a.ts"), "export const v0 = 1;\n").unwrap();
+    git(&repo, &["commit", "-qam", "Bump a\n\nThe reason for it."]);
+    std::fs::create_dir_all(repo.join("src/auth")).unwrap();
+    std::fs::write(repo.join("src/auth/login.ts"), "export const v2 = 2;\n").unwrap();
+    let status_before = git(&repo, &["status", "--porcelain"]);
+
+    let rt = Runtime {
+        plugin_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."),
+        tmpdir: tmp.to_string_lossy().into_owned(),
+        tools: Tools {
+            gh: root.join("no-gh-here").to_string_lossy().into_owned(),
+            git: "git".into(),
+            ..Tools::default()
+        },
+        operator: OperatorEnv {
+            review_harness_config: None,
+            home: root.to_string_lossy().into_owned(),
+            cwd: repo.join("src"),
+        },
+        data_dir: root.join("data"),
+    };
+    let mut a = args(None);
+    a.pr = tribunal_context::local_context::LOCAL_PR.into();
+    a.repo = "widgets".into();
+    a.local = Some(tribunal_pipeline::plain_parts::LocalArgs {
+        base: base.clone(),
+        title: None,
+    });
+    let agent = Inspecting::new(FakeAgent::new().answer(
+        "part:1",
+        FakeAnswer::Structured(json!({"findings": [finding("src/auth/login.ts")]})),
+    ));
+    let mut logs = Vec::new();
+    let run = review(&agent, &rt, &a, &mut logs).await.unwrap();
+
+    let seen = agent.seen();
+    assert_eq!(seen.len(), 1);
+    assert!(
+        seen[0].files.contains(&"src/auth/login.ts".to_owned()),
+        "{seen:?}"
+    );
+    assert_ne!(seen[0].head, git(&repo, &["rev-parse", "HEAD"]));
+    assert_eq!(seen[0].head, run["headSha"].as_str().unwrap());
+    assert!(!seen[0].cwd.exists(), "the checkout is left behind");
+    assert!(left_checkouts(&tmp).is_empty());
+
+    let prompt = agent.inner.calls()[0].prompt.clone();
+    assert!(
+        prompt.starts_with("You are reviewing a change to widgets that has no pull request yet."),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("pull request #"), "{prompt}");
+    assert!(prompt.contains("Title: Bump a\n"), "{prompt}");
+    assert!(prompt.contains("The reason for it."), "{prompt}");
+    assert!(!prompt.contains("Discussion so far"), "{prompt}");
+    assert_eq!(prompt.matches("pull request").count(), 1, "{prompt}");
+
+    assert_eq!(run["pr"], "local");
+    assert_eq!(run["local"]["baseSha"], base.as_str());
+    assert_eq!(run["local"]["uncommitted"], true);
+    assert_eq!(run["needsHuman"]["raised"], true, "{logs:?}");
+    assert!(run["report"]
+        .as_str()
+        .unwrap()
+        .starts_with("## Review: local change, Bump a\n"));
+    assert_eq!(git(&repo, &["status", "--porcelain"]), status_before);
+    drop(scratch);
 }

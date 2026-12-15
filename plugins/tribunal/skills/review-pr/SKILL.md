@@ -2,7 +2,7 @@
 name: review-pr
 metadata:
   internal: true
-description: "Use when reviewing an open pull request, anyone's including your own, into any base branch, e.g. \"review PR #1851\" or /tribunal:review-pr <number>, and for the re-review after the author pushes. Not for reviewing your own uncommitted working diff (dispatch the `tribunal:code-review-expert`, `tribunal:fe-code-review-expert`, `tribunal:py-code-review-expert` or `tribunal:e2e-code-review-expert` agent for that). Takes flags for posting, re-review and pinning; see the quick reference inside."
+description: "Use when reviewing an open pull request, anyone's including your own, into any base branch, e.g. \"review PR #1851\" or /tribunal:review-pr <number>, and for the re-review after the author pushes. Not for changes with no pull request yet, such as your own uncommitted working diff (run `tribunal-engine run -- review --local` in the repository for that). Takes flags for posting, re-review and pinning; see the quick reference inside."
 ---
 
 # Tribunal: plain PR review

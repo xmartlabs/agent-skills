@@ -12,6 +12,7 @@ pub mod head_worktree;
 pub mod import_adjacency;
 pub mod inflight;
 pub mod ledger;
+pub mod local_context;
 pub mod operator;
 pub mod post_footer;
 pub mod post_review;

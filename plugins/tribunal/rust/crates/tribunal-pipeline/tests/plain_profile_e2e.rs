@@ -64,7 +64,7 @@ fn runtime(name: &str, calls: Vec<Value>) -> (Runtime, Scratch) {
 async fn profile(name: &str, calls: Vec<Value>, base: &str) -> (Option<Value>, Vec<String>) {
     let (rt, _scratch) = runtime(name, calls);
     let mut logs = Vec::new();
-    let p = repo_profile(&rt, REPO, base, &mut logs).await;
+    let p = repo_profile(&rt, REPO, base, None, &mut logs).await;
     (p, logs)
 }
 
@@ -139,7 +139,7 @@ async fn risk_paths_come_from_the_profile_at_the_base_branch() {
         )],
     );
     let mut logs = Vec::new();
-    let profile = repo_profile(&rt, REPO, "release", &mut logs).await;
+    let profile = repo_profile(&rt, REPO, "release", None, &mut logs).await;
     let paths = tribunal_pipeline::needs_human::risk_paths(profile.as_ref(), &mut logs);
     assert!(logs.is_empty(), "{logs:?}");
     let nh = tribunal_pipeline::needs_human::assess(&paths, &["src/auth/jwt.ts".to_owned()], None);

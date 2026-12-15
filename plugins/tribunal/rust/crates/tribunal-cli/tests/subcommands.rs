@@ -279,3 +279,119 @@ fn review_without_repo_uses_the_current_directorys() {
         assert_ne!(o.status.code(), Some(0));
     }
 }
+
+#[test]
+fn local_refuses_what_belongs_to_a_pull_request() {
+    let data = scratch("local-refusals");
+    for (args, says) in [
+        (
+            &["review", "--local", "--post"][..],
+            "no pull request to post to",
+        ),
+        (
+            &["review", "--local", "--pr", "3"][..],
+            "--pr belongs to a pull request",
+        ),
+        (
+            &["review", "--local", "--prior", "auto"][..],
+            "--prior belongs to a pull request",
+        ),
+        (
+            &["review", "--pr", "3", "--base", "main"][..],
+            "--base and --title go with --local",
+        ),
+    ] {
+        let o = tribunal(args, &data);
+        assert!(!o.status.success(), "{args:?}");
+        assert!(stderr(&o).contains(says), "{args:?}: {}", stderr(&o));
+    }
+}
+
+/// A `--local` run end to end through the binary, with a `claude` that
+/// answers one canned finding: the files it writes carry the repository's
+/// name, so local runs of two repositories do not share a default path.
+#[cfg(unix)]
+#[test]
+fn a_local_run_names_its_files_after_the_repository() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = scratch("local-run");
+    let repo = root.join("acme_web-app.v2");
+    let tmp = root.join("tmp");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::create_dir_all(&tmp).unwrap();
+    let git = |args: &[&str]| {
+        let o = Command::new("git")
+            .args(["-c", "user.name=dev", "-c", "user.email=dev@example.com"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("src/a.ts"), "export const a = 1;\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "Start"]);
+    std::fs::write(repo.join("src/a.ts"), "export const a = 2;\n").unwrap();
+    let claude = root.join("claude");
+    std::fs::write(
+        &claude,
+        "#!/bin/sh\n[ \"$1\" = --version ] && { echo '0.0.0 (test)'; exit 0; }\ncat >/dev/null\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"structured_output\":{\"findings\":[]},\"num_turns\":1,\"duration_ms\":1,\"total_cost_usd\":0,\"modelUsage\":{}}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_tribunal"))
+        .args(["review", "--local", "--title", "Raise the limit"])
+        .current_dir(&repo)
+        .env("TMPDIR", &tmp)
+        .env("TRIBUNAL_CLAUDE_BIN", &claude)
+        .env("TRIBUNAL_DATA_DIR", root.join("data"))
+        .env(
+            "TRIBUNAL_PLUGIN_ROOT",
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."),
+        )
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("Review profile: no .claude/review-profile.json at the base branch"),
+        "{}",
+        stderr(&o)
+    );
+    let err = stderr(&o);
+    let wrote = err
+        .lines()
+        .find_map(|l| l.strip_prefix("wrote "))
+        .expect("a wrote line");
+    let (json_path, rest) = wrote.split_once(" and ").unwrap();
+    let md_path = rest.split_once(". Verdict").unwrap().0;
+    let prefix = tmp.join("tribunal-plain-run-local-acme_web-app-v2-");
+    assert!(
+        json_path.starts_with(prefix.to_str().unwrap()) && json_path.ends_with(".json"),
+        "{json_path}"
+    );
+    let pid = json_path
+        .strip_prefix(prefix.to_str().unwrap())
+        .unwrap()
+        .trim_end_matches(".json");
+    assert!(
+        !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()),
+        "{json_path}"
+    );
+    assert!(
+        md_path.ends_with(&format!(
+            "tribunal-plain-report-local-acme_web-app-v2-{pid}.md"
+        )),
+        "{md_path}"
+    );
+    assert!(std::path::Path::new(md_path).exists());
+    let run: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(json_path).unwrap()).unwrap();
+    assert_eq!(run["pr"], "local");
+    assert_eq!(run["repo"], "acme_web-app.v2");
+    assert_eq!(run["title"], "Raise the limit");
+    let ledger = std::fs::read_to_string(root.join("data/metrics.jsonl")).unwrap();
+    assert!(ledger.contains("\"pr\":\"local\""), "{ledger}");
+    assert!(ledger.contains("\"local\":true"), "{ledger}");
+    let _ = std::fs::remove_dir_all(&root);
+}

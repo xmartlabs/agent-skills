@@ -169,7 +169,11 @@ pub fn render(pr: &str, title: &str, findings: &[Value], rereview: Option<&Value
     let (top, nits): (Vec<&Value>, Vec<&Value>) = sorted.into_iter().partition(|f| rank(f) < 2);
     let (blocking, should_fix): (Vec<&Value>, Vec<&Value>) = top.iter().partition(|f| rank(f) == 0);
     let critical = blocking.len();
-    let mut out = format!("## Review: PR #{pr}, {}\n\n", one_line(title));
+    let mut out = if pr == tribunal_context::local_context::LOCAL_PR {
+        format!("## Review: local change, {}\n\n", one_line(title))
+    } else {
+        format!("## Review: PR #{pr}, {}\n\n", one_line(title))
+    };
     let v = verdict(findings, rereview);
     // A GitHub alert colours the verdict: red when it blocks, amber when
     // there is something to fix, green when there is not.
@@ -299,7 +303,7 @@ pub fn metrics_row(run: &Value, posted: bool, at: &str) -> Value {
     };
     let items = prior_items(run.get("rereview"));
     let status = |st: &str| items.iter().filter(|i| i["status"] == st).count();
-    serde_json::json!({
+    let mut row = serde_json::json!({
         "at": at,
         "engine": run["engine"],
         "engineVersion": run["engineVersion"],
@@ -324,7 +328,13 @@ pub fn metrics_row(run: &Value, posted: bool, at: &str) -> Value {
             "signals": n["reasons"].as_array().map(|rs| rs.iter().map(|r| r["signal"].clone()).collect::<Vec<_>>()),
         })),
         "costUsd": run["costUsd"],
-    })
+    });
+    // A local run has no pull request: it is marked, and pull request rows
+    // keep their shape.
+    if run["local"].is_object() {
+        row["local"] = Value::Bool(true);
+    }
+    row
 }
 
 #[cfg(test)]
@@ -473,6 +483,35 @@ mod tests {
             json!({"raised": true, "signals": ["risk-path-touched"]})
         );
         assert!(!row.to_string().contains("secret/auth.ts"));
+        assert!(
+            row.get("local").is_none(),
+            "a pull request row has no local key"
+        );
+        let mut local = run.clone();
+        local["pr"] = json!("local");
+        local["local"] = json!({"base": "main", "baseSha": "b", "uncommitted": true});
+        assert_eq!(metrics_row(&local, false, "t")["local"], true);
+    }
+
+    #[test]
+    fn the_metrics_row_counts_re_review_statuses() {
+        let items: Vec<Value> = [
+            "fixed",
+            "fixed",
+            "fixed",
+            "still-open",
+            "still-open",
+            "moot",
+        ]
+        .iter()
+        .map(|st| json!({"status": st}))
+        .collect();
+        let run = json!({"engine": "plain-parts", "pr": "7", "findings": [],
+            "rereview": {"priorSha": "p", "items": items, "dispatches": [1, 2]}});
+        assert_eq!(
+            metrics_row(&run, false, "t")["rereview"],
+            json!({"priorSha": "p", "fixed": 3, "stillOpen": 2, "moot": 1, "verified": 2})
+        );
     }
 
     #[test]
