@@ -53,6 +53,7 @@ def validate():
         ("effort", ("", "low", "medium", "high", "max"), ""),
         ("human-review-check", ("off", "on"), "off"),
         ("human-review-on-skip", HUMAN_SKIP_MODES, "carry"),
+        ("fail-on", ("", "none", "blocker", "should", "nit"), "none"),
     ):
         if setting(name, default) not in choices:
             raise ValueError(f"{name} must be one of {', '.join(repr(c) for c in choices)}")
@@ -294,6 +295,50 @@ def findings_check(job):
         lines.append("Nothing open. Nits do not count.")
     status.update(state=state, description=description[:140])
     return status, "\n".join(lines) + "\n", blocking, should_fix
+
+
+FAIL_LEVELS = {"critical": "blocker", "important": "should", "nit": "nit"}
+FAIL_ORDER = ("blocker", "should", "nit")
+
+
+def fail_on(job):
+    """The log lines for `fail-on` and whether the job fails.
+
+    It counts this run's findings and an earlier review's findings this run found still open, as
+    `findings-check` does, but nits count too: critical is a blocker, important a should, nit a nit.
+    A level fails on its findings and on every level above it.
+    """
+    level = setting("fail-on", "none") or "none"
+    if level == "none":
+        return [], False
+    path = job / "run.json"
+    if not path.is_file():
+        return [f"fail-on {level}: no run record to count findings from"], True
+    run = read(path)
+    findings = run.get("findings") if isinstance(run, dict) else None
+    if not isinstance(findings, list):
+        return [f"fail-on {level}: the run record has no findings list to count"], True
+    found = [f for f in findings if isinstance(f, dict)]
+    rereview = run.get("rereview")
+    if isinstance(rereview, dict):
+        found += [i for i in rereview.get("items") or [] if still_open(i)]
+    fails = FAIL_ORDER[: FAIL_ORDER.index(level) + 1]
+    counts = dict.fromkeys(FAIL_ORDER, 0)
+    failing = []
+    for f in found:
+        kind = FAIL_LEVELS.get(f.get("severity"))
+        if not kind:
+            continue
+        counts[kind] += 1
+        if kind in fails:
+            where = str(f.get("file") or "no location")
+            if f.get("file") and f.get("line") is not None:
+                where += f":{f['line']}"
+            failing.append(f"  {kind}: {f.get('title') or 'untitled'} ({where})")
+    summary = ", ".join(f"{counts[k]} {k}" for k in FAIL_ORDER)
+    if failing:
+        return [f"fail-on {level}: the review has {summary}", *failing], True
+    return [f"fail-on {level}: passes ({summary})"], False
 
 
 def own_logins():
@@ -601,6 +646,12 @@ def main():
             print(f"needs-human: {error}", file=sys.stderr)
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as outputs:
             outputs.write(f"needs-human={'' if flag is None else str(flag).lower()}\n")
+    elif command == "fail-on":
+        lines, failed = fail_on(job)
+        for line in lines:
+            print(f"tribunal: {line}", file=sys.stderr)
+        if failed:
+            sys.exit(1)
     elif command == "post-state":
         print(post_state(job) or "")
     elif command == "check-head":

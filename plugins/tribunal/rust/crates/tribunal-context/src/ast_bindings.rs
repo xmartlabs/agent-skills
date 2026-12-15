@@ -89,8 +89,8 @@ impl ScriptKind {
     }
 }
 
-/// The TypeScript node kinds the script tests for. Everything else is
-/// [`Tag::Other`].
+/// The TypeScript node kinds the binding search tests for. Everything else
+/// is [`Tag::Other`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tag {
     Identifier,
@@ -99,10 +99,8 @@ pub(crate) enum Tag {
     Call,
     /// `import(...)`, a `CallExpression` to TypeScript.
     ImportCall,
-    New,
     Await,
     Return,
-    Throw,
     Arrow,
     FunctionExpr,
     FunctionDecl,
@@ -111,12 +109,6 @@ pub(crate) enum Tag {
     Method,
     /// `VariableDeclaration` (oxc's `VariableDeclarator`).
     VarDecl,
-    ExprStmt,
-    Try,
-    Catch,
-    Block,
-    /// `CaseClause` (a `default:` is not one).
-    Case,
     Other,
 }
 
@@ -443,10 +435,8 @@ impl<'a> Builder<'a> {
             }
             AstKind::CallExpression(_) => (Tag::Call, ""),
             AstKind::ImportExpression(_) => (Tag::ImportCall, ""),
-            AstKind::NewExpression(_) => (Tag::New, ""),
             AstKind::AwaitExpression(_) => (Tag::Await, ""),
             AstKind::ReturnStatement(_) => (Tag::Return, ""),
-            AstKind::ThrowStatement(_) => (Tag::Throw, ""),
             AstKind::ArrowFunctionExpression(_) => (Tag::Arrow, ""),
             AstKind::Function(f) => match f.r#type {
                 FunctionType::FunctionDeclaration | FunctionType::TSDeclareFunction => {
@@ -491,11 +481,6 @@ impl<'a> Builder<'a> {
                 (tag, "")
             }
             AstKind::VariableDeclarator(_) => (Tag::VarDecl, ""),
-            AstKind::ExpressionStatement(_) => (Tag::ExprStmt, ""),
-            AstKind::TryStatement(_) => (Tag::Try, ""),
-            AstKind::CatchClause(_) => (Tag::Catch, ""),
-            AstKind::BlockStatement(_) | AstKind::FunctionBody(_) => (Tag::Block, ""),
-            AstKind::SwitchCase(c) if c.test.is_some() => (Tag::Case, ""),
             _ => (Tag::Other, ""),
         }
     }
@@ -939,8 +924,9 @@ mod tests {
     #[test]
     fn lines_follow_typescript() {
         let src = "a\r\nb\rc\u{2028}d\ne";
-        let starts = line_starts(src);
-        assert_eq!(starts.len(), 5);
+        assert_eq!(line_starts(src), [0, 3, 5, 9, 11]);
+        // `–` starts with the same byte as U+2028 and ends no line.
+        assert_eq!(line_starts("a\u{2013}b\nc"), [0, 6]);
     }
 
     #[test]
@@ -960,6 +946,61 @@ mod tests {
         assert_eq!(nesting_depth(&"<p>(you can't)</p>\n".repeat(50)), 1);
         assert_eq!(nesting_depth("a = (b) / (c) / (d)"), 1);
         assert_eq!(nesting_depth("'a\\\n(b' (c)"), 1);
+    }
+
+    #[test]
+    fn nesting_resumes_where_a_comment_template_or_regex_ends() {
+        let cases = [
+            // Comments: a line comment at the start, a block comment at the
+            // start, one in the middle with a lone `*`, one that never closes,
+            // an empty one, and code between two block comments.
+            ("// ((\n(a)", 1),
+            ("/* (( */ (a)", 1),
+            ("x /* a * (( */ (b)", 1),
+            ("(a) /* ((", 1),
+            ("abc /**/ ((a)) /* */", 2),
+            ("x = /* c */ ((a)) / 2", 2),
+            // Templates: one that closes, one with no substitution, a `$`
+            // without `{`, an escaped backtick, and a closing `}` that ends the
+            // substitution while an inner one does not.
+            ("`a` (b)", 1),
+            ("`((`", 0),
+            ("`$ (` (a)", 1),
+            ("`a\\` (( ` (b)", 1),
+            ("`${a} ((((`", 1),
+            ("`${ {a} }` ((a))", 2),
+            // A `/` after an operand divides; one after `=` opens a regular
+            // expression, which a `/` inside a class does not close.
+            ("x = a / ((b)) / 2", 2),
+            ("x = /[/(]/;", 0),
+            ("x = /\\/(/;", 0),
+            // A regular expression ends at its line: one that does not close
+            // there is a division.
+            ("x = /a\n(b)/", 1),
+            // A comment, quote or regular expression the file ends inside.
+            ("(a) // ((", 1),
+            ("(a) /* (( *", 1),
+            // A quote that does not close on its line opens no string.
+            ("(a) '((", 2),
+            ("x = /((", 2),
+        ];
+        for (src, depth) in cases {
+            assert_eq!(nesting_depth(src), depth, "{src}");
+        }
+    }
+
+    #[test]
+    fn a_file_nested_past_the_limit_is_not_parsed() {
+        let refs = |depth: usize| {
+            let src = format!(
+                "import {{ a }} from './b';\nconst v = {}a{};\n",
+                "(".repeat(depth),
+                ")".repeat(depth)
+            );
+            binding_refs("src/a.ts", &src, "src/b.ts", "a", &[]).map(|b| b.refs.len())
+        };
+        assert_eq!(refs(MAX_NESTING), Some(1));
+        assert_eq!(refs(MAX_NESTING + 1), None);
     }
 
     // Shapes where TypeScript's tree differs from oxc's, with the answers the
@@ -994,6 +1035,37 @@ mod tests {
             )),
             Some(vec![4])
         );
+    }
+
+    // More shapes, each answered as TypeScript's tree answers it.
+    #[test]
+    fn typescript_shapes_of_names_calls_and_specifiers() {
+        let refs = |file: &str, src: &str, name: &str| {
+            binding_refs(file, src, "src/b.ts", name, &[]).map(|b| {
+                b.refs
+                    .iter()
+                    .map(|r| (r.line, r.call, r.in_try))
+                    .collect::<Vec<_>>()
+            })
+        };
+        // A property access under `export default` starts where it is
+        // written; only a function declaration takes the `export` in.
+        let default = "import * as ns from './b';\nexport default\n  ns.f;\n";
+        assert_eq!(refs("src/a.ts", default, "f"), Some(vec![(3, false, None)]));
+        // A class element named `'constructor'` is a constructor to
+        // TypeScript even when static, and a constructor is not function-like,
+        // so the `try` around the class still holds the call.
+        let ctor = "import { f } from './b';\ntry {\n  class X { static 'constructor'() { f(); } }\n} catch (e) {}\n";
+        assert_eq!(
+            refs("src/a.ts", ctor, "f"),
+            Some(vec![(3, true, Some(true))])
+        );
+        // A parenthesized callee is not the call's expression.
+        let paren = "import { f } from './b';\n(f)();\n";
+        assert_eq!(refs("src/a.ts", paren, "f"), Some(vec![(2, false, None)]));
+        // A template with a substitution is not a `require` specifier.
+        let template = "const svc = require(`./b${suffix}`);\nsvc.f();\n";
+        assert_eq!(refs("src/a.js", template, "f"), None);
     }
 
     // The expectations of `eval/replay-binding-graph.mjs`, which the script

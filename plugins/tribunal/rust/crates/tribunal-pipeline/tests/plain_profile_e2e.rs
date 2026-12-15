@@ -2,7 +2,7 @@
 //! branch, read through the compiled `tribunal-test-gh`.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{json, Value};
 use tribunal_context::exec::Tools;
@@ -10,16 +10,11 @@ use tribunal_context::operator::OperatorEnv;
 use tribunal_pipeline::context::Runtime;
 use tribunal_pipeline::plain_parts::repo_profile;
 
+mod common;
+use common::test_gh;
+
 const REPO: &str = "acme/widgets";
 const RAW: &str = "Accept: application/vnd.github.raw";
-
-fn test_gh() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    exe.parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join(format!("tribunal-test-gh{}", std::env::consts::EXE_SUFFIX))
-}
 
 fn contents(path: &str, stdout: &str, code: i32) -> Value {
     contents_at(path, "main", stdout, code)

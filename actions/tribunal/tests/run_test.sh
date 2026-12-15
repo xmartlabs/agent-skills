@@ -400,6 +400,53 @@ assert_ok "it quotes the review's last tribunal line" grep -qF "tribunal: cannot
 assert_ok "it links the run" grep -qF "https://github.com/acme/web-app/actions/runs/7" "$FX/posted-body.md"
 assert_ok "it says how to retry" grep -qF "Add the \`tribunal\` label again to retry." "$FX/posted-body.md"
 
+# --- fail-on ------------------------------------------------------------------------------------
+# run_json SEVERITY...: a run record whose findings have these severities.
+run_json() {
+  mkdir -p "$(job)"
+  python3 -c 'import json,sys;print(json.dumps({"headSha":"aaaa1111","findings":[{"severity":s,"title":"t","file":"src/a.ts","line":1} for s in sys.argv[1:]],"rereview":None}))' \
+    "$@" > "$(job)/run.json"
+}
+fail_on() { INPUT_FAIL_ON="$1" bash "$RUN" fail-on 2>"$TMP/fail-on.err"; echo $?; }
+new_job labeled tribunal; run_json critical important nit
+assert_eq "fail-on none never fails, even with blockers" 0 "$(fail_on none)"
+assert_eq "an empty fail-on is none" 0 "$(fail_on '')"
+assert_eq "fail-on blocker fails on a critical finding" 1 "$(fail_on blocker)"
+assert_ok "it says how many of each it found" grep -qF "1 blocker, 1 should, 1 nit" "$TMP/fail-on.err"
+assert_eq "fail-on should fails on a critical finding too" 1 "$(fail_on should)"
+assert_eq "fail-on nit fails on any finding" 1 "$(fail_on nit)"
+new_job labeled tribunal; run_json important nit
+assert_eq "fail-on blocker passes with only shoulds and nits" 0 "$(fail_on blocker)"
+assert_eq "fail-on should fails on an important finding" 1 "$(fail_on should)"
+new_job labeled tribunal; run_json nit nit
+assert_eq "fail-on should passes with only nits" 0 "$(fail_on should)"
+assert_eq "fail-on nit fails on a nit" 1 "$(fail_on nit)"
+new_job labeled tribunal; run_json
+assert_eq "no findings pass fail-on nit" 0 "$(fail_on nit)"
+new_job labeled tribunal
+assert_eq "a missing run record fails a strict level" 1 "$(fail_on blocker)"
+new_job labeled tribunal; mkdir -p "$(job)"
+echo '{"findings":[{"severity":"critical","title":"Token leaks","file":"src/auth.ts","line":7}]}' > "$(job)/run.json"
+fail_on blocker >/dev/null
+assert_ok "a failing level lists the findings it counted" grep -qF "blocker: Token leaks (src/auth.ts:7)" "$TMP/fail-on.err"
+new_job labeled tribunal; mkdir -p "$(job)"; echo '{"findings":"none"}' > "$(job)/run.json"
+assert_eq "a run record without a findings list fails" 1 "$(fail_on blocker)"
+assert_ok "with a clear message" grep -qF "fail-on blocker: the run record has no findings list to count" "$TMP/fail-on.err"
+assert_fail "and no traceback" grep -qF "Traceback" "$TMP/fail-on.err"
+new_job labeled tribunal; mkdir -p "$(job)"
+echo '{"findings":[null,{"severity":"important","title":"Slow query","file":"src/db.ts"}]}' > "$(job)/run.json"
+assert_eq "an unreadable entry is skipped and the others still count" 1 "$(fail_on should)"
+assert_ok "a finding without a line shows its file alone" grep -qF "should: Slow query (src/db.ts)" "$TMP/fail-on.err"
+new_job labeled tribunal; mkdir -p "$(job)"
+cat > "$(job)/run.json" <<'JSON'
+{"findings":[],"rereview":{"items":[
+  {"severity":"critical","title":"Leaks the handle","file":"src/d.ts","line":4,"status":"still-open"},
+  {"severity":"critical","title":"Fixed one","file":"src/f.ts","line":6,"status":"fixed"},
+  {"severity":"critical","title":"Again","file":"src/a.ts","line":3,"status":"still-open","note":"raised again by this run"}]}}
+JSON
+assert_eq "an earlier finding still open counts, as in findings-check" 1 "$(fail_on blocker)"
+assert_ok "only the still-open one, once" grep -qF "1 blocker, 0 should, 0 nit" "$TMP/fail-on.err"
+
 # --- node check ---------------------------------------------------------------------------------
 node_check() { : > "$GITHUB_OUTPUT"; bash "$RUN" node-check >/dev/null 2>&1; sed -n 's/^missing=//p' "$GITHUB_OUTPUT"; }
 new_job labeled tribunal

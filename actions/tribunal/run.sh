@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run.sh gate|node-check|validate|prepare|review|needs-human|post|findings-check|human-review-check|human-review-approve|needs-human-label|fallback|summary|cleanup: the steps of the tribunal action.
+# run.sh gate|node-check|validate|prepare|review|needs-human|post|findings-check|human-review-check|human-review-approve|needs-human-label|fallback|summary|fail-on|cleanup: the steps of the tribunal action.
 #
 # Each step is a subcommand so it can be tested on its own. Everything a run writes lives in one
 # job directory under RUNNER_TEMP: HOME (Claude's config), TMPDIR (the pull request's checkout,
@@ -501,6 +501,11 @@ PYREPORT
   return 0
 }
 
+# Fails the job when the review has findings at or above INPUT_FAIL_ON (see runtime.py fail_on).
+cmd_fail_on() {
+  python3 "$ACTION_DIR/runtime.py" fail-on
+}
+
 # The label is a one-shot request: remove it so adding it again starts a new review.
 cmd_cleanup() {
   local label
@@ -551,6 +556,7 @@ case "${1:-}" in
   post) cmd_post ;;
   fallback) cmd_fallback ;;
   summary) cmd_summary ;;
+  fail-on) cmd_fail_on ;;
   cleanup) cmd_cleanup ;;
-  *) echo "usage: run.sh gate|node-check|validate|prepare|review|needs-human|post|findings-check|human-review-check|human-review-approve|needs-human-label|fallback|summary|cleanup" >&2; exit 2 ;;
+  *) echo "usage: run.sh gate|node-check|validate|prepare|review|needs-human|post|findings-check|human-review-check|human-review-approve|needs-human-label|fallback|summary|fail-on|cleanup" >&2; exit 2 ;;
 esac

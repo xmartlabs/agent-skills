@@ -66,6 +66,7 @@ jobs:
           # anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
           # paths: |            # review only pull requests that touch these files
           #   src/*
+          # fail-on: blocker    # fail the job when the review has blockers
 ```
 
 The action is the only step: it decides by itself whether to review (see
@@ -266,6 +267,25 @@ workflow's group. A status shows under its own name.
   permission. The job does not fail.
 - With `findings-check: off`, the default, the action sets no status and makes no extra calls.
 
+## Failing the job
+
+By default the action only comments: the job passes whatever the review finds. With `fail-on`,
+it fails after posting the review when there are findings at that level or above:
+
+| `fail-on` | Fails when the review has |
+| --- | --- |
+| `none` (default) | never |
+| `blocker` | a blocker |
+| `should` | a blocker or a should-fix |
+| `nit` | any finding |
+
+It counts the same findings as [Findings check](#findings-check): this review's findings and an
+earlier review's findings this review found still open, where `critical` is a blocker,
+`important` a should-fix and `nit` a nit. Unlike `findings-check`, it fails the job itself, needs
+no `statuses: write`, and can fail on nits. The failing step's log says how many of each it counted
+and lists the findings that failed the job, with their file and line. A review that is not posted
+fails nothing through `fail-on`.
+
 ## Select a Tribunal version
 
 The action version and Tribunal version are separate. By default `tribunal-version: bundled`
@@ -464,6 +484,7 @@ Security).
 | `findings-check` | `off` | `off`, `inform` or `enforce`: set a "Tribunal findings" commit status with the count of open blocking (critical) and should-fix (important) findings; `enforce` fails it only on a blocking one. Needs `statuses: write`. See [Findings check](#findings-check). |
 | `human-review-check` | `off` | `off` or `on`: set a "Tribunal human review" commit status on the reviewed commit, pending while the review says a person should look at the pull request and success when it does not or the profile lists no `riskPaths`. A commit the action does not review gets the status `human-review-on-skip` says. Needs `statuses: write`, also in a separate gate job (the gate action takes this input too). See [Human review status](#human-review-status). |
 | `human-review-on-skip` | `carry` | The "Tribunal human review" status on a commit the action does not review (skipped by `drafts`, `paths`, `once` or a missing Claude credential) while `human-review-check` is `on`. `carry` copies the status of the push's previous head, else of the commit the action last reviewed (pending when that review's status is not posted yet), else of the newest earlier commit that has one, or sets success when none has one; `success` sets success ("Not reviewed by Tribunal"); `pending` asks for a person. Fork pull requests and label changes get none. The gate action takes this input too. |
+| `fail-on` | `none` | Fail the job when the review has findings at this level or above: `blocker`, `should` or `nit`. Counts what `findings-check` counts, nits included. The review is posted either way. See [Failing the job](#failing-the-job). |
 | `upload-run` | `true` | Upload the run record and the logs as an artifact (14 days). Never on a public repository (see Security). |
 | `upload-transcripts` | `false` | Also upload every model dispatch's transcript. Never on a public repository (see Security). |
 

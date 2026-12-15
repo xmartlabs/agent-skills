@@ -76,12 +76,12 @@ for v in GH_TOKEN INPUT_LABEL INPUT_PATHS INPUT_ONCE INPUT_DRAFTS INPUT_HUMAN_RE
 done
 
 # Structured settings are supplied only to trusted setup; review uses saved validated args.
-for input in tribunal-version verdict findings-check human-review-check human-review-on-skip model effort concurrency; do
+for input in tribunal-version verdict findings-check fail-on human-review-check human-review-on-skip model effort concurrency; do
   env_name="INPUT_$(printf '%s' "$input" | tr '[:lower:]-' '[:upper:]_')"
   assert_ok "the action declares $input" grep -q "^  $input:" "$ACTION"
   assert_ok "setup receives $input" grep -qF "$env_name: \${{ inputs.$input }}" "$ACTION"
 done
-EXPECTED_INPUTS="anthropic-api-key claude-token concurrency drafts effort findings-check github-token human-review-check human-review-on-skip label model needs-human-label once paths tribunal-version upload-run upload-transcripts verdict"
+EXPECTED_INPUTS="anthropic-api-key claude-token concurrency drafts effort fail-on findings-check github-token human-review-check human-review-on-skip label model needs-human-label once paths tribunal-version upload-run upload-transcripts verdict"
 assert_eq "the action has exactly the kept inputs" "$EXPECTED_INPUTS" "$(defaults "$ACTION" | cut -d= -f1 | tr '\n' ' ' | sed 's/ $//')"
 assert_eq "the action has exactly the kept outputs" "posted blocking should-fix needs-human approval" \
   "$(awk '/^outputs:/ { o = 1; next } /^[^ ]/ { o = 0 } o && /^  [a-z-]+:$/ { sub(/^  /, ""); sub(/:$/, ""); printf "%s ", $0 }' "$ACTION" | sed 's/ $//')"
