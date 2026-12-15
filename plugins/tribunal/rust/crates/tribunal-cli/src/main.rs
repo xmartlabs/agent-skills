@@ -603,6 +603,27 @@ fn append_plain_row(
     }
 }
 
+/// What names a run's files: the PR number, or for `--local` the
+/// repository's name too, so local runs of two repositories do not share a
+/// default path.
+fn file_label(args: &tribunal_pipeline::plain_parts::PlainArgs) -> String {
+    if args.local.is_none() {
+        return args.pr.clone();
+    }
+    let repo: String = args
+        .repo
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("{}-{repo}", args.pr)
+}
+
 /// The flags `--local` cannot take, and the ones only it takes.
 fn local_flags(
     local: bool,
@@ -886,10 +907,10 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    let label = file_label(&args);
     agent.transcripts = Some(PathBuf::from(format!(
-        "{}/tribunal-transcripts-{}-{stamp}",
+        "{}/tribunal-transcripts-{label}-{stamp}",
         rt.tmpdir.trim_end_matches('/'),
-        args.pr
     )));
     let agent = Progress {
         inner: agent,
@@ -915,9 +936,8 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
     ));
     let path = out.unwrap_or_else(|| {
         format!(
-            "{}/tribunal-plain-run-{}.json",
+            "{}/tribunal-plain-run-{label}.json",
             rt.tmpdir.trim_end_matches('/'),
-            args.pr
         )
     });
     if let Err(e) = std::fs::write(&path, serde_json::to_string_pretty(&run).expect("JSON")) {
@@ -925,9 +945,8 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let md = format!(
-        "{}/tribunal-plain-report-{}.md",
+        "{}/tribunal-plain-report-{label}.md",
         rt.tmpdir.trim_end_matches('/'),
-        args.pr
     );
     if let Some(report) = run["report"].as_str() {
         if let Err(e) = std::fs::write(&md, report) {

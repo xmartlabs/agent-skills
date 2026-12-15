@@ -192,6 +192,8 @@ pub async fn local_context(
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
         merge_base.as_str(),
         snap.as_str(),
     ];
@@ -215,9 +217,10 @@ pub async fn local_context(
     .await?;
     let files = numstat_files(&numstat);
     let diff_path = format!(
-        "{}/tribunal-local-{}.diff",
+        "{}/tribunal-local-{}-{}.diff",
         tmpdir.trim_end_matches('/'),
-        &snap[..snap.len().min(12)]
+        &snap[..snap.len().min(12)],
+        std::process::id()
     );
     std::fs::write(&diff_path, &diff).map_err(|e| format!("cannot write {diff_path}: {e}"))?;
     let range = format!("{merge_base}..{}", head.trim());
@@ -480,6 +483,33 @@ mod tests {
         assert!(diff.contains("+export const b = 1;"));
         assert!(diff.contains("-export const a = 1;"));
         assert_eq!(v["raw"]["threadComments"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn the_diff_keeps_a_and_b_prefixes_whatever_the_users_config() {
+        let r = repo();
+        let t = tmp();
+        git(r.path(), &["config", "diff.noprefix", "true"]);
+        git(r.path(), &["config", "diff.mnemonicPrefix", "true"]);
+        std::fs::write(r.path().join("src/widgets.ts"), "export const a = 9;\n").unwrap();
+        let v = local_context(
+            &Tools::default(),
+            r.path(),
+            "HEAD",
+            None,
+            t.path().to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        let diff = std::fs::read_to_string(v["context"]["diffPath"].as_str().unwrap()).unwrap();
+        assert!(
+            diff.starts_with("diff --git a/src/widgets.ts b/src/widgets.ts\n"),
+            "{diff}"
+        );
+        assert!(
+            diff.contains("\n--- a/src/widgets.ts\n+++ b/src/widgets.ts\n"),
+            "{diff}"
+        );
     }
 
     #[tokio::test]
