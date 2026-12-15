@@ -2,7 +2,7 @@
 name: review-pr
 metadata:
   internal: true
-description: "Use when reviewing an open pull request, anyone's including your own, into any base branch, e.g. \"review PR #1851\" or /tribunal:review-pr <number>, and for the re-review after the author pushes. Not for changes with no pull request yet, such as your own uncommitted working diff (run `tribunal-engine run -- review --local` in the repository for that). Takes flags for posting, re-review and pinning; see the quick reference inside."
+description: "Use when reviewing an open pull request, anyone's including your own, into any base branch, e.g. \"review PR #1851\" or /tribunal:review-pr <number>, and for the re-review after the author pushes. With --local, also for changes that have no pull request yet: your own uncommitted work, or a branch of a repository with no GitHub remote, e.g. \"review my local changes with tribunal\" or /tribunal:review-pr --local --base main. Takes flags for posting, re-review and pinning; see the quick reference inside."
 ---
 
 # Tribunal: plain PR review
@@ -12,7 +12,8 @@ parts, one plain reviewer reads each part with the PR's title, description,
 discussion and the repository's review rules, and the binary writes a report
 with a verdict. The default output is a **report to read**, not a posted
 review: the post decision below asks before posting, and never posts without
-confirmation or an explicit `--post`.
+confirmation or an explicit `--post`. With `--local` it reviews the working
+tree of the current repository instead, and never posts (see "Local changes").
 
 `bin/tribunal-engine`, on the Bash tool's PATH while the plugin is enabled,
 downloads the release pinned in `rust/release.json` on first use, checks its
@@ -25,6 +26,7 @@ the fields of the row each run appends to `metrics.jsonl`.
 
 ```
 /tribunal:review-pr <n> [--repo <owner/name>] [flags]
+/tribunal:review-pr --local [--base <ref>] [--title <text>] [flags]
 ```
 
 | Flag | Effect |
@@ -39,6 +41,8 @@ the fields of the row each run appends to `metrics.jsonl`.
 | `--model <id>` / `--effort <level>` | Reviewer model and effort. Default `claude-sonnet-5-5` at `high` |
 | `--concurrency <n>` | Reviewers at once. Default 4 |
 | `--node-modules <dir>` | Lend the reviewers an installed `<dir>/node_modules` to read library source and types |
+| `--local` | Review the working tree of the current repository, with no pull request. See "Local changes" |
+| `--base <ref>` / `--title <text>` | With `--local`: review from the merge base of `<ref>` (default `HEAD`, so only uncommitted work), and the report's title (default: the first commit's subject) |
 
 Flags of the earlier engine (`--lenses`, `--refuters`, `--codex`, `--full`,
 `--context` and the like) are ignored by the binary with a warning; tell the
@@ -116,6 +120,45 @@ The `--out` file is the run as JSON. What to show the user:
 Never present a finding as verified fact. Each is one model's reading of the
 code at `headSha`; when you check one yourself, read it at that commit, not in
 the local checkout.
+
+## Local changes
+
+With `--local`, the same reviewers, prompt and split read the changes from the
+merge base of `--base` to the working tree, new untracked files included. It
+needs `git` and `claude`, and no GitHub access. The steps above change so:
+
+1. **Find the repository.** Run `git rev-parse --show-toplevel` in the current
+   directory, or in the one the user names. When it fails, tell the user it is
+   not a git repository and stop. Tell them which repository and which base
+   will be reviewed: `--base main` when they speak of their branch or its
+   commits, the default `HEAD` when they speak of uncommitted work. Do not
+   resolve a GitHub repository.
+2. **Find the binary**, as above. A binary older than 116.1.0 stops with
+   `unknown flag --local` or `--local needs a value`; tell the user to update
+   the plugin.
+3. **Run it** from that directory, with `run_in_background: true` and no
+   `--out`, so each run gets its own file name:
+
+   ```bash
+   cd <repo root> && tribunal-engine run -- review --local [--base <ref>] [--title <text>] [flags]
+   ```
+
+   Pass on `--base`, `--title`, `--model`, `--effort`, `--concurrency` and
+   `--node-modules` when given. `--post`, `--prior`, `--head-sha` and
+   `--thread-before` belong to a pull request and the binary refuses them:
+   drop them and tell the user why.
+4. **Read the outcome** as above, except that the run's JSON is the first path
+   of the `wrote <run.json> and <report.md>` line on stderr. Read only that
+   file. `nothing to review: ...` means the range is empty: say so and stop.
+
+Read the run as for a pull request. The report opens with "Review: local
+change". There is no description or discussion, so a finding a thread would
+have settled can show up. Its `headSha` is a snapshot commit that no branch
+points at: check a finding with `git show <headSha>:<path>` in that
+repository, or in the working tree when the file has not changed since.
+
+There is no post decision: never post a local run and never ask to. `tribunal
+post` refuses it.
 
 ## Post decision
 
