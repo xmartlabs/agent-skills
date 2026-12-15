@@ -169,7 +169,11 @@ pub fn render(pr: &str, title: &str, findings: &[Value], rereview: Option<&Value
     let (top, nits): (Vec<&Value>, Vec<&Value>) = sorted.into_iter().partition(|f| rank(f) < 2);
     let (blocking, should_fix): (Vec<&Value>, Vec<&Value>) = top.iter().partition(|f| rank(f) == 0);
     let critical = blocking.len();
-    let mut out = format!("## Review: PR #{pr}, {}\n\n", one_line(title));
+    let mut out = if pr == tribunal_context::local_context::LOCAL_PR {
+        format!("## Review: local change, {}\n\n", one_line(title))
+    } else {
+        format!("## Review: PR #{pr}, {}\n\n", one_line(title))
+    };
     let v = verdict(findings, rereview);
     // A GitHub alert colours the verdict: red when it blocks, amber when
     // there is something to fix, green when there is not.

@@ -124,6 +124,12 @@ async fn post_plain_run(
     if run["failedParts"].as_array().is_some_and(|f| !f.is_empty()) {
         return Err("the run has failed parts, so its report is incomplete; review again".into());
     }
+    if !run["local"].is_null() {
+        return Err(
+            "the run reviewed local changes (--local), which have no pull request to post to"
+                .into(),
+        );
+    }
     let live = rt
         .tools
         .gh(
@@ -597,8 +603,41 @@ fn append_plain_row(
     }
 }
 
+/// The flags `--local` cannot take, and the ones only it takes.
+fn local_flags(
+    local: bool,
+    args: &tribunal_pipeline::plain_parts::PlainArgs,
+    post: bool,
+    prior: bool,
+    local_only: bool,
+) -> Result<(), String> {
+    if !local {
+        return if local_only {
+            Err("--base and --title go with --local".into())
+        } else {
+            Ok(())
+        };
+    }
+    for (set, flag) in [
+        (!args.pr.is_empty(), "--pr"),
+        (!args.head_sha.is_empty(), "--head-sha"),
+        (!args.thread_before.is_empty(), "--thread-before"),
+        (prior, "--prior"),
+    ] {
+        if set {
+            return Err(format!(
+                "--local reviews the work tree; {flag} belongs to a pull request"
+            ));
+        }
+    }
+    if post {
+        return Err("--local has no pull request to post to; read the report it writes".into());
+    }
+    Ok(())
+}
+
 async fn review_plain_main(argv: &[String]) -> ExitCode {
-    const USAGE: &str = "usage: tribunal review --pr <n> [--repo <owner/name>] [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post|--no-post]";
+    const USAGE: &str = "usage: tribunal review --pr <n> | --local [--base <ref>] [--title <text>]; [--repo <owner/name>] [--head-sha <sha>] [--thread-before <iso>] [--model <id>] [--effort <level>] [--concurrency <n>] [--node-modules <dir>] [--prior auto|<run.json>] [--prior-author <login>] [--out <file>] [--post|--no-post]";
     let mut args = tribunal_pipeline::plain_parts::PlainArgs {
         pr: String::new(),
         repo: String::new(),
@@ -609,9 +648,13 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         concurrency: 4,
         node_modules: None,
         prior: None,
+        local: None,
     };
     let mut out = None;
     let mut post = false;
+    let mut local = false;
+    let mut base: Option<String> = None;
+    let mut title: Option<String> = None;
     let mut prior_from: Option<String> = None;
     let mut prior_author: Option<String> = None;
     let mut it = argv.iter();
@@ -622,6 +665,10 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
         }
         if a == "--no-post" {
             post = false;
+            continue;
+        }
+        if a == "--local" {
+            local = true;
             continue;
         }
         if a == "--preflight" {
@@ -665,17 +712,49 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
             "--prior" => prior_from = Some(v.clone()),
             "--prior-author" => prior_author = Some(v.clone()),
             "--out" => out = Some(v.clone()),
+            "--base" => base = Some(v.clone()),
+            "--title" => title = Some(v.clone()),
             _ => {
                 eprintln!("tribunal: unknown flag {a}\n{USAGE}");
                 return ExitCode::FAILURE;
             }
         }
     }
-    if args.pr.is_empty() {
+    if let Err(e) = local_flags(
+        local,
+        &args,
+        post,
+        prior_from.is_some(),
+        base.is_some() || title.is_some(),
+    ) {
+        eprintln!("tribunal: {e}\n{USAGE}");
+        return ExitCode::FAILURE;
+    }
+    if !local && args.pr.is_empty() {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     }
     let rt = runtime();
+    if local {
+        args.pr = tribunal_context::local_context::LOCAL_PR.to_owned();
+        args.local = Some(tribunal_pipeline::plain_parts::LocalArgs {
+            base: base.unwrap_or_else(|| "HEAD".to_owned()),
+            title,
+        });
+        if args.repo.is_empty() {
+            match tribunal_context::local_context::repo_root(&rt.tools, &rt.operator.cwd).await {
+                Ok(root) => {
+                    args.repo = std::path::Path::new(&root)
+                        .file_name()
+                        .map_or_else(|| root.clone(), |n| n.to_string_lossy().into_owned());
+                }
+                Err(e) => {
+                    eprintln!("tribunal: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    }
     if args.repo.is_empty() {
         // As before the plain engine: without --repo, the repository of the
         // directory the review runs in.

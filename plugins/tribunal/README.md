@@ -223,11 +223,16 @@ says how to start one from your repository's history, and
 
 ## When to use it
 
-On any open pull request. For your own uncommitted working diff, dispatch one of
-the standalone reviewer agents instead: `tribunal:code-review-expert`
-(backend), `tribunal:fe-code-review-expert` (frontend),
-`tribunal:py-code-review-expert` (Python) or `tribunal:e2e-code-review-expert`
-(end-to-end tests).
+On any open pull request. For a change that has no pull request yet
+(uncommitted work, a branch you have not pushed, a repository with no GitHub
+remote), run the same review on your working tree with
+`tribunal-engine run -- review --local` from inside the repository; see
+[Local changes](#local-changes).
+
+The standalone reviewer agents (`tribunal:code-review-expert`,
+`tribunal:fe-code-review-expert`, `tribunal:py-code-review-expert`,
+`tribunal:e2e-code-review-expert`) are not the engine: they review in one
+session, without the split, and follow the older `methodology/` procedure.
 
 ## Languages
 
@@ -316,10 +321,38 @@ The skill runs the binary, `tribunal review`, whose flags are:
 | `--concurrency <n>` | Reviewers running at once. Default 4 |
 | `--node-modules <dir>` | Lend the reviewers `<dir>/node_modules`, so they can read a library's source and types. Ignored when the PR has its own |
 | `--out <file>` | Where to write the run's JSON. Default `$TMPDIR/tribunal-plain-run-<n>.json` |
+| `--local` / `--base <ref>` / `--title <text>` | Review the working tree instead of a pull request: the changes from `--base` (default `HEAD`, so only uncommitted work) to the working tree. See [Local changes](#local-changes) |
 
 Flags of the earlier engine (`--lenses`, `--refuters`, `--codex` and the rest)
 are accepted and ignored with a warning, so an old workflow keeps running.
 `--preflight` is refused.
+
+### Local changes
+
+`tribunal review --local` runs the same reviewers, prompt and split as a pull
+request review, on the repository of the current directory. It needs `git` and
+no GitHub access.
+
+```
+tribunal-engine run -- review --local                    # uncommitted work only
+tribunal-engine run -- review --local --base main        # commits since main, plus uncommitted work
+tribunal-engine run -- review --local --base main --title "Add retries to the sync job"
+```
+
+- **What is reviewed.** The diff from the merge base of `--base` and the
+  working tree. Uncommitted work, new files included (not ignored ones), is
+  frozen into a snapshot commit with a throwaway index, so the repository's
+  branches, index and files do not change. The reviewers read a detached
+  worktree of that snapshot, removed when the run ends.
+- **What the reviewers lose.** There is no description or discussion: the
+  title is `--title` or the first commit's subject, the description is the
+  commit messages. Settled points and accepted limits that a pull request's
+  thread would show are not known, so expect findings a discussion would have
+  ruled out.
+- **What it refuses.** `--post`, `--prior`, `--pr`, `--head-sha` and
+  `--thread-before`, which belong to a pull request. `tribunal post` refuses a
+  local run's JSON. The repository's `.claude/review-profile.json` is read at
+  `--base`, as a pull request's is read at its base branch.
 
 **Library source with `--node-modules`.** The review runs on a fresh checkout
 of the pull request's head, with no dependencies installed, so by default a

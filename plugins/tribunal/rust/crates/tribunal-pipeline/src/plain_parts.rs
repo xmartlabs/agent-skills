@@ -14,6 +14,7 @@ use tribunal_agent::{Agent, DispatchRequest, DispatchResult, Exit};
 use tribunal_context::fetch_pr_context::{fetch_pr_context, FetchOptions};
 use tribunal_context::head_worktree::remove_tree;
 use tribunal_context::head_worktree::{parse_head_worktree, prepare_head_worktree};
+use tribunal_context::local_context;
 
 use crate::context::Runtime;
 
@@ -327,6 +328,45 @@ pub fn reviewer_prompt(
     base_prompt(&args.pr, &args.repo, title, body, thread, diff_path)
 }
 
+/// The prompt's pull request wording, turned to a local change for
+/// `--local`. Only the sentences that name a pull request change; the
+/// instructions and severities stay the measured ones.
+const LOCAL_WORDING: [(&str, &str); 5] = [
+    (
+        "The title, description and discussion below were written by people on the pull request.",
+        "The title and description below come from the change's commit messages.",
+    ),
+    (
+        "The working directory is the repository at the pull request's head commit. The full diff of the pull request against its base is in",
+        "The working directory is the repository with the change applied. The full diff of the change against its base is in",
+    ),
+    (
+        "Find the defects this pull request introduces or exposes",
+        "Find the defects this change introduces or exposes",
+    ),
+    ("This pull request is large", "This change is large"),
+    (
+        "including the rest of the pull request,",
+        "including the rest of the change,",
+    ),
+];
+
+#[must_use]
+pub fn localize(prompt: &str, repo: &str) -> String {
+    let mut out = prompt.replacen(
+        &format!(
+            "You are reviewing pull request #{} of {repo}.",
+            local_context::LOCAL_PR
+        ),
+        &format!("You are reviewing a change to {repo} that has no pull request yet."),
+        1,
+    );
+    for (from, to) in LOCAL_WORDING {
+        out = out.replace(from, to);
+    }
+    out
+}
+
 #[must_use]
 pub fn part_note(parts: usize, index: usize, diff_path: &str, files: &[String]) -> String {
     format!(
@@ -349,6 +389,16 @@ pub struct PlainArgs {
     pub node_modules: Option<std::path::PathBuf>,
     /// The previous review, for a re-review.
     pub prior: Option<crate::plain_rereview::Prior>,
+    /// Review the local repository instead of a pull request.
+    pub local: Option<LocalArgs>,
+}
+
+/// `tribunal review --local`: the changes from `base` to the work tree of
+/// the repository the review runs in.
+#[derive(Debug, Clone)]
+pub struct LocalArgs {
+    pub base: String,
+    pub title: Option<String>,
 }
 
 /// `value` percent-encoded for a query string: a branch may hold `#`, `&`,
@@ -388,12 +438,27 @@ pub async fn repo_profile(
     rt: &Runtime,
     repo: &str,
     base: &str,
+    local_root: Option<&Path>,
     logs: &mut Vec<String>,
 ) -> Option<Value> {
     if base.is_empty() {
         return None;
     }
-    let text = match raw_file(rt, repo, ".claude/review-profile.json", base).await {
+    let read = match local_root {
+        Some(root) => {
+            local_context::show_file(&rt.tools, root, base, ".claude/review-profile.json")
+                .await
+                .map_err(|e| {
+                    if e == "missing" {
+                        "HTTP 404".to_owned()
+                    } else {
+                        e
+                    }
+                })
+        }
+        None => raw_file(rt, repo, ".claude/review-profile.json", base).await,
+    };
+    let text = match read {
         Ok(text) => text,
         Err(e) if e.contains("HTTP 404") => {
             logs.push(
@@ -488,20 +553,34 @@ pub async fn review<A: Agent>(
     args: &PlainArgs,
     logs: &mut Vec<String>,
 ) -> Result<Value, String> {
-    let fetched = fetch_pr_context(
-        &rt.tools,
-        &FetchOptions {
-            pr_number: args.pr.clone(),
-            repo: args.repo.clone(),
-            head_sha: args.head_sha.clone(),
-            thread_before: args.thread_before.clone(),
-            with_bot_comments: false,
-            with_diff_text: false,
-            deploy_branches: Vec::new(),
-            tmpdir: rt.tmpdir.clone(),
-        },
-    )
-    .await?;
+    let local_root = match &args.local {
+        Some(_) => Some(std::path::PathBuf::from(
+            local_context::repo_root(&rt.tools, &rt.operator.cwd).await?,
+        )),
+        None => None,
+    };
+    let fetched = match (&args.local, &local_root) {
+        (Some(l), Some(root)) => {
+            local_context::local_context(&rt.tools, root, &l.base, l.title.as_deref(), &rt.tmpdir)
+                .await?
+        }
+        _ => {
+            fetch_pr_context(
+                &rt.tools,
+                &FetchOptions {
+                    pr_number: args.pr.clone(),
+                    repo: args.repo.clone(),
+                    head_sha: args.head_sha.clone(),
+                    thread_before: args.thread_before.clone(),
+                    with_bot_comments: false,
+                    with_diff_text: false,
+                    deploy_branches: Vec::new(),
+                    tmpdir: rt.tmpdir.clone(),
+                },
+            )
+            .await?
+        }
+    };
     let context = fetched
         .get("context")
         .filter(|c| !c.is_null())
@@ -540,22 +619,34 @@ pub async fn review<A: Agent>(
         parts.len()
     ));
 
-    let built = prepare_head_worktree(
-        &rt.tools,
-        context,
-        &args.repo,
-        &args.pr,
-        Some(&rt.operator.cwd),
-        &rt.tmpdir,
-    )
-    .await?;
+    let built = match &local_root {
+        Some(root) => {
+            Some(local_context::local_worktree(&rt.tools, root, &head, &rt.tmpdir).await?)
+        }
+        None => {
+            prepare_head_worktree(
+                &rt.tools,
+                context,
+                &args.repo,
+                &args.pr,
+                Some(&rt.operator.cwd),
+                &rt.tmpdir,
+            )
+            .await?
+        }
+    };
     let pin = parse_head_worktree(Some(&json!(built.unwrap_or_default())))?;
     let wt = pin
         .path
         .clone()
         .ok_or("the pinned checkout was not built")?;
     let base = s(context.get("baseRefName"));
-    let profile = repo_profile(rt, &args.repo, &base, logs).await;
+    let profile = repo_profile(rt, &args.repo, &base, local_root.as_deref(), logs).await;
+    let maintainers = if local_root.is_some() {
+        std::collections::HashSet::new()
+    } else {
+        maintainers(rt, &args.repo, &args.pr, logs).await
+    };
     let risk_paths = crate::needs_human::risk_paths(profile.as_ref(), logs);
     let mut result = run_parts(
         agent,
@@ -566,7 +657,7 @@ pub async fn review<A: Agent>(
         &thread_text(
             fetched.get("raw").unwrap_or(&Value::Null),
             &s(context.get("author")),
-            &maintainers(rt, &args.repo, &args.pr, logs).await,
+            &maintainers,
         ),
         &diff_path,
         &files,
@@ -607,7 +698,10 @@ pub async fn review<A: Agent>(
         }
         _ => None,
     };
-    remove_tree(&rt.tools, &wt, pin.kind == "clone", &rt.operator.cwd).await;
+    let tree_cwd = local_root
+        .clone()
+        .unwrap_or_else(|| rt.operator.cwd.clone());
+    remove_tree(&rt.tools, &wt, pin.kind == "clone", &tree_cwd).await;
     let (findings, mut dispatches, failed) = result?;
     let rereview = rereview.transpose()?;
     if let Some(r) = &rereview {
@@ -628,6 +722,11 @@ pub async fn review<A: Agent>(
         "repo": args.repo,
         "pr": args.pr,
         "headSha": head,
+        "local": args.local.as_ref().map(|l| json!({
+            "base": l.base,
+            "baseSha": context.get("baseRefOid"),
+            "uncommitted": context.get("uncommitted"),
+        })),
         "title": title,
         "model": args.model,
         "effort": args.effort,
@@ -699,6 +798,9 @@ async fn run_parts<A: Agent>(
             std::fs::write(&pd, part_diff(files, part))
                 .map_err(|e| format!("cannot write {pd}: {e}"))?;
             p.push_str(&part_note(parts.len(), i, &pd, part));
+        }
+        if args.local.is_some() {
+            p = localize(&p, &args.repo);
         }
         reqs.push(request(args, format!("part:{}", i + 1), p, wt));
     }
@@ -963,6 +1065,7 @@ mod tests {
             concurrency: 1,
             node_modules: None,
             prior: None,
+            local: None,
         };
         let r = request(&args, "part:1".into(), "p".into(), Path::new("."));
         assert!(r.append_system_prompt);
@@ -1030,6 +1133,7 @@ mod tests {
             concurrency: 1,
             node_modules: None,
             prior: None,
+            local: None,
         };
         let p = reviewer_prompt(&args, "Fix totals", "Body", "(none)", "/tmp/pr.diff");
         assert_eq!(
@@ -1044,6 +1148,33 @@ mod tests {
             )
         );
         assert!(p.contains("Fix totals") && p.contains("/tmp/pr.diff"));
+    }
+
+    #[test]
+    fn a_local_prompt_names_no_pull_request() {
+        let p = base_prompt(
+            local_context::LOCAL_PR,
+            "widgets",
+            "T",
+            "B",
+            "(none)",
+            "/tmp/d.diff",
+        ) + &part_note(2, 0, "/tmp/p1.diff", &["a.ts".into()]);
+        let l = localize(&p, "widgets");
+        assert!(l.starts_with(
+            "You are reviewing a change to widgets that has no pull request yet.\n\n"
+        ));
+        assert!(l.contains("come from the change's commit messages."));
+        assert!(l.contains("the repository with the change applied. The full diff of the change against its base is in /tmp/d.diff."));
+        assert!(l.contains("Find the defects this change introduces or exposes"));
+        assert!(l.contains("This change is large"));
+        assert!(!l.contains("pull request #"));
+        for kept in [
+            "When unsure between important and nit, choose nit.",
+            "Severity: critical when",
+        ] {
+            assert!(l.contains(kept), "{kept}");
+        }
     }
 
     #[test]
