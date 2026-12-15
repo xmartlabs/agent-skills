@@ -574,6 +574,11 @@ mod tests {
             .await,
             Err("missing".to_owned())
         );
+        let other = show_file(&Tools::default(), r.path(), "no-such-ref", "src/widgets.ts")
+            .await
+            .unwrap_err();
+        assert_ne!(other, "missing");
+        assert!(!other.is_empty());
     }
 
     #[test]

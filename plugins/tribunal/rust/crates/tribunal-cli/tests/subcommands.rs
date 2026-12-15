@@ -315,7 +315,7 @@ fn local_refuses_what_belongs_to_a_pull_request() {
 fn a_local_run_names_its_files_after_the_repository() {
     use std::os::unix::fs::PermissionsExt;
     let root = scratch("local-run");
-    let repo = root.join("widgets");
+    let repo = root.join("acme_web-app.v2");
     let tmp = root.join("tmp");
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::create_dir_all(&tmp).unwrap();
@@ -341,7 +341,7 @@ fn a_local_run_names_its_files_after_the_repository() {
     .unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_tribunal"))
-        .args(["review", "--local"])
+        .args(["review", "--local", "--title", "Raise the limit"])
         .current_dir(&repo)
         .env("TMPDIR", &tmp)
         .env("TRIBUNAL_CLAUDE_BIN", &claude)
@@ -353,13 +353,22 @@ fn a_local_run_names_its_files_after_the_repository() {
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("Review profile: no .claude/review-profile.json at the base branch"),
+        "{}",
+        stderr(&o)
+    );
     let run: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(tmp.join("tribunal-plain-run-local-widgets.json")).unwrap(),
+        &std::fs::read_to_string(tmp.join("tribunal-plain-run-local-acme_web-app-v2.json"))
+            .unwrap(),
     )
     .unwrap();
     assert_eq!(run["pr"], "local");
-    assert_eq!(run["repo"], "widgets");
-    assert!(tmp.join("tribunal-plain-report-local-widgets.md").exists());
+    assert_eq!(run["repo"], "acme_web-app.v2");
+    assert_eq!(run["title"], "Raise the limit");
+    assert!(tmp
+        .join("tribunal-plain-report-local-acme_web-app-v2.md")
+        .exists());
     let ledger = std::fs::read_to_string(root.join("data/metrics.jsonl")).unwrap();
     assert!(ledger.contains("\"pr\":\"local\""), "{ledger}");
     let _ = std::fs::remove_dir_all(&root);
