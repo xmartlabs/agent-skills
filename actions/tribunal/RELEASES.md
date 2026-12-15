@@ -19,9 +19,39 @@ For each `tribunal-action-v1.<minor>.<patch>` tag:
    commit), and the changes.
 5. With explicit publishing authorization, create the tag at the verified commit and move
    `tribunal-action-v1` to the same commit.
+6. Publish a GitHub Release for the exact tag, never for `tribunal-action-v1`:
+
+   ```bash
+   tag=tribunal-action-v1.<minor>.<patch>
+   gh release create "$tag" --repo xmartlabs/agent-skills --verify-tag --latest=false \
+     --title "$tag" \
+     --notes "Release notes: https://github.com/xmartlabs/agent-skills/blob/main/actions/tribunal/RELEASES.md"
+   gh api "repos/xmartlabs/agent-skills/releases/tags/$tag" --jq .immutable   # must print true
+   ```
+
+   The repository has release immutability on, so once the release is published its tag can no
+   longer be moved or deleted, and a workflow that pins the exact tag runs the same commit every
+   time, as a SHA pin would. A tag with no release stays movable, and so does
+   `tribunal-action-v1`, which has to move with each release. `--latest=false` keeps the
+   repository's latest release on the Tribunal binaries. If the check prints `false`, delete
+   nothing: the tag is still usable, but say in its section below that it is not immutable.
 
 A plugin freeze alone does not move the action's tags: `bundled` is the plugin at the action's
 own commit.
+
+## v1.7.0 — bundles Tribunal 116.0.1
+
+Tag `tribunal-action-v1.7.0` (and `tribunal-action-v1`) at `8d4028b`, published as an immutable
+GitHub Release. Bundled Tribunal plugin `116.0.1` with binary `tribunal-rust-v116.0.1`.
+
+New input `fail-on` (`none` by default, so existing workflows behave as before). After the review
+is posted, the job fails when the review has findings at the chosen level or above: `blocker`
+(critical findings), `should` (blockers or important findings) or `nit` (any finding). It counts
+the same findings as `findings-check`, and the failing step lists each one with its file and line.
+An unknown level fails before the review starts, so it spends no tokens.
+
+From this tag on, each exact tag is published as an immutable GitHub Release: its tag cannot be
+moved or deleted. Earlier tags have no release and are not protected that way.
 
 ## v1.6.1 — bundles Tribunal 116.0.1
 
