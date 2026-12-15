@@ -179,7 +179,8 @@ def resolve(job, action):
     if selected_version is not None and version != selected_version:
         raise ValueError("selected freeze does not contain the requested plugin version")
     pin = read(plugin / "rust/release.json")
-    if not (plugin / "agents").is_dir() or not (plugin / "methodology").is_dir():
+    # 117.0.0 removed methodology/; a freeze only needs the agents the engine loads.
+    if not (plugin / "agents").is_dir():
         raise ValueError("selected freeze lacks required Tribunal files")
     write(job / "selection.json", {"version": version, "commit": sha, "binary": pin["tag"], "plugin": str(plugin)})
     (job / "plugin-path").write_text(str(plugin))

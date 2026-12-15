@@ -58,7 +58,6 @@ function harnessSurface() {
   const files = [
     ["skills/review-pr", ".md"],
     ["agents", ".md"],
-    ["methodology", ".md"],
   ].flatMap(([dir, ext]) => (existsSync(join(CLAUDE, dir)) ? walk(join(CLAUDE, dir)).filter((f) => f.endsWith(ext)) : []));
   const list = files
     .map((f) => ({

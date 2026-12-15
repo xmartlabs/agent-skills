@@ -193,7 +193,7 @@ case "${1:-}" in
     shift 2
     resolve || die "$error"
     [ -x "$bin" ] || die "cannot start $bin: it is not executable"
-    # The binary finds agents/ and methodology/ through this; its compiled-in
+    # The binary finds agents/ through this; its compiled-in
     # default is the CI machine's checkout. On Windows it gets C:/... rather
     # than Git Bash's /c/... form, which a native program cannot open.
     if windows && command -v cygpath >/dev/null 2>&1; then root=$(cygpath -m "$root"); fi

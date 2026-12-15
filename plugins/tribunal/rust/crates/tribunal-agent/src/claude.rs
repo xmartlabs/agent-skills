@@ -85,8 +85,7 @@ fn appended_system_prompt(req: &DispatchRequest) -> Option<String> {
 
 /// A system prompt longer than this goes to the child in a file instead of on
 /// the command line. Windows caps a whole command line at 32,767 characters
-/// and Linux caps one argument at 128 KiB, and a lens prompt that carries the
-/// methodology and the conventions passes both.
+/// and Linux caps one argument at 128 KiB, and a long prompt can pass both.
 const SYSTEM_PROMPT_ARG_BYTES: usize = 12_000;
 
 /// A system prompt written for one child. The file is private to the user,

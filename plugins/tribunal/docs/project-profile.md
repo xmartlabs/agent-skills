@@ -66,9 +66,7 @@ Tribunal 116.0.0 no longer reads a rules file (`projectRules`,
 `.claude/review-rules.md`, `--rules`). Measured on 18 pull requests with the
 rules each repository had at the time, the rules added real but minor
 findings, found no more important defects, and cost 18% more. The flag is
-accepted and ignored, so older callers keep working. The reviewer agents a
-person dispatches directly (`code-review-expert` and the others) still read a
-repository's `CLAUDE.md` and `.claude/review-rules.md` when they exist.
+accepted and ignored, so older callers keep working.
 
 ## Dependency sources are not read
 

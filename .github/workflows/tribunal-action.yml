@@ -8,7 +8,6 @@ on:
       - actions/tribunal/**
       - plugins/tribunal/.claude-plugin/plugin.json
       - plugins/tribunal/agents/**
-      - plugins/tribunal/methodology/**
       - plugins/tribunal/rust/release.json
       - .github/workflows/tribunal-action.yml
   push:
@@ -17,7 +16,6 @@ on:
       - actions/tribunal/**
       - plugins/tribunal/.claude-plugin/plugin.json
       - plugins/tribunal/agents/**
-      - plugins/tribunal/methodology/**
       - plugins/tribunal/rust/release.json
       - .github/workflows/tribunal-action.yml
 

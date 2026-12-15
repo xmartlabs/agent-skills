@@ -6,9 +6,8 @@ Back to the [Tribunal README](../README.md).
 
 Behaviour lives in the Rust crates under `rust/`: the reviewers' prompt is in
 `rust/crates/tribunal-pipeline/src/plain_parts.rs`, and the re-review reads the
-`finding-verifier` agent definition under `agents/` at run time. The other
-agents and `methodology/` serve the standalone reviewer agents, not
-`tribunal review`. [`../CLAUDE.md`](../CLAUDE.md) lists the rules for changing
+`finding-verifier` agent definition under `agents/` at run time, the only
+agent the plugin ships. [`../CLAUDE.md`](../CLAUDE.md) lists the rules for changing
 the engine, and [`rust/README.md`](../rust/README.md) describes the crates and
 their tests. The commands in this page run from `plugins/tribunal` unless a
 block says otherwise.
@@ -98,8 +97,8 @@ binary and pin it first (`rust/README.md`, "Building and releasing"). Last come
 the two replays of the JavaScript the review path still runs:
 `rust/scripts/replay-rust-engine.mjs` (the launcher, `bin/tribunal-engine`) and
 `rust/scripts/replay-frontier.mjs` (the client-name ratchet). The harness id in
-the row is computed by `release.mjs` itself, over `skills/review-pr/`, `agents/`
-and `methodology/`.
+the row is computed by `release.mjs` itself, over `skills/review-pr/` and
+`agents/`.
 
 **Which gate runs.** With `TRIBUNAL_HARNESS_DATA` set, the full gate. Without it,
 `release.sh` refuses unless you pass `--portable`: then the client-name scan cannot
