@@ -494,6 +494,27 @@ mod tests {
     }
 
     #[test]
+    fn the_metrics_row_counts_re_review_statuses() {
+        let items: Vec<Value> = [
+            "fixed",
+            "fixed",
+            "fixed",
+            "still-open",
+            "still-open",
+            "moot",
+        ]
+        .iter()
+        .map(|st| json!({"status": st}))
+        .collect();
+        let run = json!({"engine": "plain-parts", "pr": "7", "findings": [],
+            "rereview": {"priorSha": "p", "items": items, "dispatches": [1, 2]}});
+        assert_eq!(
+            metrics_row(&run, false, "t")["rereview"],
+            json!({"priorSha": "p", "fixed": 3, "stillOpen": 2, "moot": 1, "verified": 2})
+        );
+    }
+
+    #[test]
     fn pre_existing_findings_are_labelled_and_still_block() {
         let mut old = f("critical", "old bug");
         old["preExistingCode"] = json!(true);
