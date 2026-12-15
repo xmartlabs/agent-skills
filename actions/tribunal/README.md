@@ -77,6 +77,12 @@ gate.
 `@tribunal-action-v1.<minor>.<patch>` tag. [The release notes](RELEASES.md) list each tag, the
 Tribunal version it bundles, and the inputs it added. A plugin freeze does not move the action tag.
 
+The action receives your Claude credential, so the tag you pin decides what code gets it.
+`tribunal-action-v1` moves with each release. A full tag published as a GitHub Release cannot be
+moved or deleted (the repository has release immutability on), so pinning it is as safe as pinning
+a commit SHA, and Dependabot's `github-actions` updates propose newer full tags from the same
+`tribunal-action-v1.` series. [The release notes](RELEASES.md) say which tags have such a release.
+
 ### 5. Try it
 
 Open a pull request (or add the `tribunal` label to an open one). Within a few minutes the review
