@@ -69,10 +69,7 @@ pub async fn snapshot(tools: &Tools, root: &Path, tmpdir: &str) -> Result<String
     if status.trim().is_empty() {
         return Ok(head);
     }
-    let index = mktemp_then_rmdir(tmpdir, "local-index", Some(root));
-    if index.is_empty() {
-        return Err("cannot make a temporary index file".into());
-    }
+    let index = index_path(root, tmpdir);
     let mut scratch = tools.clone();
     scratch
         .env
@@ -102,6 +99,26 @@ pub async fn snapshot(tools: &Tools, root: &Path, tmpdir: &str) -> Result<String
     .await;
     let _ = std::fs::remove_file(&index);
     built
+}
+
+/// A path for the throwaway index that does not exist yet. Joined with
+/// `Path::join`, not a `/`, so a Windows verbatim temp dir still works.
+fn index_path(root: &Path, tmpdir: &str) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = Path::new(tmpdir);
+    let dir = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        root.join(dir)
+    };
+    dir.join(format!(
+        "tribunal-local-index-{}-{nanos}-{n}",
+        std::process::id()
+    ))
 }
 
 /// The subject and message of every commit in `base..head`, oldest first.
@@ -369,7 +386,13 @@ mod tests {
                     .join(format!("tribunal-local-test-{}-{n}", std::process::id()));
                 let _ = std::fs::remove_dir_all(&p);
                 std::fs::create_dir_all(&p).unwrap();
-                Self(p.canonicalize().unwrap())
+                // macOS's temp dir is a symlink that git resolves; Windows
+                // would get a verbatim path that git cannot take as a cwd.
+                if cfg!(windows) {
+                    Self(p)
+                } else {
+                    Self(p.canonicalize().unwrap())
+                }
             }
             pub fn path(&self) -> &std::path::Path {
                 &self.0

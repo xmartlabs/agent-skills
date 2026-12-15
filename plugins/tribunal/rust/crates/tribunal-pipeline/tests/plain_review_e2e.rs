@@ -454,8 +454,11 @@ async fn a_local_review_runs_on_the_work_tree_without_github() {
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::create_dir_all(repo.join(".claude")).unwrap();
     std::fs::create_dir_all(&tmp).unwrap();
-    let repo = repo.canonicalize().unwrap();
-    let tmp = tmp.canonicalize().unwrap();
+    let repo = if cfg!(windows) {
+        repo
+    } else {
+        repo.canonicalize().unwrap()
+    };
     git(&repo, &["init", "-q", "-b", "main"]);
     std::fs::write(repo.join("src/a.ts"), "export const v0 = 0;\n").unwrap();
     std::fs::write(
