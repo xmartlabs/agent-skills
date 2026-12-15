@@ -39,7 +39,10 @@ For each `tribunal-action-v1.<minor>.<patch>` tag:
 A plugin freeze alone does not move the action's tags: `bundled` is the plugin at the action's
 own commit.
 
-## Unreleased
+## v1.7.0 — bundles Tribunal 116.0.1
+
+Tag `tribunal-action-v1.7.0` (and `tribunal-action-v1`) at `8d4028b`, published as an immutable
+GitHub Release. Bundled Tribunal plugin `116.0.1` with binary `tribunal-rust-v116.0.1`.
 
 New input `fail-on` (`none` by default, so existing workflows behave as before). After the review
 is posted, the job fails when the review has findings at the chosen level or above: `blocker`
@@ -47,7 +50,7 @@ is posted, the job fails when the review has findings at the chosen level or abo
 the same findings as `findings-check`, and the failing step lists each one with its file and line.
 An unknown level fails before the review starts, so it spends no tokens.
 
-Each exact tag from this release on is published as an immutable GitHub Release: its tag cannot be
+From this tag on, each exact tag is published as an immutable GitHub Release: its tag cannot be
 moved or deleted. Earlier tags have no release and are not protected that way.
 
 ## v1.6.1 — bundles Tribunal 116.0.1
