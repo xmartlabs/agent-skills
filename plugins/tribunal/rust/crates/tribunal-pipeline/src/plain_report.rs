@@ -303,7 +303,7 @@ pub fn metrics_row(run: &Value, posted: bool, at: &str) -> Value {
     };
     let items = prior_items(run.get("rereview"));
     let status = |st: &str| items.iter().filter(|i| i["status"] == st).count();
-    serde_json::json!({
+    let mut row = serde_json::json!({
         "at": at,
         "engine": run["engine"],
         "engineVersion": run["engineVersion"],
@@ -328,7 +328,13 @@ pub fn metrics_row(run: &Value, posted: bool, at: &str) -> Value {
             "signals": n["reasons"].as_array().map(|rs| rs.iter().map(|r| r["signal"].clone()).collect::<Vec<_>>()),
         })),
         "costUsd": run["costUsd"],
-    })
+    });
+    // A local run has no pull request: it is marked, and pull request rows
+    // keep their shape.
+    if run["local"].is_object() {
+        row["local"] = Value::Bool(true);
+    }
+    row
 }
 
 #[cfg(test)]
@@ -477,6 +483,14 @@ mod tests {
             json!({"raised": true, "signals": ["risk-path-touched"]})
         );
         assert!(!row.to_string().contains("secret/auth.ts"));
+        assert!(
+            row.get("local").is_none(),
+            "a pull request row has no local key"
+        );
+        let mut local = run.clone();
+        local["pr"] = json!("local");
+        local["local"] = json!({"base": "main", "baseSha": "b", "uncommitted": true});
+        assert_eq!(metrics_row(&local, false, "t")["local"], true);
     }
 
     #[test]

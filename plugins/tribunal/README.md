@@ -320,7 +320,7 @@ The skill runs the binary, `tribunal review`, whose flags are:
 | `--model <id>` / `--effort <level>` | Model and reasoning effort for the reviewers. Default `claude-sonnet-5-5` at `high` |
 | `--concurrency <n>` | Reviewers running at once. Default 4 |
 | `--node-modules <dir>` | Lend the reviewers `<dir>/node_modules`, so they can read a library's source and types. Ignored when the PR has its own |
-| `--out <file>` | Where to write the run's JSON. Default `$TMPDIR/tribunal-plain-run-<n>.json` |
+| `--out <file>` | Where to write the run's JSON. Default `$TMPDIR/tribunal-plain-run-<n>.json`, or `tribunal-plain-run-local-<repo>-<pid>.json` for `--local` |
 | `--local` / `--base <ref>` / `--title <text>` | Review the working tree instead of a pull request: the changes from `--base` (default `HEAD`, so only uncommitted work) to the working tree. See [Local changes](#local-changes) |
 
 Flags of the earlier engine (`--lenses`, `--refuters`, `--codex` and the rest)
@@ -343,7 +343,9 @@ tribunal-engine run -- review --local --base main --title "Add retries to the sy
   working tree. Uncommitted work, new files included (not ignored ones), is
   frozen into a snapshot commit with a throwaway index, so the repository's
   branches, index and files do not change. The reviewers read a detached
-  worktree of that snapshot, removed when the run ends.
+  worktree of that snapshot, removed when the run ends. A run that is killed
+  leaves it registered; the next local run in that repository removes local
+  checkouts older than two hours, as a pull request review does with its own.
 - **What the reviewers lose.** There is no description or discussion: the
   title is `--title` or the first commit's subject, the description is the
   commit messages. Settled points and accepted limits that a pull request's

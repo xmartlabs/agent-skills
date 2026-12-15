@@ -14,7 +14,7 @@ use std::path::Path;
 use serde_json::{json, Map, Value};
 
 use crate::exec::Tools;
-use crate::head_worktree::mktemp_then_rmdir;
+use crate::head_worktree::{mktemp_then_rmdir, now_ms, prune_stale_matching, STALE_WORKTREE_MS};
 
 /// What a local run reports in place of a pull request number.
 pub const LOCAL_PR: &str = "local";
@@ -194,6 +194,11 @@ pub async fn local_context(
         "--no-textconv",
         "--src-prefix=a/",
         "--dst-prefix=b/",
+        "--unified=3",
+        "--submodule=short",
+        "--diff-algorithm=myers",
+        "--find-renames",
+        "--no-relative",
         merge_base.as_str(),
         snap.as_str(),
     ];
@@ -209,6 +214,8 @@ pub async fn local_context(
             "diff",
             "--numstat",
             "-z",
+            "--find-renames",
+            "--no-relative",
             merge_base.as_str(),
             snap.as_str(),
         ],
@@ -305,6 +312,7 @@ pub async fn local_worktree(
     sha: &str,
     tmpdir: &str,
 ) -> Result<String, String> {
+    prune_stale_local(tools, root, now_ms(), STALE_WORKTREE_MS).await;
     let wt = mktemp_then_rmdir(tmpdir, LOCAL_PR, Some(root));
     if wt.is_empty() {
         return Err("cannot make a directory for the review's checkout".into());
@@ -316,6 +324,26 @@ pub async fn local_worktree(
     )
     .await?;
     Ok(format!("CREATED_WORKTREE {wt}"))
+}
+
+/// The name `local_worktree` gives its checkouts: `peer-review-wt-local-`
+/// and an alphanumeric suffix.
+#[must_use]
+pub fn is_local_worktree(name: &str) -> bool {
+    name.strip_prefix("peer-review-wt-local-")
+        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// Removes the checkouts of local runs older than `max_age_ms` that a killed
+/// run left registered in the repository, as the pull request flow sweeps
+/// its own.
+pub async fn prune_stale_local(
+    tools: &Tools,
+    root: &Path,
+    now: f64,
+    max_age_ms: f64,
+) -> Vec<String> {
+    prune_stale_matching(tools, Some(root), now, max_age_ms, is_local_worktree).await
 }
 
 /// A file of the repository at `git_ref`, read with `git show`.
@@ -513,6 +541,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_diff_ignores_the_users_context_and_rename_settings() {
+        let r = repo();
+        let t = tmp();
+        let body: String = (1..=9)
+            .map(|i| format!("export const v{i} = {i};\n"))
+            .collect();
+        std::fs::write(r.path().join("src/long.ts"), &body).unwrap();
+        git(r.path(), &["add", "-A"]);
+        git(r.path(), &["commit", "-qm", "Add long"]);
+        git(r.path(), &["config", "diff.context", "0"]);
+        git(r.path(), &["config", "diff.renames", "false"]);
+        git(r.path(), &["config", "diff.algorithm", "patience"]);
+        std::fs::write(
+            r.path().join("src/long.ts"),
+            body.replace("v5 = 5", "v5 = 50"),
+        )
+        .unwrap();
+        git(r.path(), &["mv", "src/widgets.ts", "src/gadgets.ts"]);
+        let v = local_context(
+            &Tools::default(),
+            r.path(),
+            "HEAD",
+            None,
+            t.path().to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        let diff = std::fs::read_to_string(v["context"]["diffPath"].as_str().unwrap()).unwrap();
+        assert!(
+            diff.contains("\n export const v4 = 4;\n-export const v5 = 5;\n"),
+            "{diff}"
+        );
+        assert!(
+            diff.contains("rename from src/widgets.ts\nrename to src/gadgets.ts"),
+            "{diff}"
+        );
+        assert_eq!(
+            v["context"]["files"],
+            json!(["src/gadgets.ts", "src/long.ts"]),
+            "{diff}"
+        );
+    }
+
+    #[tokio::test]
     async fn nothing_to_review_is_an_error() {
         let r = repo();
         let t = tmp();
@@ -579,6 +651,39 @@ mod tests {
             .unwrap_err();
         assert_ne!(other, "missing");
         assert!(!other.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_killed_runs_checkout_is_swept_once_stale() {
+        let r = repo();
+        let t = tmp();
+        let line = local_worktree(
+            &Tools::default(),
+            r.path(),
+            "HEAD",
+            t.path().to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        let wt = line.strip_prefix("CREATED_WORKTREE ").unwrap().to_owned();
+        let fresh =
+            prune_stale_local(&Tools::default(), r.path(), now_ms(), STALE_WORKTREE_MS).await;
+        assert!(fresh.is_empty(), "a fresh checkout stays: {fresh:?}");
+        assert!(git(r.path(), &["worktree", "list"]).contains("peer-review-wt-local-"));
+        let later = now_ms() + STALE_WORKTREE_MS + 60_000.0;
+        let gone = prune_stale_local(&Tools::default(), r.path(), later, STALE_WORKTREE_MS).await;
+        assert_eq!(gone.len(), 1, "{gone:?}");
+        assert!(!Path::new(&wt).exists());
+        assert!(!git(r.path(), &["worktree", "list"]).contains("peer-review-wt-local-"));
+    }
+
+    #[test]
+    fn local_worktree_names() {
+        assert!(is_local_worktree("peer-review-wt-local-a1B2c3"));
+        assert!(!is_local_worktree("peer-review-wt-local-"));
+        assert!(!is_local_worktree("peer-review-wt-7-a1B2c3"));
+        assert!(!is_local_worktree("peer-review-wt-local-a1/b"));
+        assert!(!is_local_worktree("my-worktree"));
     }
 
     #[test]

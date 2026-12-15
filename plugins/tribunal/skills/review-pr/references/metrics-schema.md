@@ -11,8 +11,9 @@ holds everything the row summarises, finding by finding.
 | `at` | string | When the row was written, ISO 8601 in UTC |
 | `engine` | string | `"plain-parts"`. Rows without it, or with another value, were written by earlier engines and have another shape |
 | `engineVersion` | string | The binary's version and engine id, as `tribunal --version` prints them |
-| `repo` | string | `owner/name` |
-| `pr` | string | The pull request number |
+| `repo` | string | `owner/name`. For a local run, the repository directory's name |
+| `pr` | string | The pull request number, or `"local"` for a `review --local` run |
+| `local` | bool | Present and `true` only on a `review --local` run, which reviewed a working tree and has no pull request. Leave these rows out of per-PR and per-repository counts |
 | `headSha` | string | The commit reviewed |
 | `model` | string | The reviewers' model |
 | `verdict` | string | `REQUEST_CHANGES` or `COMMENT`, the run's own verdict |

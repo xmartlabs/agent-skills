@@ -343,6 +343,18 @@ pub async fn prune_stale_worktrees(
     now: f64,
     max_age_ms: f64,
 ) -> Vec<String> {
+    prune_stale_matching(tools, cwd, now, max_age_ms, is_review_worktree).await
+}
+
+/// [`prune_stale_worktrees`] for the worktrees whose directory name `named`
+/// accepts.
+pub async fn prune_stale_matching(
+    tools: &Tools,
+    cwd: Option<&Path>,
+    now: f64,
+    max_age_ms: f64,
+    named: fn(&str) -> bool,
+) -> Vec<String> {
     let Ok(list) = tools.git(&["worktree", "list", "--porcelain"], cwd).await else {
         return Vec::new();
     };
@@ -355,7 +367,7 @@ pub async fn prune_stale_worktrees(
             continue;
         };
         let path = js::trim(rest);
-        if !is_review_worktree(path.rsplit('/').next().unwrap_or("")) {
+        if !named(path.rsplit('/').next().unwrap_or("")) {
             continue;
         }
         // statSync resolves a relative path against the process, not `cwd`.

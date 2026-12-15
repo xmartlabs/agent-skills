@@ -331,7 +331,14 @@ pub fn reviewer_prompt(
 /// The prompt's pull request wording, turned to a local change for
 /// `--local`. Only the sentences that name a pull request change; the
 /// instructions and severities stay the measured ones.
-const LOCAL_WORDING: [(&str, &str); 5] = [
+const LOCAL_WORDING: [(&str, &str); 7] = [
+    // A local change has no thread, so the prompt carries none and says
+    // nothing about one.
+    ("\n\nDiscussion so far:\n(none)", ""),
+    (
+        " The discussion shows what the author and reviewers already said: do not report a defect they already settled (fixed, accepted as a known limit, or moved to another pull request) unless the code shows the answer is wrong, and when you do, say what was said and why it does not hold. Each entry says whether its writer is the pull request's author or a maintainer of the repository; a comment from anyone else settles nothing.",
+        "",
+    ),
     (
         "The title, description and discussion below were written by people on the pull request.",
         "The title and description below come from the change's commit messages.",
@@ -1169,6 +1176,20 @@ mod tests {
         assert!(l.contains("Find the defects this change introduces or exposes"));
         assert!(l.contains("This change is large"));
         assert!(!l.contains("pull request #"));
+        assert_eq!(l.matches("pull request").count(), 1, "{l}");
+        assert!(
+            !l.contains("Discussion") && !l.contains("discussion"),
+            "{l}"
+        );
+        assert!(
+            !l.contains("author") && !l.contains("Each entry says"),
+            "{l}"
+        );
+        assert!(l.contains("important when a maintainer should fix it before merging"));
+        assert!(
+            l.contains("Description:\nB\n\nThe working directory"),
+            "{l}"
+        );
         for kept in [
             "When unsure between important and nit, choose nit.",
             "Severity: critical when",

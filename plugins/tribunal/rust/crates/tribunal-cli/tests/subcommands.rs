@@ -358,18 +358,40 @@ fn a_local_run_names_its_files_after_the_repository() {
         "{}",
         stderr(&o)
     );
-    let run: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(tmp.join("tribunal-plain-run-local-acme_web-app-v2.json"))
-            .unwrap(),
-    )
-    .unwrap();
+    let err = stderr(&o);
+    let wrote = err
+        .lines()
+        .find_map(|l| l.strip_prefix("wrote "))
+        .expect("a wrote line");
+    let (json_path, rest) = wrote.split_once(" and ").unwrap();
+    let md_path = rest.split_once(". Verdict").unwrap().0;
+    let prefix = tmp.join("tribunal-plain-run-local-acme_web-app-v2-");
+    assert!(
+        json_path.starts_with(prefix.to_str().unwrap()) && json_path.ends_with(".json"),
+        "{json_path}"
+    );
+    let pid = json_path
+        .strip_prefix(prefix.to_str().unwrap())
+        .unwrap()
+        .trim_end_matches(".json");
+    assert!(
+        !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()),
+        "{json_path}"
+    );
+    assert!(
+        md_path.ends_with(&format!(
+            "tribunal-plain-report-local-acme_web-app-v2-{pid}.md"
+        )),
+        "{md_path}"
+    );
+    assert!(std::path::Path::new(md_path).exists());
+    let run: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(json_path).unwrap()).unwrap();
     assert_eq!(run["pr"], "local");
     assert_eq!(run["repo"], "acme_web-app.v2");
     assert_eq!(run["title"], "Raise the limit");
-    assert!(tmp
-        .join("tribunal-plain-report-local-acme_web-app-v2.md")
-        .exists());
     let ledger = std::fs::read_to_string(root.join("data/metrics.jsonl")).unwrap();
     assert!(ledger.contains("\"pr\":\"local\""), "{ledger}");
+    assert!(ledger.contains("\"local\":true"), "{ledger}");
     let _ = std::fs::remove_dir_all(&root);
 }

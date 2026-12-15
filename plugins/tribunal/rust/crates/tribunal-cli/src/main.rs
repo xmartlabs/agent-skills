@@ -604,8 +604,8 @@ fn append_plain_row(
 }
 
 /// What names a run's files: the PR number, or for `--local` the
-/// repository's name too, so local runs of two repositories do not share a
-/// default path.
+/// repository's name and the process id, so two local runs never share a
+/// default path, in one repository or in two.
 fn file_label(args: &tribunal_pipeline::plain_parts::PlainArgs) -> String {
     if args.local.is_none() {
         return args.pr.clone();
@@ -621,7 +621,7 @@ fn file_label(args: &tribunal_pipeline::plain_parts::PlainArgs) -> String {
             }
         })
         .collect();
-    format!("{}-{repo}", args.pr)
+    format!("{}-{repo}-{}", args.pr, std::process::id())
 }
 
 /// The flags `--local` cannot take, and the ones only it takes.

@@ -523,7 +523,8 @@ async fn a_local_review_runs_on_the_work_tree_without_github() {
     assert!(!prompt.contains("pull request #"), "{prompt}");
     assert!(prompt.contains("Title: Bump a\n"), "{prompt}");
     assert!(prompt.contains("The reason for it."), "{prompt}");
-    assert!(prompt.contains("Discussion so far:\n(none)"), "{prompt}");
+    assert!(!prompt.contains("Discussion so far"), "{prompt}");
+    assert_eq!(prompt.matches("pull request").count(), 1, "{prompt}");
 
     assert_eq!(run["pr"], "local");
     assert_eq!(run["local"]["baseSha"], base.as_str());
