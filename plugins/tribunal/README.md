@@ -226,7 +226,8 @@ says how to start one from your repository's history, and
 On any open pull request. For a change that has no pull request yet
 (uncommitted work, a branch you have not pushed, a repository with no GitHub
 remote), run the same review on your working tree with
-`tribunal-engine run -- review --local` from inside the repository; see
+`/tribunal:review-pr --local` (or `tribunal-engine run -- review --local`)
+from inside the repository; see
 [Local changes](#local-changes).
 
 The standalone reviewer agents (`tribunal:code-review-expert`,
