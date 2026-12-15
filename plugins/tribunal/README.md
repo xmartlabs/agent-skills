@@ -230,10 +230,12 @@ remote), run the same review on your working tree with
 from inside the repository; see
 [Local changes](#local-changes).
 
-The standalone reviewer agents (`tribunal:code-review-expert`,
-`tribunal:fe-code-review-expert`, `tribunal:py-code-review-expert`,
-`tribunal:e2e-code-review-expert`) are not the engine: they review in one
-session, without the split, and follow the older `methodology/` procedure.
+Tribunal 117.0.0 removed the standalone reviewer agents
+(`tribunal:code-review-expert`, `tribunal:fe-code-review-expert`,
+`tribunal:py-code-review-expert`, `tribunal:e2e-code-review-expert`) and the
+`methodology/` they read. They reviewed in one session, without the split, with
+a procedure the engine no longer uses. Use `/tribunal:review-pr --local` for
+the work they covered.
 
 ## Languages
 

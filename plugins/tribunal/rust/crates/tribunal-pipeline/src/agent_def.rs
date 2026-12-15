@@ -56,7 +56,7 @@ pub fn parse(text: &str) -> Result<AgentDef, String> {
 }
 
 /// Loads `agents/<name>.md` under the plugin root. `name` may carry the
-/// plugin namespace (`tribunal:code-review-expert`), as the workflow names
+/// plugin namespace (`tribunal:finding-verifier`), as the workflow names
 /// its agents.
 ///
 /// # Errors
@@ -86,27 +86,19 @@ mod tests {
     }
 
     #[test]
-    fn every_shipped_definition_parses() {
-        for name in [
-            "code-review-expert",
-            "fe-code-review-expert",
-            "e2e-code-review-expert",
-            "py-code-review-expert",
-            "finding-verifier",
-        ] {
-            let def = load(&plugin_root(), &format!("tribunal:{name}")).unwrap();
-            assert!(!def.tools.is_empty(), "{name}");
-            assert!(!def.body.starts_with("---"), "{name}");
-            assert!(def.body.len() > 200, "{name}");
-        }
+    fn the_shipped_definition_parses() {
+        let def = load(&plugin_root(), "tribunal:finding-verifier").unwrap();
+        assert!(!def.tools.is_empty());
+        assert!(!def.body.starts_with("---"));
+        assert!(def.body.len() > 200);
     }
 
     #[test]
-    fn the_lens_definition_reads_read_and_bash() {
-        let def = load(&plugin_root(), "code-review-expert").unwrap();
+    fn the_verifier_definition_reads_read_and_bash() {
+        let def = load(&plugin_root(), "finding-verifier").unwrap();
         assert_eq!(def.tools, ["Read", "Bash"]);
         assert_eq!(def.model.as_deref(), Some("claude-sonnet-5-5"));
-        assert!(def.body.contains("**Before doing anything else"));
+        assert!(def.body.contains("is it"));
     }
 
     #[test]

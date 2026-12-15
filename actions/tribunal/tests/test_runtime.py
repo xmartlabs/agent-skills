@@ -90,7 +90,6 @@ class RuntimeTests(unittest.TestCase):
             "plugins/tribunal/.claude-plugin/plugin.json": json.dumps({"version": version}),
             "plugins/tribunal/rust/release.json": json.dumps({"tag": "tribunal-rust-v" + version}),
             "plugins/tribunal/agents/lens.md": "Lens from selected commit",
-            "plugins/tribunal/methodology/review.md": "Methodology from selected commit",
             "plugins/homosapiens/skills/homosapiens/SKILL.md": "Outside the tribunal plugin",
         }
         buf = io.BytesIO()
@@ -123,7 +122,6 @@ class RuntimeTests(unittest.TestCase):
             "plugins/tribunal/.claude-plugin/plugin.json": json.dumps({"version": "116.0.0"}),
             "plugins/tribunal/rust/release.json": json.dumps({"tag": "tribunal-rust-v116.0.0"}),
             "plugins/tribunal/agents/lens.md": "Local lens",
-            "plugins/tribunal/methodology/review.md": "Local methodology",
         }.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(body)

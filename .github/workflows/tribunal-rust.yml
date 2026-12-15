@@ -33,7 +33,6 @@ on:
       - "plugins/tribunal/rust/**"
       - "!plugins/tribunal/rust/**/*.md"
       - "plugins/tribunal/agents/**"
-      - "plugins/tribunal/methodology/**"
       - "plugins/tribunal/templates/**"
       - "plugins/tribunal/bin/**"
       - ".github/workflows/tribunal-rust.yml"
@@ -47,7 +46,6 @@ on:
       - "plugins/tribunal/rust/**"
       - "!plugins/tribunal/rust/**/*.md"
       - "plugins/tribunal/agents/**"
-      - "plugins/tribunal/methodology/**"
       - "plugins/tribunal/templates/**"
       - "plugins/tribunal/bin/**"
       - ".github/workflows/tribunal-rust.yml"
@@ -105,7 +103,7 @@ jobs:
             case "$f" in
               plugins/tribunal/rust/release.json) pin=true ;;
               plugins/tribunal/rust/*.md) ;;
-              plugins/tribunal/rust/*|plugins/tribunal/agents/*|plugins/tribunal/methodology/*|plugins/tribunal/templates/*|plugins/tribunal/bin/*|.github/workflows/tribunal-rust.yml) other=true ;;
+              plugins/tribunal/rust/*|plugins/tribunal/agents/*|plugins/tribunal/templates/*|plugins/tribunal/bin/*|.github/workflows/tribunal-rust.yml) other=true ;;
             esac
           done <<< "$files"
           if [ "$pin" = true ] && [ "$other" = false ]; then
@@ -316,7 +314,7 @@ jobs:
     env:
       TARGET: x86_64-pc-windows-msvc
     steps:
-      # The unit tests read agents/ and methodology/, which no .gitattributes pins to
+      # The unit tests read agents/, which no .gitattributes pins to
       # LF, and the runner's git checks text out with CRLF by default.
       - name: git config
         working-directory: .
