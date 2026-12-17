@@ -39,6 +39,23 @@ For each `tribunal-action-v1.<minor>.<patch>` tag:
 A plugin freeze alone does not move the action's tags: `bundled` is the plugin at the action's
 own commit.
 
+## v1.8.0 — bundles Tribunal 117.1.0
+
+Tag `tribunal-action-v1.8.0` (and `tribunal-action-v1`) at `d53929a`, published as an immutable
+GitHub Release. Bundled Tribunal plugin `117.1.0` with binary `tribunal-rust-v117.1.0`.
+
+What changes for a review:
+
+- `reviewPaths` in `.claude/review-profile.json`, read at the base branch, brings hand-written
+  files in folders that look generated (`dist`, `generated`, `__generated__`, `node_modules`)
+  back into the review.
+- When every changed file is left out as generated, built or binary, the review says "nothing was
+  reviewed" instead of "nothing blocks", and asks for a person with the `nothing-reviewed` signal
+  whether the profile lists `riskPaths` or not. With `human-review-check: on` the "Tribunal human
+  review" status is pending for such a pull request, and `needs-human-label` is added.
+- Since Tribunal 117.0.0 the plugin no longer ships the standalone reviewer agents or
+  `methodology/`; the action's freeze check no longer requires that folder.
+
 ## v1.7.0 — bundles Tribunal 116.0.1
 
 Tag `tribunal-action-v1.7.0` (and `tribunal-action-v1`) at `8d4028b`, published as an immutable
