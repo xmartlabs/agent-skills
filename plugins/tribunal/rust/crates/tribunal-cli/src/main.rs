@@ -725,7 +725,7 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
                 );
             }
             "--profile" => {
-                eprintln!("tribunal: --profile is not read: the review reads only riskPaths from the repository's profile");
+                eprintln!("tribunal: --profile is not read: the review reads riskPaths and reviewPaths from .claude/review-profile.json at the base branch");
             }
             flag if LEGACY_VALUED.contains(&flag) => {
                 eprintln!("tribunal: {flag} belongs to the retired lens pipeline; ignored");
