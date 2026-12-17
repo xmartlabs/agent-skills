@@ -97,6 +97,20 @@ reviewers do not see the profile, so it does not change what they find.
 Without a profile, nothing changes. [docs/project-profile.md](docs/project-profile.md)
 has the details.
 
+The reviewers skip files that are rarely written by hand: binary files, lock files, minified
+output, and anything under a folder named `dist`, `generated`, `__generated__` or `node_modules`.
+If the repository keeps hand-written files in such a folder, as a Terraform repository with
+resources imported into `generated/` does, list them under `reviewPaths` in the same profile:
+
+```json
+{
+  "reviewPaths": ["^infra/stacks/[^/]+/generated/"]
+}
+```
+
+When every changed file is skipped, the verdict says "nothing was reviewed" and asks for a
+person instead of saying "nothing blocks".
+
 **3. Run a first review that posts nothing:**
 
 ```
@@ -203,7 +217,9 @@ important findings, which the next re-review reads.
 When the repository's `.claude/review-profile.json`, read at the base branch,
 lists `riskPaths`, the report says under the verdict whether a person should
 look at the pull request: a changed file matches one of those patterns, or a
-re-review could not verify an earlier critical or important finding. It costs
+re-review could not verify an earlier critical or important finding. With or
+without a profile, it also asks for a person when every changed file was left
+out as generated, built or binary, so nothing was reviewed. It costs
 no model call, never changes the verdict, and does not change what the
 reviewers find. Keep the patterns narrow; broad ones flag most pull requests.
 [docs/project-profile.md](docs/project-profile.md) has the details.
@@ -256,7 +272,10 @@ The language matters in three places, none of which decides what is found:
 - **Files left out at step 2.** The list names generated files of some
   ecosystems (`*_pb2.py`, `*.pb.go`, `*.min.js`) and the lock files it knows.
   A language whose generated files or lock files are not listed gets them
-  reviewed: more cost, nothing missed.
+  reviewed: more cost, nothing missed. The folder names `dist`, `generated`,
+  `__generated__` and `node_modules` leave out everything under them; a
+  repository that writes files by hand in one of them lists those paths under
+  `reviewPaths` ([the project profile](docs/project-profile.md#files-the-reviewers-skip)).
 - **Library source.** Only JavaScript and TypeScript have it, through
   `--node-modules` (see [Use](#use)). Python wheels were measured on the
   current reviewer and found no more defects, at 24% more cost, so they are

@@ -77,6 +77,12 @@ struct Setup {
 /// A bare repo whose `main` holds `files` (path, line count), and the `gh`
 /// answers a review of pull request 7 over them reads.
 fn setup(name: &str, files: &[(&str, usize)]) -> Setup {
+    setup_with_profile(name, files, None)
+}
+
+/// [`setup`], with `profile` as the `.claude/review-profile.json` the base
+/// branch holds (none when `None`).
+fn setup_with_profile(name: &str, files: &[(&str, usize)], profile_json: Option<&str>) -> Setup {
     let root =
         std::env::temp_dir().join(format!("tribunal-plain-e2e-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -159,12 +165,15 @@ fn setup(name: &str, files: &[(&str, usize)]) -> Setup {
         ),
         rec(&["api", "user", "--jq", ".login"], "dev\n", "", 0),
         rec(&["pr", "diff", PR, "--repo", REPO], &diff, "", 0),
-        rec(
-            &["api", "-H", RAW, &profile],
-            "",
-            "gh: Not Found (HTTP 404)",
-            1,
-        ),
+        match profile_json {
+            Some(text) => rec(&["api", "-H", RAW, &profile], text, "", 0),
+            None => rec(
+                &["api", "-H", RAW, &profile],
+                "",
+                "gh: Not Found (HTTP 404)",
+                1,
+            ),
+        },
         // The roles: one page read, one that fails with output a reader must
         // not trust, and one that is empty.
         rec(
@@ -437,6 +446,79 @@ async fn a_small_review_is_one_part_and_re_reviews_its_prior() {
         left_checkouts(&s.tmp).is_empty(),
         "{:?}",
         left_checkouts(&s.tmp)
+    );
+}
+
+/// A pull request that only touches a folder named `generated` is left out
+/// whole: no reviewer runs, and the report and `needsHuman` say nothing was
+/// reviewed instead of "nothing blocks", with no `riskPaths` in the profile.
+#[tokio::test]
+async fn a_pull_request_of_generated_files_only_says_nothing_was_reviewed() {
+    let s = setup(
+        "generated-only",
+        &[("infra/stacks/prod/generated/aws/database.tf", 9)],
+    );
+    let agent = Inspecting::new(FakeAgent::new());
+    let mut logs = Vec::new();
+    let run = review(&agent, &s.rt, &args(None), &mut logs)
+        .await
+        .unwrap_or_else(|e| panic!("{e}\n{logs:#?}"));
+
+    assert_eq!(run["parts"], json!([]));
+    assert!(agent.inner.calls().is_empty());
+    assert!(
+        run["costUsd"].as_f64().unwrap().is_sign_positive(),
+        "{}",
+        run["costUsd"]
+    );
+    assert!(tribunal_pipeline::plain_report::footer(&run).contains("US$0.00"));
+    assert_eq!(run["verdict"], json!("COMMENT"));
+    let report = run["report"].as_str().unwrap();
+    assert!(
+        report.contains("**Verdict: nothing was reviewed.**"),
+        "{report}"
+    );
+    assert!(!report.contains("nothing blocks"), "{report}");
+    assert_eq!(run["needsHuman"]["raised"], json!(true));
+    assert_eq!(
+        run["needsHuman"]["reasons"][0]["signal"],
+        json!("nothing-reviewed")
+    );
+    assert_eq!(
+        run["leftOut"]["files"],
+        json!(["infra/stacks/prod/generated/aws/database.tf"])
+    );
+}
+
+/// The same pull request, with the base profile listing that folder under
+/// `reviewPaths`: the file is reviewed like any other.
+#[tokio::test]
+async fn review_paths_in_the_base_profile_bring_generated_files_back() {
+    let s = setup_with_profile(
+        "review-paths",
+        &[("infra/stacks/prod/generated/aws/database.tf", 9)],
+        Some(r#"{"reviewPaths": ["^infra/stacks/[^/]+/generated/"]}"#),
+    );
+    let agent = Inspecting::new(
+        FakeAgent::new().answer("part:1", FakeAnswer::Structured(json!({"findings": []}))),
+    );
+    let mut logs = Vec::new();
+    let run = review(&agent, &s.rt, &args(None), &mut logs)
+        .await
+        .unwrap_or_else(|e| panic!("{e}\n{logs:#?}"));
+
+    assert_eq!(
+        run["parts"],
+        json!([["infra/stacks/prod/generated/aws/database.tf"]])
+    );
+    assert_eq!(agent.inner.calls().len(), 1);
+    assert_eq!(run["leftOut"]["files"], json!([]));
+    assert_eq!(run["needsHuman"], Value::Null);
+    assert!(run["report"].as_str().unwrap().contains("nothing blocks"));
+    assert!(
+        logs.iter()
+            .any(|l| l.starts_with("Review paths: 1 file(s) that look generated are reviewed")),
+        "{logs:#?}"
     );
 }
 

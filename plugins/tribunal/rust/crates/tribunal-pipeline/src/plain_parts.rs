@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use regex::{Regex, RegexBuilder};
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 use tribunal_agent::{Agent, DispatchRequest, DispatchResult, Exit};
@@ -118,15 +119,52 @@ pub fn is_light(path: &str) -> bool {
         || segments.iter().any(|d| GENERATED_DIRS.contains(d))
 }
 
+/// The profile's `reviewPaths`: patterns, compiled case-insensitively, for
+/// paths written by hand that `is_light` would leave out, such as a folder
+/// named `generated` whose files are edited by hand. An entry that is not a
+/// string or does not compile is skipped with a log line.
+#[must_use]
+pub fn review_paths(profile: Option<&Value>, logs: &mut Vec<String>) -> Vec<Regex> {
+    let Some(list) = profile.and_then(|p| p.get("reviewPaths")) else {
+        return Vec::new();
+    };
+    let Some(items) = list.as_array() else {
+        logs.push("Review paths: reviewPaths is not a list; ignored".to_owned());
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(pattern) = item.as_str().filter(|p| !p.is_empty()) else {
+            logs.push(format!(
+                "Review paths: an entry is not a pattern string: {item}"
+            ));
+            continue;
+        };
+        match RegexBuilder::new(pattern).case_insensitive(true).build() {
+            Ok(re) => out.push(re),
+            Err(e) => logs.push(format!(
+                "Review paths: pattern {pattern:?} does not compile ({e}); skipped"
+            )),
+        }
+    }
+    out
+}
+
+/// Whether no reviewer reads the file: binary files always, light files
+/// unless a `reviewPaths` pattern matches them.
+fn is_left_out(f: &FileDiff, review: &[Regex]) -> bool {
+    f.binary || (is_light(&f.path) && !review.iter().any(|r| r.is_match(&f.path)))
+}
+
 /// Files sorted by path, filled greedily into parts of up to
 /// `max(PART_LINES, total / MAX_PARTS)` changed lines. A file that does not fit
 /// starts a new part, so uneven files can make more than `MAX_PARTS` parts, as
 /// in the measured prototype.
 #[must_use]
-pub fn partition(files: &[FileDiff]) -> Vec<Vec<String>> {
+pub fn partition(files: &[FileDiff], review: &[Regex]) -> Vec<Vec<String>> {
     let mut kept: Vec<(&str, usize)> = files
         .iter()
-        .filter(|f| !f.binary && !is_light(&f.path))
+        .filter(|f| !is_left_out(f, review))
         .map(|f| (f.path.as_str(), f.changed))
         .collect();
     kept.sort_by(|a, b| a.0.cmp(b.0));
@@ -523,13 +561,10 @@ fn tokens(r: &DispatchResult) -> Value {
 }
 
 /// What the partition leaves to no reviewer: binary files and light files
-/// (lock files, snapshots, images, maps).
+/// (lock files, snapshots, images, maps) that no `reviewPaths` pattern keeps.
 #[must_use]
-pub fn left_out(files: &[FileDiff]) -> Value {
-    let out: Vec<&FileDiff> = files
-        .iter()
-        .filter(|f| f.binary || is_light(&f.path))
-        .collect();
+pub fn left_out(files: &[FileDiff], review: &[Regex]) -> Value {
+    let out: Vec<&FileDiff> = files.iter().filter(|f| is_left_out(f, review)).collect();
     json!({
         "files": out.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
         "changedLines": out.iter().map(|f| f.changed).sum::<usize>(),
@@ -619,7 +654,20 @@ pub async fn review<A: Agent>(
     let diff =
         std::fs::read_to_string(&diff_path).map_err(|e| format!("cannot read {diff_path}: {e}"))?;
     let files = parse_diff(&diff);
-    let parts = partition(&files);
+    let base = s(context.get("baseRefName"));
+    let profile = repo_profile(rt, &args.repo, &base, local_root.as_deref(), logs).await;
+    let review = review_paths(profile.as_ref(), logs);
+    let kept_in = files
+        .iter()
+        .filter(|f| !f.binary && is_light(&f.path) && !is_left_out(f, &review))
+        .count();
+    if kept_in > 0 {
+        logs.push(format!(
+            "Review paths: {kept_in} file(s) that look generated are reviewed because reviewPaths lists them"
+        ));
+    }
+    let parts = partition(&files, &review);
+    let nothing_reviewed = !files.is_empty() && parts.is_empty();
     logs.push(format!(
         "Plain review: {} file(s), {} part(s)",
         files.len(),
@@ -647,8 +695,6 @@ pub async fn review<A: Agent>(
         .path
         .clone()
         .ok_or("the pinned checkout was not built")?;
-    let base = s(context.get("baseRefName"));
-    let profile = repo_profile(rt, &args.repo, &base, local_root.as_deref(), logs).await;
     let maintainers = if local_root.is_some() {
         std::collections::HashSet::new()
     } else {
@@ -718,11 +764,14 @@ pub async fn review<A: Agent>(
         &risk_paths,
         &files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
         rereview.as_ref(),
+        nothing_reviewed,
     );
+    // An empty f64 sum is -0.0, which the footer prints as "US$-0.00".
     let cost: f64 = dispatches
         .iter()
         .filter_map(|d| d["costUsd"].as_f64())
-        .sum();
+        .sum::<f64>()
+        + 0.0;
     Ok(json!({
         "engine": "plain-parts",
         "engineVersion": crate::util::ENGINE_VERSION,
@@ -739,13 +788,19 @@ pub async fn review<A: Agent>(
         "effort": args.effort,
         "parts": parts,
         "changedLines": files.iter().map(|f| f.changed).sum::<usize>(),
-        "leftOut": left_out(&files),
+        "leftOut": left_out(&files, &review),
         "verdict": crate::plain_report::verdict(&findings, rereview.as_ref()),
         "needsHuman": needs_human,
         "report": crate::needs_human::with_note(
-            &crate::plain_report::render(&args.pr, &title, &findings, rereview.as_ref()),
+            &crate::plain_report::render_run(
+                &args.pr,
+                &title,
+                &findings,
+                rereview.as_ref(),
+                nothing_reviewed,
+            ),
             &crate::needs_human::note(&needs_human),
-        ) + &crate::plain_report::left_out_note(&left_out(&files)),
+        ) + &crate::plain_report::left_out_note(&left_out(&files, &review)),
         "rereview": rereview,
         "findings": findings,
         "failedParts": failed,
@@ -881,11 +936,14 @@ mod tests {
 
     #[test]
     fn small_pr_is_one_part() {
-        let p = partition(&[
-            fd("b.ts", 300),
-            fd("a.ts", 200),
-            fd("package-lock.json", 5000),
-        ]);
+        let p = partition(
+            &[
+                fd("b.ts", 300),
+                fd("a.ts", 200),
+                fd("package-lock.json", 5000),
+            ],
+            &[],
+        );
         assert_eq!(p, vec![vec!["a.ts".to_owned(), "b.ts".to_owned()]]);
     }
 
@@ -895,7 +953,7 @@ mod tests {
             .rev()
             .map(|i| fd(&format!("f{i:02}.ts"), 400))
             .collect();
-        let p = partition(&files);
+        let p = partition(&files, &[]);
         assert_eq!(p.len(), 4);
         assert_eq!(
             p[0],
@@ -911,7 +969,7 @@ mod tests {
     #[test]
     fn files_that_do_not_fit_make_more_parts() {
         let files: Vec<FileDiff> = (0..6).map(|i| fd(&format!("f{i}.ts"), 800)).collect();
-        assert_eq!(partition(&files).len(), 6);
+        assert_eq!(partition(&files, &[]).len(), 6);
     }
 
     #[test]
@@ -958,11 +1016,51 @@ mod tests {
     fn left_out_lists_light_and_binary_files() {
         let mut img = fd("logo.png", 0);
         img.binary = true;
-        let v = left_out(&[fd("a.ts", 10), fd("package-lock.json", 900), img]);
+        let v = left_out(&[fd("a.ts", 10), fd("package-lock.json", 900), img], &[]);
         assert_eq!(
             v,
             json!({"files": ["package-lock.json", "logo.png"], "changedLines": 900})
         );
+    }
+
+    #[test]
+    fn review_paths_bring_hand_written_generated_files_back() {
+        let profile = json!({"reviewPaths": ["^infra/stacks/[^/]+/generated/", "(", 7]});
+        let mut logs = Vec::new();
+        let review = review_paths(Some(&profile), &mut logs);
+        assert_eq!(review.len(), 1);
+        assert_eq!(logs.len(), 2, "{logs:?}");
+        let mut img = fd("infra/stacks/prod/generated/diagram.png", 0);
+        img.binary = true;
+        let files = [
+            fd("infra/stacks/prod/generated/aws/database.tf", 9),
+            fd("web/src/generated/client.ts", 400),
+            img,
+        ];
+        assert_eq!(
+            partition(&files, &review),
+            vec![vec![
+                "infra/stacks/prod/generated/aws/database.tf".to_owned()
+            ]]
+        );
+        assert_eq!(
+            left_out(&files, &review),
+            json!({"files": ["web/src/generated/client.ts", "infra/stacks/prod/generated/diagram.png"], "changedLines": 400})
+        );
+        assert!(partition(&files, &[]).is_empty());
+    }
+
+    #[test]
+    fn review_paths_need_a_list_of_strings() {
+        let mut logs = Vec::new();
+        assert!(review_paths(Some(&json!({"reviewPaths": "generated/"})), &mut logs).is_empty());
+        assert_eq!(
+            logs,
+            vec!["Review paths: reviewPaths is not a list; ignored"]
+        );
+        assert!(review_paths(Some(&json!({})), &mut logs).is_empty());
+        assert!(review_paths(None, &mut logs).is_empty());
+        assert_eq!(logs.len(), 1);
     }
 
     #[test]
