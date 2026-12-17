@@ -142,7 +142,12 @@ async fn risk_paths_come_from_the_profile_at_the_base_branch() {
     let profile = repo_profile(&rt, REPO, "release", None, &mut logs).await;
     let paths = tribunal_pipeline::needs_human::risk_paths(profile.as_ref(), &mut logs);
     assert!(logs.is_empty(), "{logs:?}");
-    let nh = tribunal_pipeline::needs_human::assess(&paths, &["src/auth/jwt.ts".to_owned()], None);
+    let nh = tribunal_pipeline::needs_human::assess(
+        &paths,
+        &["src/auth/jwt.ts".to_owned()],
+        None,
+        false,
+    );
     assert_eq!(nh["raised"], true);
     assert_eq!(nh["reasons"][0]["signal"], "risk-path-touched");
 }

@@ -164,6 +164,19 @@ fn item(f: &Value) -> String {
 /// The markdown report. `findings` keep their order inside each severity.
 #[must_use]
 pub fn render(pr: &str, title: &str, findings: &[Value], rereview: Option<&Value>) -> String {
+    render_run(pr, title, findings, rereview, false)
+}
+
+/// [`render`], for a run that may have read nothing: when every changed file
+/// was left out, the verdict says so instead of "nothing blocks".
+#[must_use]
+pub fn render_run(
+    pr: &str,
+    title: &str,
+    findings: &[Value],
+    rereview: Option<&Value>,
+    nothing_reviewed: bool,
+) -> String {
     let mut sorted: Vec<&Value> = findings.iter().collect();
     sorted.sort_by_key(|f| rank(f));
     let (top, nits): (Vec<&Value>, Vec<&Value>) = sorted.into_iter().partition(|f| rank(f) < 2);
@@ -179,30 +192,36 @@ pub fn render(pr: &str, title: &str, findings: &[Value], rereview: Option<&Value
     // there is something to fix, green when there is not.
     let alert = if v == REQUEST_CHANGES {
         "CAUTION"
-    } else if top.is_empty() {
+    } else if top.is_empty() && !nothing_reviewed {
         "TIP"
     } else {
         "WARNING"
     };
-    out.push_str(&format!(
-        "> [!{alert}]\n> **Verdict: {}.** {critical} critical, {} important, {} nit{}.\n\n",
-        if v == REQUEST_CHANGES {
-            "request changes"
-        } else {
-            "nothing blocks"
-        },
-        top.len() - critical,
-        nits.len(),
-        match findings.iter().filter(|f| is_pre_existing(f)).count() {
-            0 => String::new(),
-            n => format!("; {n} of them on code this pull request did not change"),
-        }
-    ));
+    if nothing_reviewed && v != REQUEST_CHANGES {
+        out.push_str(&format!(
+            "> [!{alert}]\n> **Verdict: nothing was reviewed.** Every changed file looks generated, built or binary, so no reviewer read it. If some of them are written by hand, list them under `reviewPaths` in `.claude/review-profile.json`.\n\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "> [!{alert}]\n> **Verdict: {}.** {critical} critical, {} important, {} nit{}.\n\n",
+            if v == REQUEST_CHANGES {
+                "request changes"
+            } else {
+                "nothing blocks"
+            },
+            top.len() - critical,
+            nits.len(),
+            match findings.iter().filter(|f| is_pre_existing(f)).count() {
+                0 => String::new(),
+                n => format!("; {n} of them on code this pull request did not change"),
+            }
+        ));
+    }
     if let Some(r) = rereview {
         out.push_str(&since_last(r));
         out.push_str("### This run\n\n");
     }
-    if top.is_empty() {
+    if top.is_empty() && !nothing_reviewed {
         out.push_str("No critical or important findings.\n\n");
     }
     for (head, list) in [
@@ -344,6 +363,22 @@ mod tests {
 
     fn f(sev: &str, title: &str) -> Value {
         json!({"file": "src/a.ts", "line": 12, "title": title, "severity": sev, "description": "what happens"})
+    }
+
+    #[test]
+    fn a_run_that_read_nothing_does_not_say_nothing_blocks() {
+        let r = render_run("7", "t", &[], None, true);
+        assert!(
+            r.contains("> [!WARNING]\n> **Verdict: nothing was reviewed.**"),
+            "{r}"
+        );
+        assert!(r.contains("`reviewPaths`"));
+        assert!(!r.contains("nothing blocks"));
+        assert!(!r.contains("No critical or important findings."));
+        assert_eq!(
+            render_run("7", "t", &[], None, false),
+            render("7", "t", &[], None)
+        );
     }
 
     #[test]

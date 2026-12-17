@@ -1,8 +1,11 @@
 //! Whether a person should look at the pull request, from facts the run
-//! already has and without a model. It is on only when the repository's
-//! profile lists `riskPaths`, and it never changes the verdict.
+//! already has and without a model. It is on when the repository's profile
+//! lists `riskPaths`, or when no reviewer read any of the changed files, and
+//! it never changes the verdict.
 //!
 //! Signals:
+//! - `nothing-reviewed`: every changed file was left out as generated, built
+//!   or binary, so the review read nothing; raised with or without `riskPaths`;
 //! - `risk-path-touched`: a changed file matches a `riskPaths` pattern;
 //! - `prior-unverified`: on a re-review, an earlier critical or important
 //!   finding was neither settled by this run nor verified (the verifier could
@@ -66,14 +69,25 @@ fn unverified(item: &Value) -> bool {
                 .is_some_and(|n| n.starts_with("not checked")))
 }
 
-/// `null` when the profile lists no risk paths, else
-/// `{"raised", "reasons": [{"signal", "detail", "files"?}]}`.
+/// `null` when the profile lists no risk paths and something was reviewed,
+/// else `{"raised", "reasons": [{"signal", "detail", "files"?}]}`.
 #[must_use]
-pub fn assess(rules: &[RiskPath], files: &[String], rereview: Option<&Value>) -> Value {
-    if rules.is_empty() {
+pub fn assess(
+    rules: &[RiskPath],
+    files: &[String],
+    rereview: Option<&Value>,
+    nothing_reviewed: bool,
+) -> Value {
+    if rules.is_empty() && !nothing_reviewed {
         return Value::Null;
     }
     let mut reasons = Vec::new();
+    if nothing_reviewed {
+        reasons.push(json!({
+            "signal": "nothing-reviewed",
+            "detail": "no reviewer read this pull request: every changed file looks generated, built or binary",
+        }));
+    }
     let mut touched: Vec<(String, Vec<&str>)> = Vec::new();
     for f in files {
         if let Some(r) = rules.iter().find(|r| r.re.is_match(f)) {
@@ -153,11 +167,42 @@ mod tests {
     }
 
     #[test]
+    fn nothing_reviewed_raises_without_risk_paths() {
+        let nh = assess(
+            &[],
+            &["infra/stacks/prod/generated/aws/database.tf".to_owned()],
+            None,
+            true,
+        );
+        assert_eq!(nh["raised"], true);
+        assert_eq!(nh["reasons"][0]["signal"], "nothing-reviewed");
+        assert!(note(&nh).contains("no reviewer read this pull request"));
+        let mut logs = Vec::new();
+        let r = risk_paths(Some(&json!({"riskPaths": ["^infra/"]})), &mut logs);
+        let both = assess(
+            &r,
+            &["infra/stacks/prod/generated/aws/database.tf".to_owned()],
+            None,
+            true,
+        );
+        let signals: Vec<&str> = both["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["signal"].as_str())
+            .collect();
+        assert_eq!(signals, ["nothing-reviewed", "risk-path-touched"]);
+    }
+
+    #[test]
     fn off_without_risk_paths() {
         let mut logs = Vec::new();
         assert!(risk_paths(Some(&json!({"projectRules": "x.md"})), &mut logs).is_empty());
         assert!(risk_paths(None, &mut logs).is_empty());
-        assert_eq!(assess(&[], &["src/auth.ts".into()], None), Value::Null);
+        assert_eq!(
+            assess(&[], &["src/auth.ts".into()], None, false),
+            Value::Null
+        );
         assert!(logs.is_empty());
     }
 
@@ -177,7 +222,7 @@ mod tests {
         ]
         .map(String::from)
         .to_vec();
-        let nh = assess(&r, &files, None);
+        let nh = assess(&r, &files, None, false);
         assert_eq!(nh["raised"], true);
         let details: Vec<&str> = nh["reasons"]
             .as_array()
@@ -193,7 +238,7 @@ mod tests {
                 "changes a risk path: `prisma/migrations/1/m.sql`",
             ]
         );
-        let calm = assess(&r, &["README.md".to_owned()], None);
+        let calm = assess(&r, &["README.md".to_owned()], None, false);
         assert_eq!(calm, json!({"raised": false, "reasons": []}));
     }
 
@@ -209,7 +254,7 @@ mod tests {
     fn many_files_are_summarised() {
         let (r, _) = rules(json!(["auth"]));
         let files: Vec<String> = (0..5).map(|i| format!("auth/{i}.ts")).collect();
-        let nh = assess(&r, &files, None);
+        let nh = assess(&r, &files, None, false);
         assert_eq!(
             nh["reasons"][0]["detail"],
             "changes a risk path: `auth/0.ts`, `auth/1.ts`, `auth/2.ts` and 2 more"
@@ -226,7 +271,7 @@ mod tests {
             {"status": "still-open", "note": "raised again by this run"},
             {"status": "fixed", "verification": {"verdict": "FIXED"}}
         ]});
-        let nh = assess(&r, &[], Some(&rr));
+        let nh = assess(&r, &[], Some(&rr), false);
         assert_eq!(nh["raised"], true);
         assert_eq!(
             nh["reasons"][0],

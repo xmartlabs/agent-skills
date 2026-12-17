@@ -4,8 +4,13 @@ Back to the [Tribunal README](../README.md).
 
 A repository needs no setup to be reviewed. The profile,
 `.claude/review-profile.json` in the reviewed repository, is optional and has
-one field the engine reads, `riskPaths`: the paths where a person should look
-at every pull request that touches them.
+two fields the engine reads:
+
+- `riskPaths`: the paths where a person should look at every pull request that
+  touches them;
+- `reviewPaths`: paths that look generated but are written by hand, so the
+  reviewers read them (see [Files the reviewers skip](#files-the-reviewers-skip)).
+
 
 ```json
 {
@@ -31,18 +36,80 @@ version still works.
   means no `riskPaths`, not a failed review. Each case leaves one line in the
   run's log (`logs` in the run's JSON).
 
+## Files the reviewers skip
+
+The reviewers do not read files that are rarely written by hand. The run lists
+them under `leftOut`, and the report lists them at its end:
+
+- binary files, images (`.png`, `.jpg`, `.svg`), lock files (`*.lock`,
+  `package-lock.json`, `pnpm-lock.yaml`, `npm-shrinkwrap.json`, `go.sum`),
+  snapshots (`.snap`), source maps, minified files and protobuf output
+  (`.pb.go`, `_pb2.py`);
+- files named `*.generated.*`;
+- every file under a folder named `dist`, `generated`, `__generated__` or
+  `node_modules`, at any depth.
+
+The folder rule goes by the name alone. Some repositories keep files written
+by hand in a folder called `generated`: a Terraform repository whose resources
+were imported once with terraformer into `infra/stacks/<stack>/generated/`,
+and edited by hand since, is one. List those paths under `reviewPaths`:
+
+```json
+{
+  "reviewPaths": ["^infra/stacks/[^/]+/generated/"]
+}
+```
+
+Each entry is a regular expression, matched against the changed file's path
+ignoring case, as in `riskPaths`. A file that matches is reviewed like any
+other. Binary files stay out even when they match. An entry that is not a
+string, or does not compile, is skipped with a line in the log. Like the rest
+of the profile, `reviewPaths` is read at the base branch, so a pull request
+cannot change which of its own files are reviewed.
+
+### When nothing is reviewed
+
+When every changed file is left out, no reviewer runs. The verdict then reads
+"nothing was reviewed" instead of "nothing blocks", and `needsHuman` is raised
+with the `nothing-reviewed` signal, whether the profile lists `riskPaths` or
+not. If those files are written by hand, add them to `reviewPaths`.
+
+### Example: a Terraform repository
+
+A profile for an infrastructure repository that keeps imported resources in
+`generated` folders, flags changes to production and to access control, and
+has the imported files reviewed:
+
+```json
+{
+  "riskPaths": [
+    {"focus": "security", "pattern": "(^|/)iam/|security_group"},
+    {"focus": "production", "pattern": "^infra/stacks/prod/"}
+  ],
+  "reviewPaths": ["^infra/stacks/[^/]+/generated/"]
+}
+```
+
+Without `reviewPaths`, a pull request that only changes
+`infra/stacks/prod/generated/aws/database.tf` gets no reviewer and
+the verdict "nothing was reviewed". With it, the file is reviewed, and the
+`production` risk path still asks for a person.
+
 ## Needs a person
 
-With `riskPaths` set, the run carries `needsHuman`: `raised`, and the reasons.
-It is raised when:
+The run carries `needsHuman`, `raised` and the reasons, when the profile lists
+`riskPaths` or when nothing was reviewed. It is raised when:
 
-- a changed file matches a pattern (`risk-path-touched`), or
+- every changed file was left out, so no reviewer read the pull request
+  (`nothing-reviewed`); this one is raised with or without `riskPaths`;
+- a changed file matches a `riskPaths` pattern (`risk-path-touched`), or
 - a re-review could not verify an earlier critical or important finding: the
   verifier could not tell, or the finding was past the 20 a run verifies
   (`prior-unverified`).
 
 The reasons are listed in the report under the verdict. Without `riskPaths`,
-`needsHuman` is `null` and the report says nothing. The
+and with something reviewed, `needsHuman` is `null` and the report says
+nothing. The
 [Action](../../../actions/tribunal/README.md) can keep a label in step with it
 (`needs-human-label`) and set a commit status that waits for an approval
 (`human-review-check`).
@@ -73,6 +140,6 @@ accepted and ignored, so older callers keep working.
 Tribunal 115.13.0 could fetch the pure-Python wheels of the packages a
 profile's `dependencySources` named, at the versions its lockfile pinned, for
 the reviewers to read. Since 116.0.0 that field is ignored like every field
-other than `riskPaths`, and nothing is fetched. For Node projects,
+other than `riskPaths` and `reviewPaths`, and nothing is fetched. For Node projects,
 `--node-modules` lends the reviewers an installed `node_modules` (see the
 plugin README, "Use").

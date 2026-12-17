@@ -105,13 +105,15 @@ The `--out` file is the run as JSON. What to show the user:
   still open and no longer in the pull request.
 - `verdict`: `REQUEST_CHANGES` when a finding of this run is critical, or a
   critical finding of the previous review is still open; `COMMENT` otherwise.
-- `needsHuman`: `null` unless the profile lists `riskPaths`; else `raised` and
-  its reasons (a risk path changed, earlier findings that could not be
-  verified). Tell the user when it is raised. It never changes the verdict.
+- `needsHuman`: `null` unless the profile lists `riskPaths` or nothing was
+  reviewed; else `raised` and its reasons (nothing was reviewed, a risk path
+  changed, earlier findings that could not be verified). Tell the user when it is raised. It never changes the verdict.
 - `leftOut.files`: generated, built and binary files no reviewer read
   (binary files, lock files, snapshots, images, source maps, minified files,
   protobuf output and generated files), also listed at the end of the report. Mention them when the
-  list is not empty, so the user knows they were not reviewed.
+  list is not empty, so the user knows they were not reviewed. When every changed file is there,
+  the verdict reads "nothing was reviewed": say so plainly, and if the files are written by hand,
+  point to `reviewPaths` in the profile.
 - `logs`: one line per notable event, among them which rules file was read
   (`Review rules: ...`) or why none was. Mention it when the repository has no
   rules, or the rules could not be read.

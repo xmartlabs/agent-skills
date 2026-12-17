@@ -365,7 +365,26 @@ important finding. The reasons appear in the review under the verdict and in the
 the verdict does not change. `needs-human-label` keeps a label in step with it,
 `human-review-check` turns it into a commit status (see [Human review status](#human-review-status)),
 and the `needs-human` output carries it to later steps. Without `riskPaths` nothing is said and the label
-is left alone.
+is left alone, except in one case: when every changed file was left out as generated, built or
+binary, the review read nothing, and it asks for a person with the `nothing-reviewed` signal with or
+without `riskPaths`.
+
+The reviewers skip binary files, lock files, minified output and anything under a folder named
+`dist`, `generated`, `__generated__` or `node_modules`. A repository that keeps hand-written files
+in such a folder, such as Terraform resources imported into `infra/stacks/<stack>/generated/`,
+lists them under `reviewPaths` in the same profile so they are reviewed:
+
+```json
+{
+  "riskPaths": [
+    {"focus": "production", "pattern": "^infra/stacks/prod/"}
+  ],
+  "reviewPaths": ["^infra/stacks/[^/]+/generated/"]
+}
+```
+
+[The project profile](../../plugins/tribunal/docs/project-profile.md#files-the-reviewers-skip) has
+the full list of skipped files.
 
 ```json
 {
@@ -383,7 +402,8 @@ Patterns are regular expressions matched against the file path, ignoring case.
 Set `human-review-check: on` and give the review job `statuses: write` to turn the same answer
 into a "Tribunal human review" commit status on the commit the review read: pending, "A person
 should review: <signals>", while a person should look, and success otherwise. Without `riskPaths`
-in the profile it is success, "No riskPaths in the profile; no human review asked". If the head
+in the profile it is success, "No riskPaths in the profile; no human review asked", unless the
+review read nothing: then it is pending, "A person should review: nothing-reviewed". If the head
 moved while the review ran, or the review did not post, it sets nothing. Without
 `statuses: write` the review still posts and the job logs a warning.
 
@@ -481,14 +501,14 @@ Security).
 | `paths` | empty | Review only when a changed file matches one of these globs, one per line (`*` also crosses `/`, `!` excludes). Empty reviews any change. |
 | `once` | `true` | Skip a pull request the action already reviewed (a review of its own with tribunal's footer). |
 | `drafts` | `false` | Also review draft pull requests. |
-| `needs-human-label` | empty | Label to add while the review says a person should look at the pull request, and to remove when it does not. It only acts when the profile lists `riskPaths` (see [Needs a person](#needs-a-person)). Must differ from `label`. |
+| `needs-human-label` | empty | Label to add while the review says a person should look at the pull request, and to remove when it does not. It only acts when the profile lists `riskPaths`, or when the review read nothing (see [Needs a person](#needs-a-person)). Must differ from `label`. |
 | `tribunal-version` | `bundled` | Use the action's tested snapshot, `latest`, or a stable exact version starting at `116.0.0` (to keep 115.x, pin the last 1.5 tag in [the release notes](RELEASES.md)). |
 | `verdict` | `comment` | `comment`, `suggested` (the engine's verdict: request changes when a critical finding is open, else comment) or `no-approve` (the same, and dismisses the action's earlier change requests once a review no longer asks for changes). See [Verdicts](#verdicts). |
 | `model` | empty | Override the Claude model; empty inherits the engine's default. |
 | `effort` | empty | `low`, `medium`, `high`, or `max`; empty inherits the engine's default. |
 | `concurrency` | empty | Positive integer: maximum reviewers running at once. |
 | `findings-check` | `off` | `off`, `inform` or `enforce`: set a "Tribunal findings" commit status with the count of open blocking (critical) and should-fix (important) findings; `enforce` fails it only on a blocking one. Needs `statuses: write`. See [Findings check](#findings-check). |
-| `human-review-check` | `off` | `off` or `on`: set a "Tribunal human review" commit status on the reviewed commit, pending while the review says a person should look at the pull request and success when it does not or the profile lists no `riskPaths`. A commit the action does not review gets the status `human-review-on-skip` says. Needs `statuses: write`, also in a separate gate job (the gate action takes this input too). See [Human review status](#human-review-status). |
+| `human-review-check` | `off` | `off` or `on`: set a "Tribunal human review" commit status on the reviewed commit, pending while the review says a person should look at the pull request and success when it does not or the profile lists no `riskPaths` (a review that read nothing is pending either way). A commit the action does not review gets the status `human-review-on-skip` says. Needs `statuses: write`, also in a separate gate job (the gate action takes this input too). See [Human review status](#human-review-status). |
 | `human-review-on-skip` | `carry` | The "Tribunal human review" status on a commit the action does not review (skipped by `drafts`, `paths`, `once` or a missing Claude credential) while `human-review-check` is `on`. `carry` copies the status of the push's previous head, else of the commit the action last reviewed (pending when that review's status is not posted yet), else of the newest earlier commit that has one, or sets success when none has one; `success` sets success ("Not reviewed by Tribunal"); `pending` asks for a person. Fork pull requests and label changes get none. The gate action takes this input too. |
 | `fail-on` | `none` | Fail the job when the review has findings at this level or above: `blocker`, `should` or `nit`. Counts what `findings-check` counts, nits included. The review is posted either way. See [Failing the job](#failing-the-job). |
 | `upload-run` | `true` | Upload the run record and the logs as an artifact (14 days). Never on a public repository (see Security). |
@@ -501,7 +521,7 @@ Security).
 | `posted` | `true` when the review was posted. |
 | `blocking` | Open blocking (critical) findings after the review, earlier ones still open included. Empty when `findings-check` is `off` or they could not be counted. |
 | `should-fix` | Open should-fix (important) findings after the review. Empty in the same cases. |
-| `needs-human` | `true` when the review says a person should look at the pull request, `false` when it does not, empty when no review ran or the profile lists no `riskPaths`. |
+| `needs-human` | `true` when the review says a person should look at the pull request, `false` when it does not, empty when no review ran or the profile lists no `riskPaths` and the review read something. |
 | `approval` | `true` on a `pull_request_review` event with `human-review-check: on`, when the action checked whether the approval clears the "Tribunal human review" status. Empty otherwise. The gate action has it too. |
 
 ## Runner requirements
