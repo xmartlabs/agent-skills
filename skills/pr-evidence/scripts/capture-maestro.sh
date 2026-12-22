@@ -3,7 +3,7 @@
 #
 # The mobile capture driver: records a Maestro flow to a local video and converts it to the same
 # GIF+MP4 evidence artifacts the web flow produces. Wraps the `maestro` CLI (not its MCP) so it has
-# no "is the MCP connected" dependency — consistent with how the kit wraps playwright-cli / gh image.
+# no "is the MCP connected" dependency — consistent with how the kit wraps playwright-cli.
 #
 # `maestro record --local` DRIVES the flow (running its assertions) while recording. The flow is
 # expected to assert its post-state after each interaction (assertVisible/assertNotVisible) — a tap
@@ -11,8 +11,7 @@
 # misleading evidence, worse than none. If any assertion fails, `maestro record` fails and this
 # script FAILS-CLOSED: nothing on stdout, non-zero exit, so the caller reports "evidence pending".
 #
-# Output: one "basename<TAB>path" line per artifact (gif, then mp4) — the same per-file mapping shape
-# the user-attachments host consumes.
+# Output: one "basename<TAB>path" line per artifact (gif, then mp4).
 set -u
 fail() { echo "capture-maestro: $1" >&2; exit 1; }
 

@@ -29,18 +29,16 @@ starting point and edit it for your project:
 | --- | --- |
 | `testOrigin` | The local/test URL the app answers on once booted. **Must** resolve to a recognizable local/test origin (loopback, `*.localhost`, `*.test`, or a private IP range) — this is validated by `scripts/run.sh check` (see below). |
 | `boot` | The command that boots your app in test mode. Supports a `$PORT` placeholder. |
-| `auth.strategy` | `credentials-bypass`, `session-cookie`, `custom`, or `none` — see flow Stage 3 for what each expects. |
-| `host.target` | `github-attachment` (recommended), `git-branch` (legacy default when omitted), `user-attachments` (builtin — inline-renders on **private** repos; agent-driven only, see below), or `custom` (runs `host.upload` and uses its stdout as the artifact URL). |
+| `auth.strategy` | `credentials-bypass` (Auth.js / NextAuth, run by `scripts/run.sh login`), `session-cookie`, `custom`, or `none` — see flow Stage 3 for what each expects. |
+| `host.target` | `github-attachment` (recommended), `git-branch` (legacy default when omitted), or `custom` (runs `host.upload` and uses its stdout as the artifact URL). |
 | `browser` | Optional. The `playwright-cli --browser` value used for capture: `chrome` (default), `chromium`, `msedge`, `firefox`, or `webkit`. Use `chromium` on CI runners that only have Playwright's bundled Chromium. Read by `scripts/run.sh browser`. |
 | `tracker.pr` / `tracker.issue` | Which PR host (`github`) and, optionally, which issue tracker (`jira`, `linear`, `none`) to also drop a link on. |
 
 `scripts/run.sh check` is what actually loads and validates this file at runtime (`testOrigin`
 in particular) — see [In-flow guardrail](#in-flow-guardrail) below. Note the split in who reads
-which keys: only `testOrigin`, `browser`, and the `host.*` keys are read by the scripts (`scripts/run.sh`,
-`scripts/host-git-branch.sh`, `scripts/host-user-attachments.sh`). The `auth.*` and `tracker.*`
-keys are **agent-consumed** — the
-agent following `flow/pr-evidence-flow.md` reads them at Stages 3 and 6 — so there is no
-script-level validation for them; don't go looking for a read site in `run.sh`.
+which keys: `testOrigin`, `browser`, the `host.*` keys, and `auth.email` / `auth.password` are read by
+the scripts. The other `auth.*` keys and `tracker.*` are **agent-consumed**: the agent reads them at
+Stages 3 and 6 through `scripts/run.sh config`, which masks secret values.
 
 ## Hosting targets
 
@@ -52,20 +50,10 @@ targets remain supported; omitting `host.target` retains the `git-branch` defaul
 | --- | --- | --- | --- |
 | `github-attachment` (recommended) | PR comment URL; media uploaded by `gh --attach` | Native GitHub attachments | GitHub with `gh >= 2.99.0`, repository write access, and OAuth or a classic PAT. The Actions `GITHUB_TOKEN` is rejected (`attaching files requires write access to the repository`), so use `git-branch` in CI. |
 | `git-branch` (legacy default) | SHA-pinned raw URL (`…/raw/<sha>/…`) on a dedicated hosting branch | On **public** repos for everyone; on **private** repos only for authenticated collaborators (GitHub won't proxy a private raw URL) | Public repos, or private repos where only the team needs to see it, and you want zero extra tooling. |
-| `user-attachments` | GitHub user-attachments CDN URLs (`github.com/user-attachments/assets/<uuid>`), one per file | On **private** repos too — legacy browser upload | Private/client repos where the inline GIF/screenshot must actually render in the PR (and stay access-gated to repo members). |
 | `custom` | Whatever `host.upload` prints to stdout | Depends on your uploader (e.g. an object store with signed URLs) | You want a neutral, portable store outside GitHub. |
 
-**`user-attachments` is agent-driven only.** This legacy target wraps the [`gh image`](https://github.com/drogers0/gh-image) extension,
-which drives the real upload flow using a browser `user_session` cookie. That means:
-
-- Install it once: `gh extension install drogers0/gh-image` (and be signed into GitHub in a
-  browser `gh image` can read, or supply `GH_SESSION_TOKEN`).
-- A **token-only CI runner cannot use this target** — no session cookie, no upload. For an
-  unattended "auto-run on PR creation" path, prefer `github-attachment` with a supported token,
-  or explicitly configure `git-branch` or `custom`.
-- Output shape differs: because attachment URLs are opaque per-file UUIDs, this target prints a
-  `basename<TAB>url` **mapping** (one line per file), not a single base URL the caller appends
-  filenames to. Stage 6 composes the comment body from that mapping — see the flow doc.
+The former `user-attachments` target was removed because it depended on a third-party `gh`
+extension. Set `host.target` to `github-attachment` instead.
 
 ## Running in CI
 

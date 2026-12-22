@@ -42,4 +42,4 @@ apply here.
   regenerated.
 - Only inline-renderable URLs (GitHub user-attachments) are embedded as images; a raw private-repo
   URL is linked at most. For notes that must render for everyone, capture with
-  `host.target: user-attachments` (see the hosting-targets section of `../pr-evidence/README.md`).
+  `host.target: github-attachment` (see the hosting-targets section of `../pr-evidence/README.md`).

@@ -49,4 +49,7 @@ assert_fail "old gh rejected" env TEST_GH_VERSION=2.97.0 bash "$RUN" comment 42 
 assert_ok "failures never publish" test ! -e "$TMP/args"
 printf '{"testOrigin":"http://localhost:3001","host":{"target":"github-attachment"}}' > "$TMP/native.json"
 assert_fail "native host cannot return fake URLs" bash "$RUN" host --config "$TMP/native.json" PC-1 "$TMP/clip.mp4"
+printf '{"testOrigin":"http://localhost:3001","host":{"target":"user-attachments"}}' > "$TMP/removed.json"
+out="$(bash "$RUN" host --config "$TMP/removed.json" PC-1 "$TMP/clip.mp4" 2>&1)"
+assert_ok "removed user-attachments target names its replacement" bash -c '[[ "$1" == *github-attachment* ]]' _ "$out"
 finish_tests
