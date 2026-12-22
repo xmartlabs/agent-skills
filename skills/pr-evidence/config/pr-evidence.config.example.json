@@ -4,7 +4,6 @@
   "boot": "scripts/dev-test-mode.sh $PORT",
   "auth": {
     "strategy": "credentials-bypass",
-    "loginPath": "/login",
     "email": "e2e@test.local",
     "password": "TestPass123!"
   },
