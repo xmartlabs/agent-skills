@@ -107,11 +107,14 @@ fn runtime() -> Runtime {
 
 /// Posts a plain run's report as a review of its head commit, with
 /// `verdict` (`REQUEST_CHANGES`, `COMMENT` or `APPROVE`). Returns what
-/// `post-review` printed.
+/// `post-review` printed. A head that moved since the review refuses the post,
+/// unless `allow_newer_head`: then the report goes out on the reviewed commit
+/// and opens with a warning that the newer commits were not reviewed.
 async fn post_plain_run(
     rt: &Runtime,
     run: &serde_json::Value,
     verdict: &str,
+    allow_newer_head: bool,
 ) -> Result<String, String> {
     let (Some(report), Some(head), Some(pr), Some(repo)) = (
         run["report"].as_str(),
@@ -155,15 +158,27 @@ async fn post_plain_run(
         ));
     }
     let live = live.stdout.trim().to_owned();
+    let mut body = String::new();
+    let mut verdict = verdict;
     if live != head {
-        return Err(format!(
-            "the pull request's head is {live} now and the review read {head}; review it again"
+        if !allow_newer_head {
+            return Err(format!(
+                "the pull request's head is {live} now and the review read {head}; review it again"
+            ));
+        }
+        body.push_str(&tribunal_pipeline::plain_report::newer_head_warning(
+            head, &live,
         ));
+        // An approval would let the newer, unreviewed commits merge.
+        if verdict == tribunal_pipeline::plain_report::APPROVE {
+            verdict = tribunal_pipeline::plain_report::COMMENT;
+        }
     }
+    body.push_str(report);
     let dir = rt.tmpdir.trim_end_matches('/');
     let md = format!("{dir}/tribunal-plain-report-{pr}.md");
     let footer_file = format!("{dir}/tribunal-plain-footer-{pr}.md");
-    std::fs::write(&md, report).map_err(|e| format!("cannot write {md}: {e}"))?;
+    std::fs::write(&md, body).map_err(|e| format!("cannot write {md}: {e}"))?;
     std::fs::write(&footer_file, tribunal_pipeline::plain_report::footer(run))
         .map_err(|e| format!("cannot write {footer_file}: {e}"))?;
     let post_argv: Vec<String> = [
@@ -195,10 +210,10 @@ async fn post_plain_run(
 /// `tribunal post`: posts a finished run's report, as `review --post` would
 /// have. `--verdict` replaces the run's own.
 async fn post_main(argv: &[String]) -> ExitCode {
-    const USAGE: &str =
-        "usage: tribunal post --from <run.json> [--verdict request-changes|comment|approve]";
+    const USAGE: &str = "usage: tribunal post --from <run.json> [--verdict request-changes|comment|approve] [--allow-newer-head]";
     let mut from = None;
     let mut verdict: Option<&'static str> = None;
+    let mut allow_newer_head = false;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -219,6 +234,7 @@ async fn post_main(argv: &[String]) -> ExitCode {
                     _ => eprintln!("tribunal: {a} is not used to post; ignored"),
                 }
             }
+            "--allow-newer-head" => allow_newer_head = true,
             "--over-standing-review" | "--over-own-review" => {
                 eprintln!(
                     "tribunal: {a} is not needed: a review is posted over earlier ones; ignored"
@@ -252,7 +268,7 @@ async fn post_main(argv: &[String]) -> ExitCode {
             tribunal_pipeline::plain_report::COMMENT
         }
     });
-    match post_plain_run(&rt, &run, verdict).await {
+    match post_plain_run(&rt, &run, verdict, allow_newer_head).await {
         Ok(url) => {
             println!("Posted {verdict}: {url}");
             ExitCode::SUCCESS
@@ -961,7 +977,7 @@ async fn review_plain_main(argv: &[String]) -> ExitCode {
     let mut posted = false;
     if post && failed == 0 {
         let verdict = run["verdict"].as_str().unwrap_or("").to_owned();
-        match post_plain_run(&rt, &run, &verdict).await {
+        match post_plain_run(&rt, &run, &verdict, false).await {
             Ok(url) => {
                 eprintln!("Posted: {url}");
                 posted = true;
