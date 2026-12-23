@@ -301,10 +301,12 @@ review; RC=$?
 assert_ok "a review with failed parts (non-zero exit) fails the step" test "$RC" -ne 0
 
 new_job labeled tribunal; prepare
+echo '{"report":"x","headSha":"bbbb2222","verdict":"COMMENT","findings":[]}' > "$FX/run.json"
 LIVE_HEAD=bbbb2222 review; RC=$?
-assert_ok "moved head before review fails" test "$RC" -ne 0
-assert_fail "moved head never dispatches the engine" test -f "$FX/tribunal-review.env"
-assert_ok "moved head reason reaches the review log" grep -qF 'PR head moved before review' "$(job)/review.log"
+assert_eq "a head moved after the label is reviewed anyway" "0" "$RC"
+assert_ok "the review reads the current head, not the label's" grep -qF -- "--head-sha bbbb2222 " <(review_args_line)
+assert_ok "and the review log says so" grep -qF 'reviewing the current head bbbb2222' "$(job)/review.log"
+assert_eq "the later steps publish on the reviewed head" "bbbb2222" "$(cat "$(job)/head-sha")"
 
 new_job labeled tribunal; prepare
 echo '{"report":"x","headSha":"bbbb2222","verdict":"COMMENT","findings":[]}' > "$FX/run.json"
@@ -352,26 +354,26 @@ verdict_post() {
 }
 verdict_post comment REQUEST_CHANGES
 assert_eq "verdict_mapping: the post succeeds" "0" "$RC"
-assert_eq "verdict_mapping: comment always posts a comment" "ARGS=post --from $(job)/run.json --verdict comment" "$(post_args)"
+assert_eq "verdict_mapping: comment always posts a comment" "ARGS=post --from $(job)/run.json --allow-newer-head --verdict comment" "$(post_args)"
 assert_fail "verdict_mapping: comment dismisses nothing" grep -qF "dismissals" "$FX/gh.log"
 verdict_post suggested REQUEST_CHANGES
-assert_eq "verdict_mapping: suggested posts the engine's own verdict (no --verdict)" "ARGS=post --from $(job)/run.json" "$(post_args)"
+assert_eq "verdict_mapping: suggested posts the engine's own verdict (no --verdict)" "ARGS=post --from $(job)/run.json --allow-newer-head" "$(post_args)"
 verdict_post suggested COMMENT
-assert_eq "verdict_mapping: suggested passes no --verdict on a COMMENT either" "ARGS=post --from $(job)/run.json" "$(post_args)"
+assert_eq "verdict_mapping: suggested passes no --verdict on a COMMENT either" "ARGS=post --from $(job)/run.json --allow-newer-head" "$(post_args)"
 assert_fail "verdict_mapping: suggested dismisses nothing" grep -qF "dismissals" "$FX/gh.log"
 verdict_post no-approve REQUEST_CHANGES
 assert_eq "verdict_mapping: no-approve posts REQUEST_CHANGES as a change request" \
-  "ARGS=post --from $(job)/run.json --verdict request-changes" "$(post_args)"
+  "ARGS=post --from $(job)/run.json --allow-newer-head --verdict request-changes" "$(post_args)"
 assert_fail "verdict_mapping: and dismisses nothing" grep -qF "dismissals" "$FX/gh.log"
 verdict_post no-approve COMMENT
-assert_eq "verdict_mapping: no-approve posts COMMENT as a comment" "ARGS=post --from $(job)/run.json --verdict comment" "$(post_args)"
+assert_eq "verdict_mapping: no-approve posts COMMENT as a comment" "ARGS=post --from $(job)/run.json --allow-newer-head --verdict comment" "$(post_args)"
 assert_ok "and the action's earlier change request (plain footer) is dismissed" \
   grep -qF "api -X PUT repos/acme/web-app/pulls/12/reviews/1/dismissals" "$FX/gh.log"
 assert_fail "a person's change request is not" grep -qF "reviews/2/dismissals" "$FX/gh.log"
 assert_fail "nor the action's earlier comment" grep -qF "reviews/3/dismissals" "$FX/gh.log"
 verdict_post no-approve "REQUEST CHANGES"
 assert_eq "verdict_mapping: the old engine's spelling is not a change request" \
-  "ARGS=post --from $(job)/run.json --verdict comment" "$(post_args)"
+  "ARGS=post --from $(job)/run.json --allow-newer-head --verdict comment" "$(post_args)"
 for legacy in --over-standing-review --model --effort; do
   assert_fail "post passes no legacy $legacy" grep -qF -- "$legacy" <(post_args)
 done
@@ -513,6 +515,10 @@ new_job opened; mkdir -p "$(job)"; echo '{"report":"x","headSha":"aaaa1111"}' > 
 findings_check inform
 assert_eq "a run without findings to count outputs no numbers" "/" "$COUNTS"
 assert_eq "and leaves an error status, never a green one" "error" "$(status_field "d['state']")"
+new_job opened; mkdir -p "$(job)"; echo bbbb2222 > "$(job)/head-sha"
+echo '{"report":"x","headSha":"bbbb2222","findings":[]}' > "$(job)/run.json"
+findings_check inform
+assert_eq "the findings status goes on the reviewed head, not the label's" "bbbb2222" "$(cat "$FX/status-sha")"
 new_job opened; mkdir -p "$(job)"; echo '{"headSha":"bbbb2222","findings":[]}' > "$(job)/run.json"
 findings_check inform
 assert_fail "a run for another head leaves no status" test -f "$FX/status-posted.json"

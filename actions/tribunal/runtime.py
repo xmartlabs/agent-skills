@@ -190,6 +190,15 @@ def event():
     return read(os.environ["GITHUB_EVENT_PATH"])["pull_request"]
 
 
+def reviewed_head(job):
+    """The commit the review read: the pull request's head when the review started (`head-sha`,
+    which the review step writes), or the triggering event's head when no review step ran."""
+    pinned = job / "head-sha"
+    if pinned.is_file():
+        return pinned.read_text().strip()
+    return event()["head"]["sha"]
+
+
 def finding_tier(finding):
     """`blocking`, `should-fix` or None: critical blocks, important is "Should fix (not blocking)"."""
     if not isinstance(finding, dict):
@@ -263,9 +272,9 @@ def findings_check(job):
     """
     mode = setting("findings-check", "off")
     run = read(job / "run.json")
-    head = event()["head"]["sha"]
+    head = reviewed_head(job)
     if run.get("headSha") != head:
-        raise ValueError("reviewed HEAD differs from the triggering event")
+        raise ValueError("reviewed HEAD differs from the head the review started on")
     run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     status = {"context": CHECK_NAME, "target_url": run_url}
     heading = f"### {CHECK_NAME}\n\nOpen findings after the tribunal review of `{head[:8]}` ({'enforced' if mode == 'enforce' else 'informative'})."
@@ -368,9 +377,9 @@ def human_review_status(job):
     if not isinstance(run, dict):
         raise ValueError("run.json is not a run record")
     pr = event()
-    head = pr["head"]["sha"]
+    head = reviewed_head(job)
     if run.get("headSha") != head:
-        raise ValueError("reviewed HEAD differs from the triggering event")
+        raise ValueError("reviewed HEAD differs from the head the review started on")
     flag = run.get("needsHuman")
     if flag is not None and not (isinstance(flag, dict) and isinstance(flag.get("raised"), bool)):
         raise ValueError("the run's needsHuman is malformed: it does not say whether a person should look at it")
@@ -656,8 +665,8 @@ def main():
     elif command == "post-state":
         print(post_state(job) or "")
     elif command == "check-head":
-        if read(job / "run.json").get("headSha") != event()["head"]["sha"]:
-            raise ValueError("reviewed HEAD differs from the triggering event; refusing to publish")
+        if read(job / "run.json").get("headSha") != reviewed_head(job):
+            raise ValueError("reviewed HEAD differs from the head the review started on; refusing to publish")
     else:
         raise ValueError("unknown runtime command")
 

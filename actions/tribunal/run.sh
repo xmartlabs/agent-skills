@@ -38,6 +38,12 @@ PY
 
 pr_number() { event pull_request.number; }
 
+# head_sha: the commit the review read (written by the review step), or the triggering event's
+# head when this job ran no review.
+head_sha() {
+  if [ -s "$JOB/head-sha" ]; then cat "$JOB/head-sha"; else event pull_request.head.sha; fi
+}
+
 # matches_paths FILE_LIST PATTERNS: exit 0 when a listed file matches an include pattern and no
 # exclude pattern (`!glob`). fnmatch semantics: `*` also crosses `/`.
 matches_paths() {
@@ -260,20 +266,22 @@ tribunal() {
 }
 
 cmd_review() {
-  local args=() a expected live rc author
+  local args=() a head rc author
   while IFS= read -r a; do [ -n "$a" ] && args+=("$a"); done < "$JOB/review-args"
   : > "$JOB/review.log"
-  expected="$(event pull_request.head.sha)"
-  live="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$(pr_number)" --jq .head.sha)" || {
-    log "cannot verify the current PR head" 2>&1 | tee -a "$JOB/review.log"; return 1;
+  # The review reads the pull request's head now, not the one the label was added on: a push right
+  # after the label still gets reviewed. The steps after this one publish on that same commit.
+  head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$(pr_number)" --jq .head.sha)" && [ -n "$head" ] || {
+    log "cannot read the current PR head" 2>&1 | tee -a "$JOB/review.log"; return 1;
   }
-  if [ "$live" != "$expected" ]; then
-    log "PR head moved before review; add the label again" 2>&1 | tee -a "$JOB/review.log"; return 1
+  if [ "$head" != "$(event pull_request.head.sha)" ]; then
+    log "PR head moved after the label was added; reviewing the current head $head" 2>&1 | tee -a "$JOB/review.log"
   fi
+  printf '%s\n' "$head" > "$JOB/head-sha"
   # A re-review starts from the newest earlier review the action posted. The engine cannot ask
   # GitHub who that is with the Actions token, so it is told.
   author="$(poster_login)"
-  args+=(--head-sha "$expected" --prior auto --prior-author "$author")
+  args+=(--head-sha "$head" --prior auto --prior-author "$author")
   HOME="$JOB/home" gh auth setup-git >&2 || return 1
   if public_repo; then
     # The engine prints the report on stdout and its log on stderr; a public repository's job log is
@@ -291,7 +299,9 @@ cmd_review() {
 
 cmd_post() {
   python3 "$ACTION_DIR/runtime.py" check-head 2>&1 | tee "$JOB/post.log" || return 1
-  local args=(--from "$JOB/run.json") state rc
+  # Commits pushed while the review ran do not stop the post: it goes on the reviewed commit and
+  # opens with a warning that the newer commits were not reviewed.
+  local args=(--from "$JOB/run.json" --allow-newer-head) state rc
   state="$(python3 "$ACTION_DIR/runtime.py" post-state)" || return 1
   [ -z "$state" ] || args+=(--verdict "$state")
   tribunal post "${args[@]}" 2>&1 | tee -a "$JOB/post.log"
@@ -309,7 +319,7 @@ dismiss_change_requests() {
   while IFS= read -r id; do
     [ -n "$id" ] || continue
     if gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$(pr_number)/reviews/$id/dismissals" \
-        -f event=DISMISS -f message="Superseded by tribunal's review of $(event pull_request.head.sha | cut -c1-8), which does not request changes." \
+        -f event=DISMISS -f message="Superseded by tribunal's review of $(head_sha | cut -c1-8), which does not request changes." \
         > /dev/null 2>> "$JOB/post.log"; then
       log "dismissed the earlier change request $id" 2>&1 | tee -a "$JOB/post.log" >&2
     else
@@ -328,7 +338,7 @@ cmd_findings_check() {
     printf 'Findings status not created: %s\n' "$(tail -n 1 "$JOB/findings-check.err")" | tee "$JOB/findings-line" >&2
     return 0
   fi
-  if gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$(event pull_request.head.sha)" --input "$JOB/status.json" > /dev/null 2> "$JOB/findings-check.err"; then
+  if gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$(head_sha)" --input "$JOB/status.json" > /dev/null 2> "$JOB/findings-check.err"; then
     printf 'Findings status: %s\n' "$line" | tee "$JOB/findings-line" >&2
   else
     printf 'Findings status not created (%s). Give the job `statuses: write`.\n' "$(tail -n 1 "$JOB/findings-check.err")" \
@@ -347,7 +357,7 @@ cmd_human_review_check() {
     printf 'Human review status not created: %s\n' "$(tail -n 1 "$JOB/human-review-check.err")" >&2
     return 0
   fi
-  if gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$(event pull_request.head.sha)" --input "$JOB/human-status.json" > /dev/null 2> "$JOB/human-review-check.err"; then
+  if gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$(head_sha)" --input "$JOB/human-status.json" > /dev/null 2> "$JOB/human-review-check.err"; then
     printf 'Human review status: %s\n' "$line" >&2
   else
     printf 'Human review status not created (%s).\n' "$(tail -n 1 "$JOB/human-review-check.err")" >&2
