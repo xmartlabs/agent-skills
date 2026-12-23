@@ -394,10 +394,12 @@ whether it finds more defects has not been measured. There is no equivalent
 for other languages: the Python wheels that 115.13 fetched through the
 profile's `dependencySources` are not fetched since 116.0.0.
 
-`tribunal post --from <run.json> [--verdict request-changes|comment|approve]`
+`tribunal post --from <run.json> [--verdict request-changes|comment|approve] [--allow-newer-head]`
 posts a finished run on the commit it reviewed, with its own verdict unless
 `--verdict` says otherwise. It refuses a run with failed parts, and a run
-whose commit is no longer the pull request's head.
+whose commit is no longer the pull request's head. With `--allow-newer-head`
+it posts that run anyway, on the commit it reviewed, and the report opens
+with a warning that names that commit and the newer head.
 
 ## Developing it
 
