@@ -52,7 +52,8 @@ What changes for a review:
   review; add the label again".
 - A push while the review runs no longer stops the post. The review goes on the commit it read
   and opens with a warning that the newer commits were not reviewed. The findings and human
-  review statuses go on that commit too.
+  review statuses go on that commit too. Such a post never approves, dismisses no earlier change
+  request and does not remove the needs-human label.
 
 ## v1.8.0 — bundles Tribunal 117.1.0
 

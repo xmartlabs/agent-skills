@@ -178,8 +178,9 @@ or an App's user token).
   `timeout-minutes`.
 - The review reads the pull request's head when it starts, so a push right after adding the label
   is reviewed too. A push while the review runs does not stop the post: it goes on the commit the
-  review read, and opens with a warning that the newer commits were not reviewed. Add the label
-  again to review them.
+  review read, and opens with a warning that the newer commits were not reviewed. That post
+  clears nothing: it never approves, dismisses no earlier change request and leaves the
+  needs-human label on. Add the label again to review the newer commits.
 - Each run writes a job summary on its Actions page: whether the review was posted (with a link)
   or not and why, followed by the report itself.
 - A review that does not post leaves a "Tribunal pending" comment on the pull request with the

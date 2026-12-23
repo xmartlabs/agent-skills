@@ -159,6 +159,7 @@ async fn post_plain_run(
     }
     let live = live.stdout.trim().to_owned();
     let mut body = String::new();
+    let mut verdict = verdict;
     if live != head {
         if !allow_newer_head {
             return Err(format!(
@@ -168,6 +169,10 @@ async fn post_plain_run(
         body.push_str(&tribunal_pipeline::plain_report::newer_head_warning(
             head, &live,
         ));
+        // An approval would let the newer, unreviewed commits merge.
+        if verdict == tribunal_pipeline::plain_report::APPROVE {
+            verdict = tribunal_pipeline::plain_report::COMMENT;
+        }
     }
     body.push_str(report);
     let dir = rt.tmpdir.trim_end_matches('/');

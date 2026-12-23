@@ -44,6 +44,15 @@ head_sha() {
   if [ -s "$JOB/head-sha" ]; then cat "$JOB/head-sha"; else event pull_request.head.sha; fi
 }
 
+# head_unchanged: whether the pull request's head is still the commit the review read. A step that
+# would clear a block (dismiss a change request, remove the needs-human label) runs only then: the
+# commits pushed during the review were not reviewed. Fails when the head cannot be read.
+head_unchanged() {
+  local live
+  live="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$(pr_number)" --jq .head.sha)" || return 1
+  [ -n "$live" ] && [ "$live" = "$(head_sha)" ]
+}
+
 # matches_paths FILE_LIST PATTERNS: exit 0 when a listed file matches an include pattern and no
 # exclude pattern (`!glob`). fnmatch semantics: `*` also crosses `/`.
 matches_paths() {
@@ -307,7 +316,13 @@ cmd_post() {
   tribunal post "${args[@]}" 2>&1 | tee -a "$JOB/post.log"
   rc=$?
   [ "$rc" -eq 0 ] || return "$rc"
-  if [ "$(cat "$JOB/verdict")" = no-approve ] && [ "$state" = comment ]; then dismiss_change_requests; fi
+  if [ "$(cat "$JOB/verdict")" = no-approve ] && [ "$state" = comment ]; then
+    if head_unchanged; then
+      dismiss_change_requests
+    else
+      log "the head moved during the review (or cannot be read): earlier change requests stay" 2>&1 | tee -a "$JOB/post.log" >&2
+    fi
+  fi
 }
 
 # A comment does not clear the action's earlier change request, which would keep blocking the merge
@@ -540,6 +555,10 @@ cmd_needs_human_label() {
         cat "$err" >&2
       } ;;
     false)
+      if ! head_unchanged; then
+        log "the head moved during the review (or cannot be read): the needs-human label stays"
+        rm -f "$err"; return 0
+      fi
       label="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$INPUT_NEEDS_HUMAN_LABEL")"
       gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$pr/labels/$label" >/dev/null 2>"$err" || {
         if ! grep -q 'HTTP 404' "$err"; then

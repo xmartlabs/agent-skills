@@ -296,6 +296,61 @@ fn post_allow_newer_head_warns_instead_of_refusing() {
     );
 }
 
+/// An approval of a commit that is no longer the head would let the newer,
+/// unreviewed commits merge: with `--allow-newer-head` it is posted as a
+/// comment. A change request still goes out as one.
+#[cfg(unix)]
+#[test]
+fn post_allow_newer_head_never_approves_a_moved_head() {
+    use std::os::unix::fs::PermissionsExt;
+    for (verdict, sent) in [
+        ("approve", "event=COMMENT"),
+        ("request-changes", "event=REQUEST_CHANGES"),
+    ] {
+        let dir = scratch(&format!("post-newer-head-{verdict}"));
+        let bin = dir.join("bin");
+        let tmp = dir.join("tmp");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&tmp).unwrap();
+        let log = dir.join("gh.log");
+        let gh = bin.join("gh");
+        std::fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\necho bbbb22223333\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let run = dir.join("run.json");
+        std::fs::write(
+            &run,
+            r#"{"report": "The report.", "headSha": "aaaa11112222", "pr": "7", "repo": "acme/widgets", "failedParts": []}"#,
+        )
+        .unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let o = Command::new(env!("CARGO_BIN_EXE_tribunal"))
+            .args(["post", "--from", run.to_str().unwrap()])
+            .args(["--verdict", verdict, "--allow-newer-head"])
+            .env("PATH", path)
+            .env("TMPDIR", &tmp)
+            .env("TRIBUNAL_DATA_DIR", &dir)
+            .output()
+            .unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            calls.contains(sent),
+            "{verdict}: no {sent} in the gh calls\n{calls}\n{}",
+            stderr(&o)
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn review_without_repo_uses_the_current_directorys() {

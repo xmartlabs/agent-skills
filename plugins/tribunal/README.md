@@ -399,7 +399,9 @@ posts a finished run on the commit it reviewed, with its own verdict unless
 `--verdict` says otherwise. It refuses a run with failed parts, and a run
 whose commit is no longer the pull request's head. With `--allow-newer-head`
 it posts that run anyway, on the commit it reviewed, and the report opens
-with a warning that names that commit and the newer head.
+with a warning that names that commit and the newer head. Such a post never
+approves: an approval goes out as a comment, so the unreviewed commits cannot
+merge on it.
 
 ## Developing it
 

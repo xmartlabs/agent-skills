@@ -371,6 +371,15 @@ assert_ok "and the action's earlier change request (plain footer) is dismissed" 
   grep -qF "api -X PUT repos/acme/web-app/pulls/12/reviews/1/dismissals" "$FX/gh.log"
 assert_fail "a person's change request is not" grep -qF "reviews/2/dismissals" "$FX/gh.log"
 assert_fail "nor the action's earlier comment" grep -qF "reviews/3/dismissals" "$FX/gh.log"
+# A push during the review: the post still goes out, but clears no change request, since the
+# newer commits were not reviewed.
+new_job labeled tribunal; INPUT_VERDICT=no-approve prepare
+printf '{"report":"x","headSha":"aaaa1111","verdict":"COMMENT","findings":[]}' > "$FX/run.json"
+review
+review_by 'github-actions[bot]' "Blocking. $PLAIN_FOOTER" CHANGES_REQUESTED
+LIVE_HEAD=bbbb2222 post; RC=$?
+assert_eq "a head moved during the review still posts" "0" "$RC"
+assert_fail "but dismisses no change request" grep -qF "dismissals" "$FX/gh.log"
 verdict_post no-approve "REQUEST CHANGES"
 assert_eq "verdict_mapping: the old engine's spelling is not a change request" \
   "ARGS=post --from $(job)/run.json --allow-newer-head --verdict comment" "$(post_args)"
@@ -603,6 +612,12 @@ assert_ok "true adds the label" grep -qF "api -X POST repos/acme/web-app/issues/
 new_job opened; touch "$FX/label-present"
 INPUT_NEEDS_HUMAN_LABEL="needs human" NEEDS_HUMAN=false bash "$RUN" needs-human-label >/dev/null 2>&1
 assert_ok "false removes it, URL-encoded" grep -qF "api -X DELETE repos/acme/web-app/issues/12/labels/needs%20human" "$FX/gh.log"
+new_job opened; touch "$FX/label-present"; mkdir -p "$(job)"; echo aaaa1111 > "$(job)/head-sha"
+LIVE_HEAD=bbbb2222 INPUT_NEEDS_HUMAN_LABEL="needs human" NEEDS_HUMAN=false bash "$RUN" needs-human-label >/dev/null 2>&1
+assert_fail "false keeps the label when the head moved during the review" grep -qF "api -X DELETE" "$FX/gh.log"
+new_job opened; mkdir -p "$(job)"; echo aaaa1111 > "$(job)/head-sha"
+LIVE_HEAD=bbbb2222 INPUT_NEEDS_HUMAN_LABEL="needs human" NEEDS_HUMAN=true bash "$RUN" needs-human-label >/dev/null 2>&1
+assert_ok "true adds the label even when the head moved" grep -qF "api -X POST repos/acme/web-app/issues/12/labels" "$FX/gh.log"
 new_job opened
 INPUT_NEEDS_HUMAN_LABEL="needs human" NEEDS_HUMAN=false bash "$RUN" needs-human-label >/dev/null 2>"$TMP/nh.err"
 assert_fail "removing a label that is not there does not warn" grep -q "::warning::" "$TMP/nh.err"
