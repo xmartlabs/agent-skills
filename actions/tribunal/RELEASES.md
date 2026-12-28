@@ -39,6 +39,22 @@ For each `tribunal-action-v1.<minor>.<patch>` tag:
 A plugin freeze alone does not move the action's tags: `bundled` is the plugin at the action's
 own commit.
 
+## Unreleased
+
+Needs a bundled binary whose `tribunal post` takes `--allow-newer-head` (the first `tribunal-rust`
+release after this change). Tag it only with that binary: an older one refuses the flag and posts
+nothing.
+
+What changes for a review:
+
+- The review reads the pull request's head when it starts, not the commit the label was added
+  on. A push right after adding the label no longer ends the run with "PR head moved before
+  review; add the label again".
+- A push while the review runs no longer stops the post. The review goes on the commit it read
+  and opens with a warning that the newer commits were not reviewed. The findings and human
+  review statuses go on that commit too. Such a post never approves, dismisses no earlier change
+  request and does not remove the needs-human label.
+
 ## v1.8.0 — bundles Tribunal 117.1.0
 
 Tag `tribunal-action-v1.8.0` (and `tribunal-action-v1`) at `d53929a`, published as an immutable

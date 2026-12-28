@@ -176,7 +176,11 @@ or an App's user token).
 - One review per pull request at a time with the `concurrency` block above: a newer request
   cancels a running one. A cancelled run posts nothing, and neither does a job that hits its
   `timeout-minutes`.
-- A push during a review makes its post refuse (the head moved): add the label again.
+- The review reads the pull request's head when it starts, so a push right after adding the label
+  is reviewed too. A push while the review runs does not stop the post: it goes on the commit the
+  review read, and opens with a warning that the newer commits were not reviewed. That post
+  clears nothing: it never approves, dismisses no earlier change request and leaves the
+  needs-human label on. Add the label again to review the newer commits.
 - Each run writes a job summary on its Actions page: whether the review was posted (with a link)
   or not and why, followed by the report itself.
 - A review that does not post leaves a "Tribunal pending" comment on the pull request with the
@@ -479,7 +483,8 @@ CODEOWNERS.
 | What you see | Why | What to do |
 | --- | --- | --- |
 | Nothing happens when you add the label | The workflow is not on the pull request's branch yet, or the pull request has merge conflicts (GitHub does not run `pull_request` workflows then) | Merge the workflow first; resolve the conflicts; add the label again |
-| The summary says "not posted: NOT POSTED: …" | The post was refused, for example because someone pushed during the review (the head moved) | Add the label again |
+| The summary says "not posted: NOT POSTED: …" | The post was refused, for example because the pull request could not be read | Add the label again |
+| The review opens with "New commits were pushed while this review ran" | Someone pushed while the review ran; the review covers the commit it names | Add the label again to review the newer commits |
 | The summary says "part(s) failed" | A reviewer of one part returned nothing, so the report is incomplete | Add the label again |
 | The summary says "the action's setup failed before the review started" | Downloading the binary or installing the tools failed | Open the run log |
 | No review at all, the run shows as cancelled | A newer label request replaced it, or the job hit `timeout-minutes` | Check the newer run, or raise the timeout for very large pull requests |

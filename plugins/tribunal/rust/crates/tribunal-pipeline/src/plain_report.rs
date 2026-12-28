@@ -299,6 +299,18 @@ pub fn footer(run: &Value) -> String {
     )
 }
 
+/// The warning a report opens with when it is posted on `reviewed` while the
+/// pull request's head is already `live`: the commits after `reviewed` were
+/// not read.
+#[must_use]
+pub fn newer_head_warning(reviewed: &str, live: &str) -> String {
+    let reviewed: String = reviewed.chars().take(8).collect();
+    let live: String = live.chars().take(8).collect();
+    format!(
+        "> [!WARNING]\n> New commits were pushed while this review ran. It covers `{reviewed}`; the pull request's head is now `{live}`, and the commits after `{reviewed}` were not reviewed.\n\n"
+    )
+}
+
 /// The `post-review` flag for a verdict.
 #[must_use]
 pub fn post_flag(verdict: &str) -> &'static str {
