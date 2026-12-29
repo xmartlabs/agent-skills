@@ -38,7 +38,7 @@ the fields of the row each run appends to `metrics.jsonl`.
 | `--prior <run.json>` | Re-review against an earlier run's JSON instead of a posted review |
 | `--prior-author <login>` | Whose review `--prior auto` reads. Default: the `gh` login. Pass the bot's login when reviews are posted from CI |
 | `--head-sha <sha>` / `--thread-before <iso>` | Pin the commit and the discussion, to compare with an earlier run |
-| `--model <id>` / `--effort <level>` | Reviewer model and effort. Default `claude-sonnet-5-5` at `high` |
+| `--model <id>` / `--effort <level>` | Reviewer model and effort. Default `claude-sonnet-5-6` at `high` |
 | `--concurrency <n>` | Reviewers at once. Default 4 |
 | `--node-modules <dir>` | Lend the reviewers an installed `<dir>/node_modules` to read library source and types |
 | `--local` | Review the working tree of the current repository, with no pull request. See "Local changes" |

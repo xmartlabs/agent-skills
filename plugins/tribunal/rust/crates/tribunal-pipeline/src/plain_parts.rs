@@ -19,7 +19,7 @@ use tribunal_context::local_context;
 
 use crate::context::Runtime;
 
-pub const MODEL: &str = "claude-sonnet-5-5";
+pub const MODEL: &str = "claude-sonnet-5-6";
 pub const EFFORT: &str = "high";
 pub const PART_LINES: usize = 1200;
 pub const MAX_PARTS: usize = 4;

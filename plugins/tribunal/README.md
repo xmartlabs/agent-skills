@@ -40,6 +40,23 @@ each pull request; the cost is one review of one pull request, averaged.
   `/code-review` 0 to 3.
 - [Comparing two arms](docs/compare.md) explains the method, to repeat it on your own code.
 
+### Sonnet 5.6 against Sonnet 5.5
+
+The table above was measured with Sonnet 5.5 as the reviewer. The default is Sonnet 5.6 since
+2026-12-29, when both reviewed the same 30 pull requests of the TypeScript product back to back,
+one run each, judged by Claude Opus:
+
+| Reviewer | Important defects found, of 16 | Findings | False findings | Cost of one review |
+|---|---|---|---|---|
+| Sonnet 5.5 | 4 | 50 | 2 | US$0.20 |
+| Sonnet 5.6 | 16 | 87 | 1 | US$0.49 |
+
+The 16 are the defects either model found, so 16 of 16 is not full recall. Of 34 defects known to have
+been fixed after those pull requests merged, 5.5 found 4 and 5.6 found 6, a difference inside the
+noise. That day 5.5 also cost and reasoned less than half of what it had on 2026-12-09 on the pull
+requests measured on both dates, so the gap may be smaller on another day. `--model
+claude-sonnet-5-5` brings the old reviewer back.
+
 ### What this does not show
 
 It is one TypeScript product, three Python pull requests and thirteen Next.js ones. One judge
@@ -339,7 +356,7 @@ The skill runs the binary, `tribunal review`, whose flags are:
 | `--prior auto` / `--prior <run.json>` | Re-review: `auto` reads the hidden line of the newest review by `--prior-author` on the PR; a file reads an earlier run's JSON |
 | `--prior-author <login>` | Whose reviews `--prior auto` reads. Defaults to the `gh` login |
 | `--head-sha <sha>` / `--thread-before <iso>` | Pin the commit and the discussion, to compare a run with an earlier one |
-| `--model <id>` / `--effort <level>` | Model and reasoning effort for the reviewers. Default `claude-sonnet-5-5` at `high` |
+| `--model <id>` / `--effort <level>` | Model and reasoning effort for the reviewers. Default `claude-sonnet-5-6` at `high` |
 | `--concurrency <n>` | Reviewers running at once. Default 4 |
 | `--node-modules <dir>` | Lend the reviewers `<dir>/node_modules`, so they can read a library's source and types. Ignored when the PR has its own |
 | `--out <file>` | Where to write the run's JSON. Default `$TMPDIR/tribunal-plain-run-<n>.json`, or `tribunal-plain-run-local-<repo>-<pid>.json` for `--local` |
