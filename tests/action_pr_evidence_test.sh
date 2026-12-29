@@ -197,6 +197,7 @@ assert_eq "testOrigin points at the picked port" "http://127.0.0.1:$PORT_USED" "
 assert_eq "without attach-token the host is git-branch" "git-branch" "$(cfg_val "$TMP/ws/.pr-evidence/config.json" "host.target")"
 assert_eq "other host keys are kept" "assets" "$(cfg_val "$TMP/ws/.pr-evidence/config.json" "host.branch")"
 assert_ok "the skill is staged in Claude's config dir" test -f "$TMP/runner/pr-evidence/claude/skills/pr-evidence/SKILL.md"
+assert_ok "the login script is staged in Claude's config dir" test -f "$TMP/runner/pr-evidence/claude/skills/pr-evidence/scripts/login.py"
 assert_eq "changed files are listed" "2" "$(wc -l < "$TMP/runner/pr-evidence/changed-files.txt" | tr -d ' ')"
 
 new_job opened false; printf '%s' "$base_cfg" > "$FX/base-config.json"

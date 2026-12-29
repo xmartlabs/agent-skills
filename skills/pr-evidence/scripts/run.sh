@@ -89,7 +89,11 @@ cmd_host() {
     echo "github-attachment: skip host; pass local files to run.sh comment PR BODY_FILE FILES..." >&2
     return 1
   fi
-  if [ "$target" != "git-branch" ] && [ "$target" != "custom" ] && [ "$target" != "user-attachments" ]; then
+  if [ "$target" = "user-attachments" ]; then
+    echo "host.target 'user-attachments' was removed; use 'github-attachment' (gh >= 2.99.0)" >&2
+    return 1
+  fi
+  if [ "$target" != "git-branch" ] && [ "$target" != "custom" ]; then
     echo "unknown host target: $target" >&2; return 1
   fi
   if [ "$target" = "custom" ]; then
@@ -97,12 +101,6 @@ cmd_host() {
     [ -n "$up" ] || { echo "host: host.target is 'custom' but host.upload is missing/empty" >&2; return 1; }
     [ -n "$dry" ] && { echo "$up"; return 0; }
     eval "$up"; return $?
-  fi
-  if [ "$target" = "user-attachments" ]; then
-    # Renders inline on private repos; needs a browser session (agent-driven only). Prints a
-    # per-file "basename<TAB>url" MAPPING, not a single base URL — see the script header.
-    [ -n "$dry" ] && { echo "host-user-attachments.sh $ticket $*"; return 0; }
-    bash "$DIR/scripts/host-user-attachments.sh" "$ticket" "$@"; return $?
   fi
   local branch remote
   branch="$(cfg_get host.branch "$cfg" 2>/dev/null || echo pr-evidence)"
@@ -119,6 +117,43 @@ cmd_browser() { # prints the playwright-cli --browser value; defaults to chrome
     *) echo "unsupported browser '$browser' (use chrome, chromium, msedge, firefox or webkit)" >&2; return 1 ;;
   esac
 }
+# Print the config for an agent to read. Fail-closed: only values of keys known to be harmless are
+# shown, every other one is masked (commands included, since they can carry inline secrets).
+cmd_config() {
+  local cfg="${1:-$CONFIG_DEFAULT}"
+  [ -f "$cfg" ] || { echo "config not found: $cfg" >&2; return 1; }
+  python3 - "$cfg" <<'PY'
+import json, re, sys
+SHOW = {"platform", "testOrigin", "browser", "strategy", "script", "target", "branch", "remote", "pr",
+        "issue", "issueUrlTemplate", "driver", "requireDebugBuild", "apiBase", "forbidApiHosts"}
+def mask(v, key=""):
+    if isinstance(v, dict): return {k: mask(x, k) for k, x in v.items()}
+    if isinstance(v, list): return [mask(x, key) for x in v]
+    # A key naming a file (cookieFile, statePath) holds a path the agent needs, not the secret.
+    return v if v is None or key in SHOW or re.search(r"(file|path)$", key, re.I) else "***"
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit("config invalid or unparseable")
+print(json.dumps(mask(d), indent=2))
+PY
+}
+
+# Log SESSION in with the config's own credentials. The origin is always the guarded testOrigin.
+cmd_login() { # [--config CFG] SESSION
+  local cfg="$CONFIG_DEFAULT"
+  if [ "${1:-}" = "--config" ]; then
+    [ $# -ge 2 ] || { echo "login: --config needs a path" >&2; return 2; }
+    cfg="$2"; shift 2
+  fi
+  if [ $# -ne 1 ] || [ -z "$1" ]; then echo "usage: run.sh login [--config CFG] SESSION" >&2; return 2; fi
+  local origin; origin="$(cmd_check "$cfg")" || return 1
+  case "$origin" in
+    http://*|https://*) ;;
+    *) echo "login: testOrigin must be an http(s) URL" >&2; return 1 ;;
+  esac
+  python3 "$DIR/scripts/login.py" "$cfg" "$origin" "$1"
+}
 cmd_comment() {
   local dry=""; [ "${1:-}" = "--dry-run" ] && { dry=1; shift; }
   if [ -n "$dry" ]; then bash "$DIR/scripts/comment-github.sh" --dry-run "$@"; else bash "$DIR/scripts/comment-github.sh" "$@"; fi
@@ -129,5 +164,7 @@ case "${1:-}" in
   host) shift; cmd_host "$@" ;;
   comment) shift; cmd_comment "$@" ;;
   browser) shift; cmd_browser "$@" ;;
-  *) echo "usage: run.sh check|host|comment|browser [args]" >&2; exit 2 ;;
+  config) shift; cmd_config "$@" ;;
+  login) shift; cmd_login "$@" ;;
+  *) echo "usage: run.sh check|config|login|host|comment|browser [args]" >&2; exit 2 ;;
 esac
